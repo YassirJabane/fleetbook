@@ -20,6 +20,7 @@ from app.schemas.common import (
     TripRetroactiveIn,
     TripStartIn,
     TripStopIn,
+    TripUpdateIn,
 )
 from app.services import budget_engine, trip_engine
 from app.utils.time import to_rome
@@ -397,3 +398,36 @@ def api_reconstruct_anomaly(
         "status": anomaly.status.value,
         "resolution_notes": anomaly.resolution_notes,
     }
+
+
+@router.patch("/{trip_id}")
+def api_update_trip(
+    trip_id: int,
+    payload: TripUpdateIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    trip = trip_engine.update_trip(
+        db,
+        trip_id=trip_id,
+        actor=current_user,
+        driver_id=payload.driver_id,
+        started_at=payload.started_at,
+        ended_at=payload.ended_at,
+        notes=payload.notes,
+        start_photo_id=payload.start_photo_id,
+        end_photo_id=payload.end_photo_id,
+        clear_start_photo=payload.clear_start_photo,
+        clear_end_photo=payload.clear_end_photo,
+        segments_data=[s.model_dump() for s in payload.segments] if payload.segments is not None else None,
+    )
+    return {"trip": serialize_trip(db, trip)}
+
+
+@router.delete("/{trip_id}")
+def api_delete_trip(
+    trip_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    return trip_engine.delete_trip(db, trip_id=trip_id, actor=current_user)

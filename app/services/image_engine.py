@@ -178,3 +178,17 @@ def resolve_media_path(media: MediaFile, settings: Settings | None = None) -> Pa
                 return legacy_path
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File multimediale non trovato su disco")
     return path
+
+
+def delete_media_file_from_disk(media: MediaFile, settings: Settings | None = None) -> None:
+    """Rimuove in sicurezza i file fisici da uploads_dir (e eventuale legacy data/uploads)."""
+    cfg = settings or get_settings()
+    for base in {cfg.uploads_dir.resolve(), (cfg.data_path / "uploads").resolve()}:
+        try:
+            candidate = _safe_resolve_under(base, media.relative_path)
+            if candidate.is_file():
+                candidate.unlink()
+        except HTTPException:
+            continue
+        except OSError:
+            continue

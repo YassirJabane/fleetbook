@@ -53,6 +53,7 @@ window.scuApp = function(initialUser) {
     stopForm: { trip_id: null, current_odometer: 0, next_destination: "", next_trip_type: "WORK", next_passenger_ids: [], budget_id: "", notes: "", photo: null },
     endForm: { trip_id: null, end_odometer: 0, notes: "", report_issue: false, issue_category: "OTHER", issue_priority: "MEDIUM", issue_description: "", photo: null },
     retroForm: { vehicle_id: "", driver_id: initialUser.id, started_at: "", ended_at: "", notes: "", start_photo: null, end_photo: null, segments: [] },
+    editTripForm: { id: null, vehicle_id: "", vehicle_label: "", driver_id: initialUser.id, started_at: "", ended_at: "", notes: "", start_photo: null, end_photo: null, clear_start_photo: false, clear_end_photo: false, has_start_photo: false, has_end_photo: false, segments: [] },
     cancelForm: { trip_id: null, reason: "" },
     forceCloseForm: { trip_id: null, end_odometer: 0, reason: "" },
     refuelForm: { vehicle_id: "", payer_id: initialUser.id, odometer: 0, amount_eur: "", liters: "", refuel_type: "FULL", budget_id: "", notes: "", photo: null },
@@ -503,6 +504,13 @@ window.scuApp = function(initialUser) {
       return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
     },
 
+    isoToLocalInputDT(iso) {
+      if (!iso) return this.toLocalInputDT(new Date());
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) return this.toLocalInputDT(new Date());
+      return this.toLocalInputDT(d);
+    },
+
     togglePax(arr, uid) {
       const idx = arr.indexOf(uid);
       if (idx >= 0) arr.splice(idx, 1);
@@ -633,6 +641,55 @@ window.scuApp = function(initialUser) {
     openCancelTripModal(trip) {
       this.cancelForm = { trip_id: trip.id, reason: "" };
       this.modal = "cancelTrip";
+    },
+
+    openEditTripModal(t) {
+      this.editTripForm = {
+        id: t.id,
+        vehicle_id: t.vehicle_id,
+        vehicle_label: `${t.vehicle_name} (${t.vehicle_plate})`,
+        driver_id: t.driver_id || this.user.id,
+        started_at: this.isoToLocalInputDT(t.started_at),
+        ended_at: this.isoToLocalInputDT(t.ended_at || t.started_at),
+        notes: t.notes || "",
+        start_photo: null,
+        end_photo: null,
+        clear_start_photo: false,
+        clear_end_photo: false,
+        has_start_photo: Boolean(t.start_photo_id),
+        has_end_photo: Boolean(t.end_photo_id),
+        segments: (t.segments || []).map((s) => ({
+          trip_type: s.trip_type === "UNATTRIBUTED" ? "WORK" : s.trip_type,
+          origin: s.origin || "Sede",
+          destination: s.destination || "",
+          start_odometer: s.start_odometer,
+          end_odometer: s.end_odometer ?? s.start_odometer,
+          passenger_ids: s.passenger_ids ? [...s.passenger_ids] : [],
+          budget_id: s.budget_id ? String(s.budget_id) : "",
+          notes: s.notes || "",
+        })),
+      };
+      this.modal = "editTrip";
+    },
+
+    addEditTripSegment() {
+      const prev = this.editTripForm.segments[this.editTripForm.segments.length - 1];
+      const nextStart = prev ? Number(prev.end_odometer || prev.start_odometer || 0) : 0;
+      this.editTripForm.segments.push({
+        trip_type: prev ? prev.trip_type : "WORK",
+        origin: prev && prev.destination ? prev.destination : "Sede",
+        destination: "",
+        start_odometer: nextStart,
+        end_odometer: nextStart,
+        passenger_ids: prev ? [...prev.passenger_ids] : [],
+        budget_id: prev ? prev.budget_id : (this.activeBudgetId ? String(this.activeBudgetId) : ""),
+        notes: "",
+      });
+    },
+
+    removeEditTripSegment(idx) {
+      if (this.editTripForm.segments.length <= 1) return;
+      this.editTripForm.segments.splice(idx, 1);
     },
 
     openForceCloseModal(trip) {
@@ -914,6 +971,23 @@ window.scuApp = function(initialUser) {
       }
     },
 
+    async deleteMedia(m) {
+      const title = m.context_title || `#${m.id}`;
+      if (!confirm(`Eliminare definitivamente "${title}" anche dal disco?\nVerrà scollegato dal viaggio o rifornimento associato.`)) {
+        return;
+      }
+      try {
+        await window.SCUApi.request("DELETE", `/api/media/${m.id}`);
+        if (this.modal === "photo" && this.photoModalMeta && Number(this.photoModalMeta.id) === Number(m.id)) {
+          this.modal = null;
+        }
+        this.toast("Foto eliminata definitivamente", "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      }
+    },
+
     // --- Azioni ---
     async submitStartTrip() {
       this.submitting = true;
@@ -1107,6 +1181,87 @@ window.scuApp = function(initialUser) {
         this.toast(err.message, "danger");
       } finally {
         this.submitting = false;
+      }
+    },
+
+    async submitEditTrip() {
+      this.submitting = true;
+      try {
+        const payload = {
+          driver_id: this.isAdmin ? Number(this.editTripForm.driver_id) : null,
+          started_at: this.editTripForm.started_at ? new Date(this.editTripForm.started_at).toISOString() : null,
+          ended_at: this.editTripForm.ended_at ? new Date(this.editTripForm.ended_at).toISOString() : null,
+          notes: this.editTripForm.notes,
+          clear_start_photo: Boolean(this.editTripForm.clear_start_photo),
+          clear_end_photo: Boolean(this.editTripForm.clear_end_photo),
+          segments: this.editTripForm.segments.map((s) => ({
+            trip_type: s.trip_type,
+            origin: s.origin || "Sede",
+            destination: s.destination,
+            start_odometer: Number(s.start_odometer),
+            end_odometer: Number(s.end_odometer),
+            passenger_ids: s.passenger_ids,
+            budget_id: s.budget_id ? Number(s.budget_id) : null,
+            notes: s.notes || null,
+          })),
+        };
+        if (this.editTripForm.start_photo) {
+          const m1 = await window.SCUMedia.uploadCompressed(this.editTripForm.start_photo.blob, this.editTripForm.start_photo.filename, "trip_start");
+          payload.start_photo_id = m1.id;
+          payload.clear_start_photo = false;
+        }
+        if (this.editTripForm.end_photo) {
+          const m2 = await window.SCUMedia.uploadCompressed(this.editTripForm.end_photo.blob, this.editTripForm.end_photo.filename, "trip_end");
+          payload.end_photo_id = m2.id;
+          payload.clear_end_photo = false;
+        }
+        await window.SCUApi.request("PATCH", `/api/trips/${this.editTripForm.id}`, payload);
+        this.modal = null;
+        this.toast("Viaggio aggiornato e contabilità ricalcolata", "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.submitting = false;
+      }
+    },
+
+    async deleteTrip(t) {
+      if (!confirm(`Eliminare definitivamente il Viaggio #${t.id} (${t.start_odometer} -> ${t.end_odometer ?? '...'} km)?\nI movimenti contabili collegati verranno stornati e i chilometri dell'auto ricalcolati.`)) {
+        return;
+      }
+      try {
+        await window.SCUApi.request("DELETE", `/api/trips/${t.id}`);
+        this.toast(`Viaggio #${t.id} eliminato`, "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      }
+    },
+
+    async deleteRefuel(r) {
+      if (!confirm(`Eliminare il rifornimento #${r.id} (${r.amount_eur} € a ${r.odometer} km)?\nI cicli carburante e i saldi verranno ricalcolati.`)) {
+        return;
+      }
+      try {
+        await window.SCUApi.request("DELETE", `/api/refuels/${r.id}`);
+        this.toast(`Rifornimento #${r.id} eliminato`, "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      }
+    },
+
+    async deleteIssue(iss) {
+      if (!confirm(`Eliminare la segnalazione #${iss.id}?`)) {
+        return;
+      }
+      try {
+        await window.SCUApi.request("DELETE", `/api/issues/${iss.id}`);
+        this.toast("Segnalazione eliminata", "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
       }
     },
 

@@ -142,6 +142,18 @@ class TripRetroactiveIn(BaseModel):
     notes: str | None = Field(default=None, max_length=2000)
 
 
+class TripUpdateIn(BaseModel):
+    driver_id: int | None = None
+    started_at: datetime | None = None
+    ended_at: datetime | None = None
+    notes: str | None = Field(default=None, max_length=2000)
+    start_photo_id: int | None = None
+    end_photo_id: int | None = None
+    clear_start_photo: bool = False
+    clear_end_photo: bool = False
+    segments: list[RetroactiveSegmentIn] | None = None
+
+
 class TripCancelIn(BaseModel):
     reason: str = Field(min_length=3, max_length=1000)
 

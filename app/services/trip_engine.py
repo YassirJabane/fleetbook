@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import begin_immediate
+from app.models.accounting import AccountingEntry
 from app.models.enums import (
     AnomalyStatus,
     CostStatus,
@@ -14,11 +15,13 @@ from app.models.enums import (
     IssuePriority,
     IssueStatus,
     NotificationSeverity,
+    RefuelStatus,
     SegmentStatus,
     TripStatus,
     TripType,
     VehicleStatus,
 )
+from app.models.refuel import Refuel
 from app.models.trip import OdometerAnomaly, Trip, TripPassenger, TripSegment
 from app.models.user import User
 from app.models.vehicle import Vehicle, VehicleEvent, VehicleIssue
@@ -932,3 +935,307 @@ def create_retroactive_trip(
     if anomaly:
         db.refresh(anomaly)
     return trip, anomaly
+
+
+def _recompute_vehicle_odometer(db: Session, vehicle: Vehicle, fallback_odometer: int | None = None) -> None:
+    """Ricalcola il chilometraggio attuale del veicolo dai viaggi/rifornimenti non annullati."""
+    candidates: list[int] = []
+    for t in db.scalars(
+        select(Trip).where(Trip.vehicle_id == vehicle.id, Trip.status != TripStatus.CANCELLED)
+    ):
+        candidates.append(t.end_odometer if t.end_odometer is not None else t.start_odometer)
+    for r in db.scalars(
+        select(Refuel).where(Refuel.vehicle_id == vehicle.id, Refuel.status == RefuelStatus.ACTIVE)
+    ):
+        candidates.append(r.odometer)
+    if candidates:
+        vehicle.current_odometer = max(candidates)
+    elif fallback_odometer is not None:
+        vehicle.current_odometer = max(0, int(fallback_odometer))
+
+
+def _unlink_trip_accounting_fks(db: Session, trip_id: int, segment_ids: list[int]) -> None:
+    """Scollega i riferimenti FK RESTRICT su accounting_entries preservando la storia del ledger."""
+    for e in db.scalars(select(AccountingEntry).where(AccountingEntry.trip_id == trip_id)):
+        e.trip_id = None
+        e.segment_id = None
+    if segment_ids:
+        for e in db.scalars(select(AccountingEntry).where(AccountingEntry.segment_id.in_(segment_ids))):
+            e.segment_id = None
+    db.flush()
+
+
+def update_trip(
+    db: Session,
+    *,
+    trip_id: int,
+    actor: User,
+    driver_id: int | None = None,
+    started_at: datetime | None = None,
+    ended_at: datetime | None = None,
+    notes: str | None = None,
+    start_photo_id: int | None = None,
+    end_photo_id: int | None = None,
+    clear_start_photo: bool = False,
+    clear_end_photo: bool = False,
+    segments_data: list[dict] | None = None,
+) -> Trip:
+    """
+    Modifica un viaggio concluso (tratte, destinazione, tipologia, guidatore, passeggeri,
+    profilo/budget, chilometri, date, note, foto) ricalcolando odometro, cicli e ledger.
+    """
+    begin_immediate(db)
+    trip = db.get(Trip, trip_id)
+    if not trip:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Viaggio non trovato")
+    if trip.status == TripStatus.ACTIVE:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Termina prima il viaggio attivo per modificarlo")
+    if trip.status == TripStatus.CANCELLED:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Impossibile modificare un viaggio annullato")
+    if trip.is_placeholder:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Usa la ricostruzione anomalie per i gap non attribuiti")
+    if trip.driver_id != actor.id and actor.role.value != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Non autorizzato a modificare questo viaggio")
+
+    new_driver_id = trip.driver_id
+    if driver_id is not None and driver_id != trip.driver_id:
+        if actor.role.value != "admin":
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Solo un admin può cambiare il guidatore del viaggio")
+        new_driver = db.get(User, driver_id)
+        if not new_driver or not new_driver.is_active:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Guidatore selezionato non valido o disattivato")
+        new_driver_id = new_driver.id
+
+    new_start_dt = to_rome(started_at) if started_at is not None else to_rome(trip.started_at)
+    new_end_dt = to_rome(ended_at) if ended_at is not None else to_rome(trip.ended_at or trip.started_at)
+    assert new_start_dt is not None and new_end_dt is not None
+    if new_end_dt < new_start_dt:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="La data/ora di fine viaggio non può precedere quella di inizio",
+        )
+
+    vehicle = db.get(Vehicle, trip.vehicle_id)
+    if not vehicle:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Veicolo associato non trovato")
+
+    before = {
+        "driver_id": trip.driver_id,
+        "start_odometer": trip.start_odometer,
+        "end_odometer": trip.end_odometer,
+        "segments_count": len(trip.segments),
+    }
+
+    eff_start_photo = None if clear_start_photo else (start_photo_id if start_photo_id is not None else trip.start_photo_id)
+    eff_end_photo = None if clear_end_photo else (end_photo_id if end_photo_id is not None else trip.end_photo_id)
+
+    old_segs = list(trip.segments)
+    old_seg_ids = [s.id for s in old_segs]
+
+    if segments_data is not None:
+        if not segments_data:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Almeno un segmento richiesto")
+        for idx, s in enumerate(segments_data):
+            if s["trip_type"] == TripType.UNATTRIBUTED:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Tipologia segmento non consentita")
+            if not s["destination"] or not str(s["destination"]).strip():
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Destinazione obbligatoria in ogni segmento")
+            if int(s["end_odometer"]) < int(s["start_odometer"]):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Segmento {idx + 1}: i km finali non possono essere inferiori ai km iniziali",
+                )
+            if idx > 0 and int(s["start_odometer"]) != int(segments_data[idx - 1]["end_odometer"]):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Segmento {idx + 1}: i km iniziali ({s['start_odometer']}) devono coincidere con i finali del precedente ({segments_data[idx - 1]['end_odometer']})",
+                )
+            budget_engine.validate_active_budget(db, s.get("budget_id"))
+
+        first_start = int(segments_data[0]["start_odometer"])
+        last_end = int(segments_data[-1]["end_odometer"])
+
+        other_segs = list(
+            db.scalars(
+                select(TripSegment).where(
+                    TripSegment.vehicle_id == trip.vehicle_id,
+                    TripSegment.trip_id != trip.id,
+                    TripSegment.status != SegmentStatus.CANCELLED,
+                    TripSegment.is_unattributed_gap.is_(False),
+                    TripSegment.end_odometer.is_not(None),
+                )
+            )
+        )
+        for ex in other_segs:
+            assert ex.end_odometer is not None
+            if first_start < ex.end_odometer and ex.start_odometer < last_end:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        f"Intervallo chilometrico ({first_start}-{last_end} km) sovrapposto al segmento #{ex.id} "
+                        f"già registrato ({ex.start_odometer}-{ex.end_odometer} km)"
+                    ),
+                )
+
+        # Storna eventuali vecchie scritture sul viaggio e scollega segment_id (ON DELETE RESTRICT)
+        accounting_engine.reverse_trip_entries(db, trip.id, actor_id=actor.id, reason=f"Modifica viaggio #{trip.id}")
+        for e in db.scalars(select(AccountingEntry).where(AccountingEntry.segment_id.in_(old_seg_ids))):
+            e.segment_id = None
+        db.flush()
+
+        # Conserva eventuali foto intermedie dei vecchi segmenti allo stesso indice
+        old_photos_by_idx = {s.segment_index: (s.start_photo_id, s.end_photo_id) for s in old_segs}
+        for old_s in old_segs:
+            db.delete(old_s)
+        db.flush()
+
+        for idx, s in enumerate(segments_data, start=1):
+            prev_sp, prev_ep = old_photos_by_idx.get(idx, (None, None))
+            seg_start_photo = eff_start_photo if idx == 1 else (None if clear_start_photo else prev_sp)
+            seg_end_photo = eff_end_photo if idx == len(segments_data) else prev_ep
+            new_seg = TripSegment(
+                trip_id=trip.id,
+                vehicle_id=trip.vehicle_id,
+                segment_index=idx,
+                driver_id=new_driver_id,
+                trip_type=s["trip_type"],
+                origin=str(s["origin"]).strip() or "Sede",
+                destination=str(s["destination"]).strip(),
+                start_odometer=int(s["start_odometer"]),
+                end_odometer=int(s["end_odometer"]),
+                distance_km=int(s["end_odometer"]) - int(s["start_odometer"]),
+                started_at=new_start_dt,
+                ended_at=new_end_dt,
+                start_photo_id=seg_start_photo,
+                end_photo_id=seg_end_photo,
+                status=SegmentStatus.COMPLETED,
+                is_unattributed_gap=False,
+                budget_id=s.get("budget_id"),
+                cost_status=CostStatus.PROVISIONAL,
+                notes=s.get("notes"),
+            )
+            db.add(new_seg)
+            db.flush()
+            _attach_passengers(db, new_seg.id, s.get("passenger_ids") or [], new_driver_id)
+
+        trip.start_odometer = first_start
+        trip.end_odometer = last_end
+    elif new_driver_id != trip.driver_id:
+        for s in old_segs:
+            s.driver_id = new_driver_id
+            # Rimuove il nuovo guidatore se era stato indicato come passeggero
+            for p in list(s.passengers):
+                if p.user_id == new_driver_id:
+                    db.delete(p)
+
+    trip.driver_id = new_driver_id
+    trip.started_at = new_start_dt
+    trip.ended_at = new_end_dt
+    trip.start_photo_id = eff_start_photo
+    trip.end_photo_id = eff_end_photo
+    if notes is not None:
+        trip.notes = notes.strip() or None
+
+    db.flush()
+    _recompute_vehicle_odometer(db, vehicle)
+    fuel_engine.recalculate_vehicle_cycles(db, trip.vehicle_id, actor_id=actor.id)
+
+    log_audit(
+        db,
+        user_id=actor.id,
+        action="TRIP_UPDATED",
+        entity_type="trip",
+        entity_id=trip.id,
+        before=before,
+        after={
+            "driver_id": trip.driver_id,
+            "start_odometer": trip.start_odometer,
+            "end_odometer": trip.end_odometer,
+            "segments_count": len(segments_data) if segments_data is not None else len(old_segs),
+        },
+    )
+    db.commit()
+    db.refresh(trip)
+    return trip
+
+
+def delete_trip(
+    db: Session,
+    *,
+    trip_id: int,
+    actor: User,
+) -> dict:
+    """Elimina definitivamente un viaggio stornando contabilità, scollegando FK e ricalcolando odometro/cicli."""
+    begin_immediate(db)
+    trip = db.get(Trip, trip_id)
+    if not trip:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Viaggio non trovato")
+    if trip.driver_id != actor.id and actor.role.value != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Non autorizzato a eliminare questo viaggio")
+
+    vehicle_id = trip.vehicle_id
+    was_active = trip.status == TripStatus.ACTIVE
+    old_start_odometer = trip.start_odometer
+    snapshot = {
+        "vehicle_id": vehicle_id,
+        "driver_id": trip.driver_id,
+        "status": trip.status.value,
+        "start_odometer": trip.start_odometer,
+        "end_odometer": trip.end_odometer,
+    }
+
+    if trip.status != TripStatus.CANCELLED:
+        accounting_engine.reverse_trip_entries(
+            db, trip.id, actor_id=actor.id, reason=f"Eliminazione viaggio #{trip.id}"
+        )
+
+    seg_ids = [s.id for s in trip.segments]
+    _unlink_trip_accounting_fks(db, trip.id, seg_ids)
+
+    # Gestisci eventuali anomalie odometro collegate al viaggio o ai suoi segmenti
+    anoms = list(
+        db.scalars(
+            select(OdometerAnomaly).where(
+                (OdometerAnomaly.placeholder_trip_id == trip.id)
+                | (OdometerAnomaly.placeholder_segment_id.in_(seg_ids) if seg_ids else False)
+            )
+        )
+    )
+    for a in anoms:
+        if trip.is_placeholder:
+            db.delete(a)
+        else:
+            a.placeholder_trip_id = None
+            a.placeholder_segment_id = None
+    db.flush()
+
+    db.delete(trip)
+    db.flush()
+
+    vehicle = db.get(Vehicle, vehicle_id)
+    if vehicle:
+        if was_active:
+            vehicle.status = VehicleStatus.AVAILABLE
+        _recompute_vehicle_odometer(db, vehicle, fallback_odometer=old_start_odometer)
+        db.add(
+            VehicleEvent(
+                vehicle_id=vehicle.id,
+                event_type="TRIP_DELETED",
+                description=f"Viaggio #{trip_id} eliminato da {actor.full_name}",
+                odometer=vehicle.current_odometer,
+                user_id=actor.id,
+            )
+        )
+
+    fuel_engine.recalculate_vehicle_cycles(db, vehicle_id, actor_id=actor.id)
+
+    log_audit(
+        db,
+        user_id=actor.id,
+        action="TRIP_DELETED",
+        entity_type="trip",
+        entity_id=trip_id,
+        before=snapshot,
+    )
+    db.commit()
+    return {"id": trip_id, "deleted": True}

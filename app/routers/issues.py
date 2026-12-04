@@ -150,3 +150,33 @@ def update_issue(
     db.commit()
     db.refresh(issue)
     return _serialize_issue(db, issue)
+
+
+@router.delete("/{issue_id}")
+def delete_issue(
+    issue_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    issue = db.get(VehicleIssue, issue_id)
+    if not issue:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Segnalazione non trovata")
+    if current_user.role.value != "admin" and issue.reported_by_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Non autorizzato a eliminare questa segnalazione")
+
+    snapshot = {
+        "vehicle_id": issue.vehicle_id,
+        "category": issue.category.value,
+        "description": issue.description,
+    }
+    db.delete(issue)
+    log_audit(
+        db,
+        user_id=current_user.id,
+        action="ISSUE_DELETED",
+        entity_type="vehicle_issue",
+        entity_id=issue_id,
+        before=snapshot,
+    )
+    db.commit()
+    return {"id": issue_id, "deleted": True}

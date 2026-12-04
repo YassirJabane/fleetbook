@@ -3,15 +3,17 @@ from fastapi.encoders import jsonable_encoder
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.database import get_db
+from app.database import begin_immediate, get_db
 from app.middleware.idempotency import check_idempotency, save_idempotency_result
 from app.middleware.permissions import get_current_user, require_admin
+from app.models.accounting import AccountingEntry
 from app.models.enums import UserRole
 from app.models.refuel import Refuel, RefuelCycle
 from app.models.user import User
 from app.models.vehicle import Vehicle
 from app.schemas.common import RefuelCreateIn, RefuelRectifyIn
-from app.services import fuel_engine
+from app.services import accounting_engine, fuel_engine, trip_engine
+from app.services.audit_engine import log_audit
 
 router = APIRouter(prefix="/api/refuels", tags=["refuels"])
 
@@ -162,3 +164,59 @@ def api_rectify_refuel(
         "original": _serialize_refuel(db, original),
         "replacement": _serialize_refuel(db, replacement) if replacement else None,
     }
+
+
+@router.delete("/{refuel_id}")
+def api_delete_refuel(
+    refuel_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    begin_immediate(db)
+    refuel = db.get(Refuel, refuel_id)
+    if not refuel:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Rifornimento non trovato")
+    if current_user.role != UserRole.ADMIN and refuel.recorded_by_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Non autorizzato a eliminare questo rifornimento")
+
+    vehicle_id = refuel.vehicle_id
+    snapshot = {
+        "vehicle_id": vehicle_id,
+        "odometer": refuel.odometer,
+        "amount_eur": str(refuel.amount_eur),
+        "payer_id": refuel.payer_id,
+    }
+
+    accounting_engine.reverse_entries_for_refuel(
+        db, refuel_id, actor_id=current_user.id, reason=f"Eliminazione rifornimento #{refuel_id}"
+    )
+    for e in db.scalars(select(AccountingEntry).where(AccountingEntry.refuel_id == refuel_id)):
+        e.refuel_id = None
+    for other in db.scalars(select(Refuel).where(Refuel.rectifies_refuel_id == refuel_id)):
+        other.rectifies_refuel_id = None
+    for c in db.scalars(select(RefuelCycle).where((RefuelCycle.start_refuel_id == refuel_id) | (RefuelCycle.end_refuel_id == refuel_id))):
+        if c.start_refuel_id == refuel_id:
+            c.start_refuel_id = None
+        if c.end_refuel_id == refuel_id:
+            c.end_refuel_id = None
+    db.flush()
+
+    db.delete(refuel)
+    db.flush()
+
+    fuel_engine.recalculate_vehicle_cycles(db, vehicle_id, actor_id=current_user.id)
+
+    vehicle = db.get(Vehicle, vehicle_id)
+    if vehicle is not None:
+        trip_engine._recompute_vehicle_odometer(db, vehicle)
+
+    log_audit(
+        db,
+        user_id=current_user.id,
+        action="REFUEL_DELETED",
+        entity_type="refuel",
+        entity_id=refuel_id,
+        before=snapshot,
+    )
+    db.commit()
+    return {"id": refuel_id, "deleted": True}

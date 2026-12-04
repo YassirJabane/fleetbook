@@ -174,3 +174,96 @@ def test_duplicate_retroactive_rectify_and_anomaly_cycle(client: TestClient, see
     assert r_bad.status_code == 201
     cycles_after = client.get(f"/api/refuels/cycles?vehicle_id={v1.id}", headers=headers_for("admin@example.com")).json()
     assert any(c["status"] == "ANOMALY" for c in cycles_after)
+
+
+def test_delete_refuel_reverses_accounting_and_recalculates_cycles(
+    client, db_session, seeded_data
+):
+    from datetime import datetime, timedelta, timezone
+    from decimal import Decimal
+    from tests.conftest import headers_for
+
+    v1 = seeded_data["v1"]
+    base_dt = datetime(2026, 4, 1, 9, 0, tzinfo=timezone.utc)
+
+    # 1. Pieno iniziale FULL a 50000 km registrato da admin
+    r1 = client.post(
+        "/api/refuels",
+        json={
+            "vehicle_id": v1.id,
+            "odometer": 50000,
+            "amount_eur": "45.00",
+            "liters": "25.000",
+            "refuel_type": "FULL",
+            "refuel_date": base_dt.isoformat(),
+        },
+        headers=headers_for("admin@example.com"),
+    )
+    assert r1.status_code == 201
+
+    # 2. Viaggio personale di vol_a (50000 -> 50100)
+    r_trip = client.post(
+        "/api/trips/retroactive",
+        json={
+            "vehicle_id": v1.id,
+            "started_at": (base_dt + timedelta(hours=2)).isoformat(),
+            "ended_at": (base_dt + timedelta(hours=3)).isoformat(),
+            "segments": [
+                {
+                    "trip_type": "PERSONAL",
+                    "origin": "Sede",
+                    "destination": "Lago",
+                    "start_odometer": 50000,
+                    "end_odometer": 50100,
+                    "passenger_ids": [],
+                }
+            ],
+        },
+        headers=headers_for("vol_a@example.com"),
+    )
+    assert r_trip.status_code in (200, 201)
+    trip_id = r_trip.json()["trip"]["id"]
+
+    # 3. Secondo pieno FULL registrato da vol_b a 50200 km -> anticipo + consolidamento ciclo
+    r2 = client.post(
+        "/api/refuels",
+        json={
+            "vehicle_id": v1.id,
+            "odometer": 50200,
+            "amount_eur": "36.00",
+            "liters": "20.000",
+            "refuel_type": "FULL",
+            "refuel_date": (base_dt + timedelta(days=1)).isoformat(),
+        },
+        headers=headers_for("vol_b@example.com"),
+    )
+    assert r2.status_code == 201
+    r2_data = r2.json()
+    refuel2_id = r2_data["id"] if "id" in r2_data else r2_data["refuel"]["id"]
+
+    sum_b_before = client.get("/api/accounting/my-summary", headers=headers_for("vol_b@example.com")).json()
+    assert Decimal(str(sum_b_before["fuel_advances"])) == Decimal("36.00")
+    trip_before = next(t for t in client.get("/api/trips", headers=headers_for("admin@example.com")).json() if t["id"] == trip_id)
+    assert trip_before["segments"][0]["cost_status"] == "CONSOLIDATED"
+
+    # 4. Permesso: vol_a non può eliminare il rifornimento registrato da vol_b
+    assert client.delete(f"/api/refuels/{refuel2_id}", headers=headers_for("vol_a@example.com")).status_code == 403
+
+    # 5. vol_b elimina il proprio rifornimento -> anticipo stornato, ciclo ricalcolato e tratta torna PROVISIONAL
+    r_del = client.delete(f"/api/refuels/{refuel2_id}", headers=headers_for("vol_b@example.com"))
+    assert r_del.status_code == 200
+    assert r_del.json() == {"id": refuel2_id, "deleted": True}
+
+    sum_b_after = client.get("/api/accounting/my-summary", headers=headers_for("vol_b@example.com")).json()
+    assert Decimal(str(sum_b_after["fuel_advances"])) == Decimal("0.00")
+    assert Decimal(str(sum_b_after["net_balance"])) == Decimal("0.00")
+
+    trip_after = next(t for t in client.get("/api/trips", headers=headers_for("admin@example.com")).json() if t["id"] == trip_id)
+    assert trip_after["segments"][0]["cost_status"] == "PROVISIONAL"
+
+    v1_info = next(v for v in client.get("/api/vehicles", headers=headers_for("admin@example.com")).json() if v["id"] == v1.id)
+    assert v1_info["current_odometer"] == 50100
+
+    audits = client.get("/api/admin/audit-logs", headers=headers_for("admin@example.com")).json()
+    assert any(a["action"] == "REFUEL_DELETED" and a["entity_id"] == refuel2_id for a in audits)
+

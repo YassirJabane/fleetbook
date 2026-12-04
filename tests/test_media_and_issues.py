@@ -258,3 +258,97 @@ def test_media_gallery_context_and_admin_review(client: TestClient, seeded_data)
 
     audits = client.get("/api/admin/audit-logs", headers=headers_for("admin@example.com")).json()
     assert any(a["action"] == "MEDIA_REVIEWED" and a["entity_id"] == p_start for a in audits)
+
+
+def test_delete_media_and_issue_unlinks_and_cleans_disk(
+    client, db_session, seeded_data
+):
+    from datetime import datetime, timedelta, timezone
+    from app.config import get_settings
+    from tests.conftest import headers_for
+
+    v1 = seeded_data["v1"]
+    png_bytes = _make_png_bytes()
+
+    # 1. Carica foto come vol_a e collegala sia a un viaggio sia a una segnalazione
+    r_up = client.post(
+        "/api/media/upload",
+        data={"kind": "TRIP_START", "vehicle_id": str(v1.id)},
+        files={"file": ("km.png", png_bytes, "image/png")},
+        headers=headers_for("vol_a@example.com"),
+    )
+    assert r_up.status_code == 201
+    media_id = r_up.json()["id"]
+    from app.models.media import MediaFile
+
+    media_row = db_session.get(MediaFile, media_id)
+    assert media_row is not None
+    uploads_dir = get_settings().uploads_dir
+    disk_file = uploads_dir / media_row.relative_path
+    assert disk_file.exists()
+
+    base_dt = datetime(2026, 3, 2, 10, 0, tzinfo=timezone.utc)
+    r_trip = client.post(
+        "/api/trips/retroactive",
+        json={
+            "vehicle_id": v1.id,
+            "started_at": base_dt.isoformat(),
+            "ended_at": (base_dt + timedelta(hours=1)).isoformat(),
+            "start_photo_id": media_id,
+            "segments": [
+                {
+                    "trip_type": "WORK",
+                    "origin": "Sede",
+                    "destination": "Centro",
+                    "start_odometer": 50000,
+                    "end_odometer": 50020,
+                    "passenger_ids": [],
+                }
+            ],
+        },
+        headers=headers_for("vol_a@example.com"),
+    )
+    assert r_trip.status_code in (200, 201)
+    trip_id = r_trip.json()["trip"]["id"]
+
+    r_issue = client.post(
+        "/api/issues",
+        json={
+            "vehicle_id": v1.id,
+            "category": "DAMAGE",
+            "priority": "HIGH",
+            "description": "Graffio paraurti posteriore",
+            "photo_id": media_id,
+        },
+        headers=headers_for("vol_a@example.com"),
+    )
+    assert r_issue.status_code == 201
+    issue_id = r_issue.json()["id"]
+
+    # 2. Altro volontario non può eliminare né foto né segnalazione
+    assert client.delete(f"/api/media/{media_id}", headers=headers_for("vol_b@example.com")).status_code == 403
+    assert client.delete(f"/api/issues/{issue_id}", headers=headers_for("vol_b@example.com")).status_code == 403
+
+    # 3. Eliminazione foto scollega FK su Trip/Issue e rimuove il file fisico dal disco
+    r_del_media = client.delete(f"/api/media/{media_id}", headers=headers_for("vol_a@example.com"))
+    assert r_del_media.status_code == 200
+    assert r_del_media.json() == {"id": media_id, "deleted": True}
+    assert not disk_file.exists()
+    assert client.get(f"/api/media/{media_id}", headers=headers_for("admin@example.com")).status_code == 404
+
+    trip_after = next(t for t in client.get("/api/trips", headers=headers_for("admin@example.com")).json() if t["id"] == trip_id)
+    assert trip_after["start_photo_id"] is None
+    issue_after = next(i for i in client.get("/api/issues", headers=headers_for("admin@example.com")).json() if i["id"] == issue_id)
+    assert issue_after["photo_id"] is None
+
+    # 4. Eliminazione segnalazione
+    r_del_issue = client.delete(f"/api/issues/{issue_id}", headers=headers_for("admin@example.com"))
+    assert r_del_issue.status_code == 200
+    assert r_del_issue.json() == {"id": issue_id, "deleted": True}
+    issues_list = client.get("/api/issues", headers=headers_for("admin@example.com")).json()
+    assert all(i["id"] != issue_id for i in issues_list)
+
+    audits = client.get("/api/admin/audit-logs", headers=headers_for("admin@example.com")).json()
+    assert any(a["action"] == "MEDIA_DELETED" and a["entity_id"] == media_id for a in audits)
+    assert any(a["action"] == "ISSUE_DELETED" and a["entity_id"] == issue_id for a in audits)
+

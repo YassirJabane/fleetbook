@@ -485,7 +485,9 @@
                   <button class="btn btn-sm btn-primary" x-show="t.status==='ACTIVE' && (t.driver_id===user.id || isAdmin)" @click="openStopTripModal(t)">TAPPA / CAMBIO</button>
                   <button class="btn btn-sm btn-warning" x-show="t.status==='ACTIVE' && (t.driver_id===user.id || isAdmin)" @click="openEndTripModal(t)">Termina</button>
                   <button class="btn btn-sm btn-danger" x-show="t.status==='ACTIVE' && isAdmin" @click="openForceCloseModal(t)">Chiusura Admin</button>
+                  <button class="btn btn-sm" x-show="t.status!=='ACTIVE' && t.status!=='CANCELLED' && !t.is_placeholder && (t.driver_id===user.id || isAdmin)" @click="openEditTripModal(t)">Modifica</button>
                   <button class="btn btn-sm" x-show="t.status!=='CANCELLED' && (t.driver_id===user.id || isAdmin)" @click="openCancelTripModal(t)">Annulla</button>
+                  <button class="btn btn-sm btn-danger" x-show="t.driver_id===user.id || isAdmin" @click="deleteTrip(t)">Elimina</button>
                 </div>
               </div>
 
@@ -614,6 +616,7 @@
                     <td class="flex gap-2">
                       <button class="btn btn-sm" x-show="r.receipt_photo_id" @click="viewPhoto(r.receipt_photo_id)">Foto</button>
                       <button class="btn btn-sm btn-warning" x-show="isAdmin" @click="openRectifyModal(r)">Rettifica</button>
+                      <button class="btn btn-sm btn-danger" x-show="isAdmin || Number(r.recorded_by_id) === Number(user.id)" @click="deleteRefuel(r)">Elimina</button>
                     </td>
                   </tr>
                 </template>
@@ -832,6 +835,7 @@
                     <td class="flex gap-2">
                       <button class="btn btn-sm" x-show="iss.photo_id" @click="viewPhoto(iss.photo_id)">Foto</button>
                       <button class="btn btn-sm btn-primary" x-show="isAdmin" @click="openIssueEditModal(iss)">Gestisci</button>
+                      <button class="btn btn-sm btn-danger" x-show="isAdmin || Number(iss.reported_by_id) === Number(user.id)" @click="deleteIssue(iss)">Elimina</button>
                     </td>
                   </tr>
                 </template>
@@ -944,7 +948,8 @@
                 <div class="flex gap-2 wrap" style="margin-top:auto; padding-top:6px;">
                   <button class="btn btn-sm" @click="openMediaModal(m)">Apri</button>
                   <button class="btn btn-sm btn-primary" x-show="isAdmin && m.review_status !== 'VERIFIED'" @click="reviewMedia(m.id, 'VERIFIED', m.review_notes || '')">Verifica</button>
-                  <button class="btn btn-sm btn-danger" x-show="isAdmin && m.review_status !== 'FLAGGED'" @click="openMediaModal(m)">Segnala</button>
+                  <button class="btn btn-sm btn-warning" x-show="isAdmin && m.review_status !== 'FLAGGED'" @click="openMediaModal(m)">Segnala</button>
+                  <button class="btn btn-sm btn-danger" x-show="isAdmin || Number(m.uploaded_by_id) === Number(user.id)" @click="deleteMedia(m)">Elimina</button>
                 </div>
               </div>
             </div>
@@ -1563,6 +1568,124 @@
           </form>
         </template>
 
+        <!-- Modale Modifica Viaggio -->
+        <template x-if="modal==='editTrip'">
+          <form @submit.prevent="submitEditTrip()">
+            <div class="card-header">
+              <h3 class="card-title" x-text="`Modifica Viaggio #${editTripForm.id}`"></h3>
+              <button type="button" class="btn btn-sm" @click="modal=null">Chiudi</button>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label class="label">Veicolo</label>
+                <input class="input" type="text" :value="editTripForm.vehicle_label" disabled />
+              </div>
+              <template x-if="isAdmin">
+                <div class="field">
+                  <label class="label">Guidatore</label>
+                  <select class="select" required x-model="editTripForm.driver_id">
+                    <template x-for="u in activeUsers" :key="u.id"><option :value="u.id" x-text="u.full_name"></option></template>
+                  </select>
+                </div>
+              </template>
+              <template x-if="!isAdmin">
+                <div class="field">
+                  <label class="label">Guidatore</label>
+                  <input class="input" type="text" :value="userNameById(editTripForm.driver_id)" disabled />
+                </div>
+              </template>
+              <div class="field">
+                <label class="label">Data/ora inizio</label>
+                <input class="input" type="datetime-local" required x-model="editTripForm.started_at" />
+              </div>
+              <div class="field">
+                <label class="label">Data/ora fine</label>
+                <input class="input" type="datetime-local" required x-model="editTripForm.ended_at" />
+              </div>
+
+              <div class="field field-full">
+                <div class="flex items-center justify-between mb-2">
+                  <label class="label" style="margin:0;">Segmenti del viaggio</label>
+                  <button type="button" class="btn btn-sm" @click="addEditTripSegment()">+ Aggiungi segmento</button>
+                </div>
+                <template x-for="(seg, idx) in editTripForm.segments" :key="idx">
+                  <div class="card mb-2" style="padding:12px; background: var(--bg-subtle);">
+                    <div class="flex items-center justify-between mb-2">
+                      <strong style="font-size:12px;" x-text="`Segmento #${idx + 1}`"></strong>
+                      <button type="button" class="btn btn-sm" x-show="editTripForm.segments.length > 1" @click="removeEditTripSegment(idx)">Rimuovi</button>
+                    </div>
+                    <div class="form-grid">
+                      <div class="field">
+                        <label class="label">Tipologia</label>
+                        <select class="select" x-model="seg.trip_type">
+                          <option value="WORK">Lavoro / Progetto</option>
+                          <option value="PERSONAL">Personale</option>
+                        </select>
+                      </div>
+                      <div class="field">
+                        <label class="label">Partenza</label>
+                        <input class="input" type="text" required x-model="seg.origin" />
+                      </div>
+                      <div class="field field-full">
+                        <label class="label">Destinazione</label>
+                        <input class="input" type="text" required x-model="seg.destination" />
+                      </div>
+                      <div class="field">
+                        <label class="label">Km iniziali</label>
+                        <input class="input" type="number" min="0" required x-model="seg.start_odometer" />
+                      </div>
+                      <div class="field">
+                        <label class="label">Km finali</label>
+                        <input class="input" type="number" min="0" required x-model="seg.end_odometer" />
+                      </div>
+                      <div class="field field-full">
+                        <label class="label">Occupanti (anche altri gruppi)</label>
+                        <div class="hint mb-1">Guidatore: <strong x-text="userNameById(editTripForm.driver_id)"></strong> (incluso). Passeggeri:</div>
+                        <div class="flex gap-2 wrap">
+                          <template x-for="u in sortedPassengersFor(editTripForm.driver_id)" :key="u.id">
+                            <span class="pax-chip" :class="{selected: seg.passenger_ids.includes(u.id)}" @click="togglePax(seg.passenger_ids, u.id)" x-text="u.full_name + (!isMemberOfActiveGroup(u.id) ? ' (altro gruppo)' : '')"></span>
+                          </template>
+                        </div>
+                      </div>
+                      <div class="field field-full" x-show="budgets.length > 0">
+                        <label class="label">Profilo / Gruppo segmento (opzionale)</label>
+                        <select class="select" x-model="seg.budget_id">
+                          <option value="">Auto-rilevato dai membri</option>
+                          <template x-for="b in budgets.filter(x => x.is_active)" :key="b.id">
+                            <option :value="b.id" x-text="b.name"></option>
+                          </template>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                </template>
+              </div>
+
+              <div class="field">
+                <label class="label">Sostituisci foto inizio (opz.)</label>
+                <input class="input" type="file" accept="image/*" capture="environment" @change="handleNamedPhotoSelect($event, editTripForm, 'start_photo')" />
+                <label class="flex items-center gap-2 mt-2" x-show="editTripForm.has_start_photo && !editTripForm.start_photo" style="font-size:12px;">
+                  <input type="checkbox" x-model="editTripForm.clear_start_photo" /><span>Rimuovi foto inizio attuale</span>
+                </label>
+              </div>
+              <div class="field">
+                <label class="label">Sostituisci foto fine (opz.)</label>
+                <input class="input" type="file" accept="image/*" capture="environment" @change="handleNamedPhotoSelect($event, editTripForm, 'end_photo')" />
+                <label class="flex items-center gap-2 mt-2" x-show="editTripForm.has_end_photo && !editTripForm.end_photo" style="font-size:12px;">
+                  <input type="checkbox" x-model="editTripForm.clear_end_photo" /><span>Rimuovi foto fine attuale</span>
+                </label>
+              </div>
+              <div class="field field-full">
+                <label class="label">Note</label>
+                <input class="input" type="text" x-model="editTripForm.notes" />
+              </div>
+              <div class="field field-full">
+                <button class="btn btn-primary btn-block" :disabled="submitting" type="submit" x-text="submitting ? 'Salvataggio...' : 'Salva Modifiche Viaggio'"></button>
+              </div>
+            </div>
+          </form>
+        </template>
+
         <!-- Modale Fine Viaggio -->
         <template x-if="modal==='endTrip'">
           <form @submit.prevent="submitEndTrip()">
@@ -1949,6 +2072,7 @@
               <div class="flex gap-2">
                 <a class="btn btn-sm" :href="photoModalMeta ? `/api/media/${photoModalMeta.id}` : photoModalUrl" target="_blank">Apri originale</a>
                 <a class="btn btn-sm" :href="photoModalMeta ? `/api/media/${photoModalMeta.id}?download=1` : photoModalUrl" target="_blank">Scarica</a>
+                <button type="button" class="btn btn-sm btn-danger" x-show="photoModalMeta && (isAdmin || Number(photoModalMeta.uploaded_by_id) === Number(user.id))" @click="deleteMedia(photoModalMeta)">Elimina</button>
                 <button type="button" class="btn btn-sm" @click="modal=null">Chiudi</button>
               </div>
             </div>
@@ -1997,11 +2121,11 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/vendor/chart.umd.min.js"></script>
-<script src="/static/js/icons.js?v=4"></script>
-<script src="/static/js/media.js?v=4"></script>
-<script src="/static/js/db.js?v=4"></script>
-<script src="/static/js/api.js?v=4"></script>
-<script src="/static/js/sync.js?v=4"></script>
-<script src="/static/js/app.js?v=4"></script>
+<script src="/static/js/icons.js?v=5"></script>
+<script src="/static/js/media.js?v=5"></script>
+<script src="/static/js/db.js?v=5"></script>
+<script src="/static/js/api.js?v=5"></script>
+<script src="/static/js/sync.js?v=5"></script>
+<script src="/static/js/app.js?v=5"></script>
 <script defer src="/static/js/vendor/alpine.min.js"></script>
 {% endblock %}

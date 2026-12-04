@@ -12,7 +12,7 @@ from app.models.user import User
 from app.models.vehicle import Vehicle, VehicleDocument, VehicleIssue
 from app.schemas.common import MediaReviewIn
 from app.services.audit_engine import log_audit
-from app.services.image_engine import resolve_media_path, save_uploaded_media
+from app.services.image_engine import delete_media_file_from_disk, resolve_media_path, save_uploaded_media
 from app.utils.time import now_rome
 
 router = APIRouter(prefix="/api/media", tags=["media"])
@@ -299,3 +299,53 @@ def get_media(
         content_disposition_type="attachment" if download else "inline",
         headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"},
     )
+
+
+@router.delete("/{media_id}")
+def delete_media(
+    media_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    media = db.get(MediaFile, media_id)
+    if not media:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Immagine o documento non trovato")
+    if current_user.role.value != "admin" and media.uploaded_by_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Non autorizzato a eliminare questo file")
+
+    snapshot = {
+        "original_filename": media.original_filename,
+        "entity_type": media.entity_type,
+        "uploaded_by_id": media.uploaded_by_id,
+    }
+
+    # Scollega riferimenti FK su tutte le entità collegate
+    for t in db.scalars(select(Trip).where((Trip.start_photo_id == media_id) | (Trip.end_photo_id == media_id))):
+        if t.start_photo_id == media_id:
+            t.start_photo_id = None
+        if t.end_photo_id == media_id:
+            t.end_photo_id = None
+    for s in db.scalars(select(TripSegment).where((TripSegment.start_photo_id == media_id) | (TripSegment.end_photo_id == media_id))):
+        if s.start_photo_id == media_id:
+            s.start_photo_id = None
+        if s.end_photo_id == media_id:
+            s.end_photo_id = None
+    for r in db.scalars(select(Refuel).where(Refuel.receipt_photo_id == media_id)):
+        r.receipt_photo_id = None
+    for iss in db.scalars(select(VehicleIssue).where(VehicleIssue.photo_id == media_id)):
+        iss.photo_id = None
+    for doc in db.scalars(select(VehicleDocument).where(VehicleDocument.media_file_id == media_id)):
+        doc.media_file_id = None
+
+    db.delete(media)
+    log_audit(
+        db,
+        user_id=current_user.id,
+        action="MEDIA_DELETED",
+        entity_type="media_file",
+        entity_id=media_id,
+        before=snapshot,
+    )
+    db.commit()
+    delete_media_file_from_disk(media)
+    return {"id": media_id, "deleted": True}
