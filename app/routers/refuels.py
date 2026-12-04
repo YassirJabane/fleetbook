@@ -48,6 +48,7 @@ def _serialize_refuel(db: Session, r: Refuel) -> dict:
 @router.get("")
 def list_refuels(
     vehicle_id: int | None = None,
+    budget_id: int | None = None,
     include_voided: bool = False,
     db: Session = Depends(get_db),
     _user: User = Depends(get_current_user),
@@ -55,6 +56,8 @@ def list_refuels(
     stmt = select(Refuel).order_by(Refuel.refuel_date.desc(), Refuel.id.desc())
     if vehicle_id is not None:
         stmt = stmt.where(Refuel.vehicle_id == vehicle_id)
+    if budget_id is not None:
+        stmt = stmt.where(Refuel.budget_id == budget_id)
     rows = []
     for r in db.scalars(stmt):
         if not include_voided and r.status.value != "ACTIVE":

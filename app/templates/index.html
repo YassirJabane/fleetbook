@@ -13,11 +13,36 @@
   <!-- Sidebar Desktop -->
   <aside class="sidebar">
     <div class="brand">
-      <div class="brand-logo">SCU</div>
+      <div class="brand-logo">FB</div>
       <div>
         <div class="brand-title">{{ app_name }}</div>
         <div class="brand-sub">{{ org_name }}</div>
       </div>
+    </div>
+
+    <!-- Selettore Budget Attivo (stile Actual Budget) -->
+    <div class="budget-switcher-box">
+      <div class="budget-switcher-head">
+        <span class="budget-switcher-label">Budget Attivo</span>
+        <button type="button" class="btn btn-sm" style="padding:2px 7px; font-size:11px;" x-show="isAdmin" @click="openBudgetModal()" title="Nuovo budget">+</button>
+      </div>
+      <select class="select" style="padding:7px 9px; font-size:12px;" x-model="activeBudgetId" @change="selectActiveBudget($event.target.value)">
+        <option value="">Tutti i budget (Flotta)</option>
+        <template x-for="b in budgets.filter(x => x.is_active)" :key="b.id">
+          <option :value="String(b.id)" x-text="`${b.name}${b.group_name ? ' [' + b.group_name + ']' : ''} — ${fmtEur(b.remaining_eur)}`"></option>
+        </template>
+      </select>
+      <template x-if="activeBudget">
+        <div class="mt-2" style="font-size:11px;">
+          <div class="flex items-center justify-between">
+            <span class="text-muted">Residuo</span>
+            <strong :class="Number(activeBudget.remaining_eur) < 0 ? 'text-danger' : 'text-success'" x-text="fmtEur(activeBudget.remaining_eur)"></strong>
+          </div>
+          <div class="budget-progress">
+            <div class="budget-progress-bar" :style="`width:${Math.min(100, Math.max(0, Number(activeBudget.pct_used || 0)))}%; background:${activeBudget.status_flag==='EXCEEDED' ? 'var(--danger)' : (activeBudget.status_flag==='WARNING' ? 'var(--warning)' : 'var(--primary)')}`"></div>
+          </div>
+        </div>
+      </template>
     </div>
 
     <div class="nav-list">
@@ -32,6 +57,10 @@
       </button>
       <button class="nav-item" :class="{active: tab==='refuels'}" @click="switchTab('refuels')">
         <span x-html="icon('fuel')"></span><span>Rifornimenti</span>
+      </button>
+      <button class="nav-item" :class="{active: tab==='photos'}" @click="switchTab('photos')">
+        <span x-html="icon('camera')"></span><span>Revisione Foto</span>
+        <span class="badge badge-warning" style="margin-left:auto;" x-show="mediaCounts.pending > 0" x-text="mediaCounts.pending"></span>
       </button>
       <button class="nav-item" :class="{active: tab==='accounting'}" @click="switchTab('accounting')">
         <span x-html="icon('wallet')"></span><span>Contabilità</span>
@@ -69,13 +98,23 @@
   <div class="main-area">
     <header class="topbar">
       <div class="flex items-center gap-2">
-        <strong style="font-size:15px;" x-text="({dashboard:'Dashboard',fleet:'Flotta Veicoli',trips:'Registro Viaggi',refuels:'Rifornimenti & Cicli',accounting:'Contabilità & Saldi',reports:'Report & Esportazioni',issues:'Segnalazioni & Manutenzione',admin:'Amministrazione & Audit',profile:'Profilo, Tema & Offline'})[tab]"></strong>
+        <strong style="font-size:15px;" x-text="({dashboard:'Dashboard',fleet:'Flotta Veicoli',trips:'Registro Viaggi',refuels:'Rifornimenti & Cicli',photos:'Galleria & Revisione Foto',accounting:'Contabilità & Saldi',reports:'Report & Esportazioni',issues:'Segnalazioni & Manutenzione',admin:'Amministrazione & Audit',profile:'Profilo, Tema & Offline'})[tab]"></strong>
         <span class="badge" :class="online ? 'badge-success' : 'badge-danger'" x-text="online ? 'Connesso' : 'Offline'"></span>
         <template x-if="outbox.filter(i => i.status !== 'SYNCED').length > 0">
           <button class="btn btn-sm btn-warning" @click="syncNow()" x-text="`Coda: ${outbox.filter(i => i.status !== 'SYNCED').length}`"></button>
         </template>
       </div>
       <div class="flex items-center gap-2">
+        <select class="select topbar-budget-select" x-show="budgets.length > 0" x-model="activeBudgetId" @change="selectActiveBudget($event.target.value)" title="Budget attivo">
+          <option value="">Tutti i budget</option>
+          <template x-for="b in budgets.filter(x => x.is_active)" :key="b.id">
+            <option :value="String(b.id)" x-text="`${b.name} (${fmtEur(b.remaining_eur)})`"></option>
+          </template>
+        </select>
+        <button class="btn btn-sm" @click="switchTab('photos')" title="Galleria e revisione foto">
+          <span x-html="icon('camera', 15)"></span>
+          <span class="badge badge-warning" style="padding:1px 5px; font-size:10px;" x-show="mediaCounts.pending > 0" x-text="mediaCounts.pending"></span>
+        </button>
         <template x-if="installPrompt">
           <button class="btn btn-sm btn-primary" @click="installPWA()">Installa App</button>
         </template>
@@ -86,6 +125,30 @@
     </header>
 
     <main class="content-wrap">
+
+      <!-- Banner Contesto Budget Attivo -->
+      <template x-if="activeBudget">
+        <div class="budget-context-bar">
+          <div>
+            <div class="flex items-center gap-2 wrap">
+              <span class="badge badge-info">Budget Attivo</span>
+              <strong x-text="activeBudget.name"></strong>
+              <span class="badge badge-neutral" x-show="activeBudget.group_name" x-text="activeBudget.group_name"></span>
+              <span class="badge" :class="activeBudget.status_flag==='EXCEEDED' ? 'badge-danger' : (activeBudget.status_flag==='WARNING' ? 'badge-warning' : 'badge-success')" x-text="`${activeBudget.pct_used}% usato`"></span>
+            </div>
+            <div class="text-muted mt-2" style="font-size:12px;">
+              Disponibile: <strong x-text="fmtEur(activeBudget.effective_budget_eur)"></strong> •
+              Speso: <strong x-text="fmtEur(activeBudget.spent_eur)"></strong> •
+              Residuo: <strong :class="Number(activeBudget.remaining_eur) < 0 ? 'text-danger' : 'text-success'" x-text="fmtEur(activeBudget.remaining_eur)"></strong>
+            </div>
+          </div>
+          <div class="flex gap-2 wrap">
+            <button class="btn btn-sm btn-primary" @click="downloadActiveBudgetStatementPdf()">Estratto Conto PDF</button>
+            <button class="btn btn-sm" x-show="isAdmin" @click="openBudgetTxModal(activeBudget)">+ Movimento</button>
+            <button class="btn btn-sm" @click="selectActiveBudget('')">Tutti i budget</button>
+          </div>
+        </div>
+      </template>
 
       <!-- TAB: DASHBOARD -->
       <section x-show="tab==='dashboard'">
@@ -415,6 +478,7 @@
                       <th class="num">Km</th>
                       <th>Stato Costo</th>
                       <th class="num">Costo</th>
+                      <th>Foto</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -427,6 +491,13 @@
                         <td class="num" x-text="seg.distance_km !== null ? seg.distance_km + ' km' : '-'"></td>
                         <td><span class="badge" :class="statusBadge(seg.cost_status).cls" x-text="statusBadge(seg.cost_status).label"></span></td>
                         <td class="num" x-text="seg.total_cost !== null ? fmtEur(seg.total_cost) : (seg.estimated_cost !== null ? '~' + fmtEur(seg.estimated_cost) : '-')"></td>
+                        <td>
+                          <div class="flex gap-2">
+                            <button class="btn btn-sm" x-show="seg.start_photo_id" @click="viewPhoto(seg.start_photo_id, `Viaggio #${t.id} Seg. #${seg.segment_index} Inizio`)">Inizio</button>
+                            <button class="btn btn-sm" x-show="seg.end_photo_id" @click="viewPhoto(seg.end_photo_id, `Viaggio #${t.id} Seg. #${seg.segment_index} Tappa/Fine`)">Tappa/Fine</button>
+                            <span class="text-muted" x-show="!seg.start_photo_id && !seg.end_photo_id">-</span>
+                          </div>
+                        </td>
                       </tr>
                     </template>
                   </tbody>
@@ -734,6 +805,111 @@
               </tbody>
             </table>
           </div>
+        </div>
+      </section>
+
+      <!-- TAB: REVISIONE FOTO -->
+      <section x-show="tab==='photos'">
+        <div class="flex items-center justify-between mb-3 wrap gap-2">
+          <div>
+            <h2 style="font-size:16px; margin:0;">Galleria &amp; Revisione Foto</h2>
+            <div class="card-sub">Controlla i cruscotti (inizio, tappe intermedie, fine), gli scontrini carburante e le segnalazioni</div>
+          </div>
+          <button class="btn btn-sm" @click="loadMedia()">Aggiorna</button>
+        </div>
+
+        <div class="grid-4 mb-4">
+          <div class="card"><div class="kpi-label">Totale Allegati</div><div class="kpi-value" x-text="mediaCounts.total"></div></div>
+          <div class="card"><div class="kpi-label">Da Verificare</div><div class="kpi-value text-warning" x-text="mediaCounts.pending"></div></div>
+          <div class="card"><div class="kpi-label">Verificate</div><div class="kpi-value text-success" x-text="mediaCounts.verified"></div></div>
+          <div class="card"><div class="kpi-label">Segnalate / Anomale</div><div class="kpi-value text-danger" x-text="mediaCounts.flagged"></div></div>
+        </div>
+
+        <div class="card mb-4">
+          <div class="form-grid" style="grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));">
+            <div class="field">
+              <label class="label">Stato revisione</label>
+              <select class="select" x-model="mediaFilters.review_status" @change="loadMedia()">
+                <option value="">Tutti</option>
+                <option value="PENDING">Da verificare</option>
+                <option value="VERIFIED">Verificate</option>
+                <option value="FLAGGED">Segnalate</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="label">Categoria</label>
+              <select class="select" x-model="mediaFilters.entity_type" @change="loadMedia()">
+                <option value="">Tutte</option>
+                <option value="trip_start">Cruscotto Inizio</option>
+                <option value="trip_stop">Cruscotto Tappa</option>
+                <option value="trip_end">Cruscotto Fine</option>
+                <option value="refuel">Scontrini Rifornimento</option>
+                <option value="issue">Segnalazioni Guasti</option>
+                <option value="vehicle_document">Documenti Veicolo</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="label">Veicolo</label>
+              <select class="select" x-model="mediaFilters.vehicle_id" @change="loadMedia()">
+                <option value="">Tutti</option>
+                <template x-for="v in dashboard.vehicles" :key="v.id">
+                  <option :value="v.id" x-text="v.name"></option>
+                </template>
+              </select>
+            </div>
+            <div class="field">
+              <label class="label">Caricata da</label>
+              <select class="select" x-model="mediaFilters.uploaded_by_id" @change="loadMedia()">
+                <option value="">Tutti</option>
+                <template x-for="u in activeUsers" :key="u.id">
+                  <option :value="u.id" x-text="u.full_name"></option>
+                </template>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <template x-if="mediaItems.length === 0">
+          <div class="card empty-state">Nessuna foto o documento trovato con i filtri selezionati.</div>
+        </template>
+
+        <div class="photo-grid">
+          <template x-for="m in mediaItems" :key="m.id">
+            <div class="photo-card">
+              <div class="photo-thumb-wrap" @click="openMediaModal(m)">
+                <template x-if="m.is_image">
+                  <img :src="m.url" :alt="m.context_title" loading="lazy" />
+                </template>
+                <template x-if="!m.is_image">
+                  <div class="flex items-center justify-between" style="height:100%; justify-content:center; flex-direction:column; gap:6px; padding:12px;">
+                    <span x-html="icon('file', 34)"></span>
+                    <span style="font-size:12px; font-weight:600;" x-text="m.mime_type"></span>
+                  </div>
+                </template>
+                <span class="badge photo-thumb-badge" :class="statusBadge(m.review_status).cls" x-text="statusBadge(m.review_status).label"></span>
+              </div>
+              <div class="photo-card-body">
+                <div class="flex items-center justify-between gap-2 wrap">
+                  <span class="badge badge-info" x-text="m.category_label"></span>
+                  <span class="text-muted" style="font-size:11px;" x-text="fmtDate(m.created_at)"></span>
+                </div>
+                <strong style="font-size:13px;" x-text="m.context_title"></strong>
+                <div style="font-size:12px;" x-text="m.context_detail"></div>
+                <div class="text-muted" style="font-size:11px;">
+                  <span x-show="m.vehicle_name" x-text="`${m.vehicle_name} (${m.vehicle_plate}) • `"></span>
+                  <span>Caricata da <strong x-text="m.uploaded_by_name"></strong></span>
+                </div>
+                <div class="alert alert-warning" style="padding:6px 8px; font-size:11px;" x-show="m.review_notes">
+                  <span x-text="m.review_notes"></span>
+                </div>
+                <div class="flex gap-2 wrap" style="margin-top:auto; padding-top:6px;">
+                  <button class="btn btn-sm" @click="openMediaModal(m)">Apri</button>
+                  <button class="btn btn-sm btn-primary" x-show="isAdmin && m.review_status !== 'VERIFIED'" @click="reviewMedia(m.id, 'VERIFIED', m.review_notes || '')">Verifica</button>
+                  <button class="btn btn-sm btn-danger" x-show="isAdmin && m.review_status !== 'FLAGGED'" @click="openMediaModal(m)">Segnala</button>
+                </div>
+              </div>
+            </div>
+          </template>
         </div>
       </section>
 
@@ -1647,11 +1823,50 @@
           </form>
         </template>
 
-        <!-- Modale Anteprima Foto -->
+        <!-- Modale Anteprima & Revisione Foto -->
         <template x-if="modal==='photo'">
           <div>
-            <div class="card-header"><h3 class="card-title">Foto Registrata</h3><button type="button" class="btn btn-sm" @click="modal=null">Chiudi</button></div>
-            <img :src="photoModalUrl" alt="Foto allegata" style="width:100%; border-radius:10px; border:1px solid var(--border);" />
+            <div class="card-header">
+              <div>
+                <h3 class="card-title" x-text="photoModalMeta ? photoModalMeta.context_title : 'Foto Registrata'"></h3>
+                <div class="card-sub" x-show="photoModalMeta" x-text="photoModalMeta ? `${photoModalMeta.category_label} • ${fmtDate(photoModalMeta.created_at)} • Caricata da ${photoModalMeta.uploaded_by_name}` : ''"></div>
+              </div>
+              <div class="flex gap-2">
+                <a class="btn btn-sm" :href="photoModalUrl" target="_blank">Apri originale</a>
+                <button type="button" class="btn btn-sm" @click="modal=null">Chiudi</button>
+              </div>
+            </div>
+            <template x-if="!photoModalMeta || photoModalMeta.is_image">
+              <img :src="photoModalUrl" alt="Foto allegata" style="width:100%; max-height:62vh; object-fit:contain; border-radius:10px; border:1px solid var(--border); background:var(--bg-subtle);" />
+            </template>
+            <template x-if="photoModalMeta && !photoModalMeta.is_image">
+              <div class="alert alert-info">
+                <span>Documento non immagine (<span x-text="photoModalMeta.mime_type"></span>). Usa "Apri originale" per visualizzarlo o scaricarlo.</span>
+              </div>
+            </template>
+            <template x-if="photoModalMeta">
+              <div class="mt-3">
+                <div class="flex items-center justify-between wrap gap-2 mb-2">
+                  <span style="font-size:13px;" x-text="photoModalMeta.context_detail"></span>
+                  <span class="badge" :class="statusBadge(photoModalMeta.review_status).cls" x-text="statusBadge(photoModalMeta.review_status).label"></span>
+                </div>
+                <div class="text-muted" style="font-size:12px;" x-show="photoModalMeta.vehicle_name" x-text="`Veicolo: ${photoModalMeta.vehicle_name} (${photoModalMeta.vehicle_plate})`"></div>
+                <div class="text-muted" style="font-size:12px;" x-show="photoModalMeta.reviewed_by_name" x-text="`Ultima revisione: ${photoModalMeta.reviewed_by_name} (${fmtDate(photoModalMeta.reviewed_at)})`"></div>
+                <template x-if="isAdmin">
+                  <div class="mt-3" style="padding-top:12px; border-top:1px solid var(--border);">
+                    <div class="field mb-2">
+                      <label class="label">Note di revisione admin</label>
+                      <input class="input" type="text" x-model="photoReviewNotes" placeholder="Es. Km cruscotto verificati / Foto sfocata" />
+                    </div>
+                    <div class="flex gap-2 wrap">
+                      <button type="button" class="btn btn-sm btn-primary" :disabled="submitting" @click="reviewMedia(photoModalMeta.id, 'VERIFIED', photoReviewNotes)">Segna Verificata</button>
+                      <button type="button" class="btn btn-sm btn-danger" :disabled="submitting" @click="reviewMedia(photoModalMeta.id, 'FLAGGED', photoReviewNotes)">Segnala Anomalia</button>
+                      <button type="button" class="btn btn-sm" :disabled="submitting" @click="reviewMedia(photoModalMeta.id, 'PENDING', photoReviewNotes)">Rimetti in attesa</button>
+                    </div>
+                  </div>
+                </template>
+              </div>
+            </template>
           </div>
         </template>
 

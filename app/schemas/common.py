@@ -1,6 +1,6 @@
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
@@ -254,3 +254,8 @@ class BudgetTxCreateIn(BaseModel):
     description: str = Field(min_length=2, max_length=300)
     vehicle_id: int | None = None
     tx_date: datetime | None = None
+
+
+class MediaReviewIn(BaseModel):
+    review_status: Literal["PENDING", "VERIFIED", "FLAGGED"]
+    review_notes: str | None = Field(default=None, max_length=500)

@@ -20,6 +20,7 @@ window.scuApp = function(initialUser) {
     cycles: [],
     groupSummary: { users: [] },
     budgets: [],
+    activeBudgetId: localStorage.getItem("fleetbook_active_budget_id") || "",
     showInactiveBudgets: false,
     budgetGroupFilter: "",
     fleetVehicles: [],
@@ -27,6 +28,9 @@ window.scuApp = function(initialUser) {
     ledger: [],
     settlements: [],
     issues: [],
+    mediaItems: [],
+    mediaCounts: { total: 0, pending: 0, verified: 0, flagged: 0 },
+    mediaFilters: { review_status: "", entity_type: "", vehicle_id: "", uploaded_by_id: "" },
     auditLogs: [],
     settingsData: { org_name: "", project_name: "", forgotten_trip_hours: 12 },
     outbox: [],
@@ -60,6 +64,8 @@ window.scuApp = function(initialUser) {
     vehicleDocForm: { vehicle_id: null, title: "", doc_type: "ASSICURAZIONE", expiry_date: "", notes: "", file: null },
     reconstructForm: { anomaly_id: null, driver_id: "", trip_type: "WORK", destination: "", passenger_ids: [], resolution_notes: "", dismiss: false },
     photoModalUrl: "",
+    photoModalMeta: null,
+    photoReviewNotes: "",
 
     async init() {
       window.addEventListener("online", async () => {
@@ -145,8 +151,41 @@ window.scuApp = function(initialUser) {
         RESOLVED: { cls: "badge-success", label: "Risolta" },
         CLOSED: { cls: "badge-neutral", label: "Chiusa" },
         ANOMALY: { cls: "badge-danger", label: "Anomalia" },
+        PENDING: { cls: "badge-warning", label: "Da verificare" },
+        VERIFIED: { cls: "badge-success", label: "Verificata" },
+        FLAGGED: { cls: "badge-danger", label: "Segnalata" },
       };
       return map[st] || { cls: "badge-neutral", label: st };
+    },
+
+    get activeBudget() {
+      if (!this.activeBudgetId) return null;
+      return this.budgets.find((b) => String(b.id) === String(this.activeBudgetId) && b.is_active) || null;
+    },
+
+    async selectActiveBudget(id) {
+      const nextId = id ? String(id) : "";
+      this.activeBudgetId = nextId;
+      if (nextId) {
+        localStorage.setItem("fleetbook_active_budget_id", nextId);
+      } else {
+        localStorage.removeItem("fleetbook_active_budget_id");
+      }
+      this.reportFilters.budget_id = nextId;
+      if (nextId) {
+        this.reportFilters.user_id = "";
+      }
+      await Promise.all([this.loadTrips(), this.loadRefuels()]);
+      if (this.tab === "reports") {
+        await this.loadReportPreview();
+      }
+      const b = this.activeBudget;
+      this.toast(b ? `Budget attivo: ${b.name}` : "Vista globale: tutti i budget", "info");
+    },
+
+    downloadActiveBudgetStatementPdf() {
+      if (!this.activeBudgetId) return;
+      window.open(`/api/reports/statement/pdf?budget_id=${encodeURIComponent(this.activeBudgetId)}`, "_blank");
     },
 
     async switchTab(nextTab) {
@@ -159,6 +198,8 @@ window.scuApp = function(initialUser) {
         await Promise.all([this.loadTrips(), this.loadAnomalies()]);
       } else if (nextTab === "refuels") {
         await this.loadRefuels();
+      } else if (nextTab === "photos") {
+        await this.loadMedia();
       } else if (nextTab === "accounting") {
         await this.loadAccounting();
       } else if (nextTab === "issues") {
@@ -179,10 +220,11 @@ window.scuApp = function(initialUser) {
           this.loadDashboard(),
           this.loadFleet(),
           this.loadActiveUsers(),
+          this.loadAccounting(),
           this.loadTrips(),
           this.loadRefuels(),
-          this.loadAccounting(),
           this.loadIssues(),
+          this.loadMedia(),
         ]);
         if (this.isAdmin) {
           await Promise.all([this.loadAnomalies(), this.loadAdminData()]);
@@ -239,6 +281,7 @@ window.scuApp = function(initialUser) {
         if (this.tripFilters.vehicle_id) params.set("vehicle_id", this.tripFilters.vehicle_id);
         if (this.tripFilters.status) params.set("trip_status", this.tripFilters.status);
         if (this.tripFilters.trip_type) params.set("trip_type", this.tripFilters.trip_type);
+        if (this.activeBudgetId) params.set("budget_id", this.activeBudgetId);
         const qs = params.toString() ? `?${params.toString()}` : "";
         this.trips = await this.fetchWithCache("trips" + qs, "/api/trips" + qs);
       } catch (err) {
@@ -254,8 +297,9 @@ window.scuApp = function(initialUser) {
 
     async loadRefuels() {
       try {
+        const rq = this.activeBudgetId ? `?budget_id=${encodeURIComponent(this.activeBudgetId)}` : "";
         const [r, c] = await Promise.all([
-          this.fetchWithCache("refuels", "/api/refuels"),
+          this.fetchWithCache("refuels" + rq, "/api/refuels" + rq),
           this.fetchWithCache("cycles", "/api/refuels/cycles"),
         ]);
         this.refuels = r;
@@ -278,6 +322,29 @@ window.scuApp = function(initialUser) {
         this.ledger = led;
         this.settlements = setts;
         this.budgets = bgs;
+        if (this.activeBudgetId && !bgs.some((b) => String(b.id) === String(this.activeBudgetId) && b.is_active)) {
+          this.activeBudgetId = "";
+          localStorage.removeItem("fleetbook_active_budget_id");
+        }
+        if (this.activeBudgetId && !this.reportFilters.budget_id) {
+          this.reportFilters.budget_id = this.activeBudgetId;
+        }
+      } catch (err) {
+        this.toast(err.message, "danger");
+      }
+    },
+
+    async loadMedia() {
+      try {
+        const p = new URLSearchParams();
+        if (this.mediaFilters.review_status) p.set("review_status", this.mediaFilters.review_status);
+        if (this.mediaFilters.entity_type) p.set("entity_type", this.mediaFilters.entity_type);
+        if (this.mediaFilters.vehicle_id) p.set("vehicle_id", this.mediaFilters.vehicle_id);
+        if (this.mediaFilters.uploaded_by_id) p.set("uploaded_by_id", this.mediaFilters.uploaded_by_id);
+        const qs = p.toString() ? `?${p.toString()}` : "";
+        const res = await this.fetchWithCache("media" + qs, "/api/media" + qs);
+        this.mediaItems = res.items || [];
+        this.mediaCounts = res.counts || { total: 0, pending: 0, verified: 0, flagged: 0 };
       } catch (err) {
         this.toast(err.message, "danger");
       }
@@ -402,7 +469,7 @@ window.scuApp = function(initialUser) {
         origin: "Sede",
         destination: "",
         passenger_ids: [],
-        budget_id: "",
+        budget_id: this.activeBudgetId ? String(this.activeBudgetId) : "",
         notes: "",
         photo: null,
       };
@@ -417,7 +484,7 @@ window.scuApp = function(initialUser) {
         next_destination: "",
         next_trip_type: seg ? seg.trip_type : "WORK",
         next_passenger_ids: seg ? [...seg.passenger_ids] : [],
-        budget_id: seg && seg.budget_id ? String(seg.budget_id) : "",
+        budget_id: seg && seg.budget_id ? String(seg.budget_id) : (this.activeBudgetId ? String(this.activeBudgetId) : ""),
         notes: "",
         photo: null,
       };
@@ -459,7 +526,7 @@ window.scuApp = function(initialUser) {
             start_odometer: baseKm,
             end_odometer: baseKm,
             passenger_ids: [],
-            budget_id: "",
+            budget_id: this.activeBudgetId ? String(this.activeBudgetId) : "",
           },
         ],
       };
@@ -491,7 +558,7 @@ window.scuApp = function(initialUser) {
         start_odometer: nextStart,
         end_odometer: nextStart,
         passenger_ids: prev ? [...prev.passenger_ids] : [],
-        budget_id: prev ? prev.budget_id : "",
+        budget_id: prev ? prev.budget_id : (this.activeBudgetId ? String(this.activeBudgetId) : ""),
       });
     },
 
@@ -536,7 +603,7 @@ window.scuApp = function(initialUser) {
         amount_eur: "",
         liters: "",
         refuel_type: "FULL",
-        budget_id: "",
+        budget_id: this.activeBudgetId ? String(this.activeBudgetId) : "",
         notes: "",
         photo: null,
       };
@@ -715,9 +782,44 @@ window.scuApp = function(initialUser) {
       this.modal = "reconstruct";
     },
 
-    viewPhoto(mediaId) {
+    async viewPhoto(mediaId, fallbackTitle = "") {
       this.photoModalUrl = `/api/media/${mediaId}`;
+      let found = this.mediaItems.find((m) => Number(m.id) === Number(mediaId)) || null;
+      if (!found && this.online) {
+        await this.loadMedia();
+        found = this.mediaItems.find((m) => Number(m.id) === Number(mediaId)) || null;
+      }
+      this.photoModalMeta = found || (fallbackTitle ? { id: mediaId, is_image: true, context_title: fallbackTitle, category_label: "Foto", context_detail: "", uploaded_by_name: "-", review_status: "PENDING" } : null);
+      this.photoReviewNotes = found?.review_notes || "";
       this.modal = "photo";
+    },
+
+    openMediaModal(item) {
+      this.photoModalUrl = item.url || `/api/media/${item.id}`;
+      this.photoModalMeta = { ...item };
+      this.photoReviewNotes = item.review_notes || "";
+      this.modal = "photo";
+    },
+
+    async reviewMedia(mediaId, reviewStatus, notes = null) {
+      this.submitting = true;
+      try {
+        const updated = await window.SCUApi.request("PATCH", `/api/media/${mediaId}/review`, {
+          review_status: reviewStatus,
+          review_notes: notes || null,
+        });
+        if (this.photoModalMeta && Number(this.photoModalMeta.id) === Number(mediaId)) {
+          this.photoModalMeta = updated;
+          this.photoReviewNotes = updated.review_notes || "";
+        }
+        await this.loadMedia();
+        const label = this.statusBadge(reviewStatus).label;
+        this.toast(`Foto aggiornata: ${label}`, "success");
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.submitting = false;
+      }
     },
 
     // --- Azioni ---

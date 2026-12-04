@@ -127,3 +127,130 @@ def test_vehicle_issues_workflow(client: TestClient, seeded_data):
     )
     assert r_upd.status_code == 200
     assert r_upd.json()["status"] == "RESOLVED"
+
+
+def test_media_gallery_context_and_admin_review(client: TestClient, seeded_data):
+    v1 = seeded_data["v1"]
+    png = _make_png_bytes(800, 600)
+
+    def _upload(email: str, fname: str, etype: str) -> int:
+        resp = client.post(
+            "/api/media/upload",
+            files={"file": (fname, png, "image/png")},
+            data={"entity_type": etype},
+            headers=headers_for(email),
+        )
+        assert resp.status_code == 201
+        return resp.json()["id"]
+
+    p_start = _upload("vol_a@example.com", "start.png", "trip_start")
+    p_stop = _upload("vol_a@example.com", "stop.png", "trip_stop")
+    p_refuel = _upload("vol_b@example.com", "receipt.png", "refuel")
+    p_issue = _upload("vol_a@example.com", "issue.png", "issue")
+
+    t_id = client.post(
+        "/api/trips/start",
+        json={
+            "vehicle_id": v1.id,
+            "start_odometer": 50000,
+            "trip_type": "WORK",
+            "destination": "Comune",
+            "start_photo_id": p_start,
+        },
+        headers=headers_for("vol_a@example.com"),
+    ).json()["trip"]["id"]
+    assert (
+        client.post(
+            f"/api/trips/{t_id}/stop",
+            json={
+                "current_odometer": 50020,
+                "next_destination": "Sede",
+                "next_trip_type": "WORK",
+                "photo_id": p_stop,
+            },
+            headers=headers_for("vol_a@example.com"),
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/api/trips/{t_id}/end",
+            json={"end_odometer": 50045},
+            headers=headers_for("vol_a@example.com"),
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/refuels",
+            json={
+                "vehicle_id": v1.id,
+                "odometer": 50045,
+                "amount_eur": "42.50",
+                "liters": "23.500",
+                "refuel_type": "FULL",
+                "receipt_photo_id": p_refuel,
+            },
+            headers=headers_for("vol_b@example.com"),
+        ).status_code
+        == 201
+    )
+    assert (
+        client.post(
+            "/api/issues",
+            json={
+                "vehicle_id": v1.id,
+                "category": "DAMAGE",
+                "priority": "HIGH",
+                "description": "Graffio paraurti anteriore",
+                "photo_id": p_issue,
+            },
+            headers=headers_for("vol_a@example.com"),
+        ).status_code
+        == 201
+    )
+
+    gal = client.get("/api/media", headers=headers_for("vol_a@example.com")).json()
+    assert gal["counts"]["total"] == 4
+    assert gal["counts"]["pending"] == 4
+    by_id = {m["id"]: m for m in gal["items"]}
+    assert "50000 km" in by_id[p_start]["context_detail"]
+    assert "50020 km" in by_id[p_stop]["context_detail"]
+    assert "42.50" in by_id[p_refuel]["context_detail"]
+    assert "Graffio paraurti" in by_id[p_issue]["context_detail"]
+
+    # Volontario non può revisionare foto -> 403
+    assert (
+        client.patch(
+            f"/api/media/{p_start}/review",
+            json={"review_status": "VERIFIED"},
+            headers=headers_for("vol_a@example.com"),
+        ).status_code
+        == 403
+    )
+
+    # Admin verifica p_start e segnala p_refuel
+    r_ver = client.patch(
+        f"/api/media/{p_start}/review",
+        json={"review_status": "VERIFIED", "review_notes": "Km leggibili"},
+        headers=headers_for("admin@example.com"),
+    )
+    assert r_ver.status_code == 200
+    assert r_ver.json()["review_status"] == "VERIFIED"
+    assert r_ver.json()["review_notes"] == "Km leggibili"
+
+    r_flg = client.patch(
+        f"/api/media/{p_refuel}/review",
+        json={"review_status": "FLAGGED", "review_notes": "Importo scontrino tagliato"},
+        headers=headers_for("admin@example.com"),
+    )
+    assert r_flg.status_code == 200
+
+    gal_ver = client.get("/api/media?review_status=VERIFIED", headers=headers_for("admin@example.com")).json()
+    assert [m["id"] for m in gal_ver["items"]] == [p_start]
+    assert gal_ver["counts"]["verified"] == 1
+    assert gal_ver["counts"]["flagged"] == 1
+    assert gal_ver["counts"]["pending"] == 2
+
+    audits = client.get("/api/admin/audit-logs", headers=headers_for("admin@example.com")).json()
+    assert any(a["action"] == "MEDIA_REVIEWED" and a["entity_id"] == p_start for a in audits)

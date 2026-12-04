@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.middleware.idempotency import check_idempotency, save_idempotency_result
 from app.middleware.permissions import get_current_user, require_admin
+from app.models.budget import Budget, BudgetMember
 from app.models.enums import TripStatus, TripType, UserRole
 from app.models.trip import Trip, TripPassenger, TripSegment
 from app.models.user import User
@@ -20,7 +21,7 @@ from app.schemas.common import (
     TripStartIn,
     TripStopIn,
 )
-from app.services import trip_engine
+from app.services import budget_engine, trip_engine
 from app.utils.time import to_rome
 
 router = APIRouter(prefix="/api/trips", tags=["trips"])
@@ -103,12 +104,23 @@ def list_trips(
     driver_id: int | None = None,
     trip_status: TripStatus | None = None,
     trip_type: TripType | None = None,
+    budget_id: int | None = None,
     date_from: datetime | None = None,
     date_to: datetime | None = None,
     limit: int = 50,
     db: Session = Depends(get_db),
     _user: User = Depends(get_current_user),
 ) -> list[dict]:
+    selected_budget: Budget | None = None
+    budget_member_ids: set[int] = set()
+    if budget_id is not None:
+        selected_budget = db.get(Budget, budget_id)
+        if not selected_budget:
+            return []
+        budget_member_ids = set(
+            db.scalars(select(BudgetMember.user_id).where(BudgetMember.budget_id == budget_id))
+        )
+
     stmt = select(Trip).order_by(Trip.started_at.desc(), Trip.id.desc())
     if vehicle_id is not None:
         stmt = stmt.where(Trip.vehicle_id == vehicle_id)
@@ -117,18 +129,28 @@ def list_trips(
     if trip_status is not None:
         stmt = stmt.where(Trip.status == trip_status)
 
+    scan_limit = max(1, min(limit, 200))
+    if selected_budget is not None:
+        scan_limit = max(scan_limit, 200)
+
     results = []
-    for t in db.scalars(stmt.limit(max(1, min(limit, 200)))):
+    for t in db.scalars(stmt.limit(scan_limit)):
         t_dt = to_rome(t.started_at)
         if date_from and t_dt and t_dt < to_rome(date_from):
             continue
         if date_to and t_dt and t_dt > to_rome(date_to):
+            continue
+        if selected_budget is not None and not budget_engine.trip_matches_budget(
+            selected_budget, list(t.segments), budget_member_ids
+        ):
             continue
         serialized = serialize_trip(db, t)
         if trip_type is not None:
             if not any(s["trip_type"] == trip_type.value for s in serialized["segments"]):
                 continue
         results.append(serialized)
+        if len(results) >= max(1, min(limit, 200)):
+            break
     return results
 
 

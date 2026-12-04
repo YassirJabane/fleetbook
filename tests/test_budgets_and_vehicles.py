@@ -256,3 +256,48 @@ def test_two_group_budgets_with_shared_users_and_joint_outing(client: TestClient
     # Filtro per gruppo
     only_a = client.get("/api/budgets?group_name=Gruppo%20A", headers=headers_for("vol_c@example.com")).json()
     assert len(only_a) == 1 and only_a[0]["id"] == b_a_id
+
+
+def test_budget_filter_on_trips_and_refuels(client: TestClient, seeded_data):
+    v1 = seeded_data["v1"]
+    b1 = client.post(
+        "/api/budgets",
+        json={"name": "Budget Alpha", "category": "WORK_FUEL", "allocated_amount_eur": "100.00"},
+        headers=headers_for("admin@example.com"),
+    ).json()["id"]
+    b2 = client.post(
+        "/api/budgets",
+        json={"name": "Budget Beta", "category": "WORK_FUEL", "allocated_amount_eur": "100.00"},
+        headers=headers_for("admin@example.com"),
+    ).json()["id"]
+
+    t1 = client.post(
+        "/api/trips/start",
+        json={"vehicle_id": v1.id, "start_odometer": 50000, "trip_type": "WORK", "destination": "Alpha", "budget_id": b1},
+        headers=headers_for("vol_a@example.com"),
+    ).json()["trip"]["id"]
+    client.post(f"/api/trips/{t1}/end", json={"end_odometer": 50010}, headers=headers_for("vol_a@example.com"))
+
+    t2 = client.post(
+        "/api/trips/start",
+        json={"vehicle_id": v1.id, "start_odometer": 50010, "trip_type": "WORK", "destination": "Beta", "budget_id": b2},
+        headers=headers_for("vol_a@example.com"),
+    ).json()["trip"]["id"]
+    client.post(f"/api/trips/{t2}/end", json={"end_odometer": 50020}, headers=headers_for("vol_a@example.com"))
+
+    r1 = client.post(
+        "/api/refuels",
+        json={"vehicle_id": v1.id, "odometer": 50020, "amount_eur": "30.00", "liters": "17.000", "refuel_type": "FULL", "budget_id": b1},
+        headers=headers_for("vol_a@example.com"),
+    ).json()["refuel"]["id"]
+    client.post(
+        "/api/refuels",
+        json={"vehicle_id": v1.id, "odometer": 50050, "amount_eur": "25.00", "liters": "14.000", "refuel_type": "FULL", "budget_id": b2},
+        headers=headers_for("vol_b@example.com"),
+    )
+
+    trips_b1 = client.get(f"/api/trips?budget_id={b1}", headers=headers_for("vol_a@example.com")).json()
+    assert [t["id"] for t in trips_b1] == [t1]
+
+    refuels_b1 = client.get(f"/api/refuels?budget_id={b1}", headers=headers_for("vol_a@example.com")).json()
+    assert [r["id"] for r in refuels_b1] == [r1]

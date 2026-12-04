@@ -390,3 +390,29 @@ def get_budget_statement_items(db: Session, budget: Budget) -> list[dict]:
 
     events.sort(key=lambda x: (x[0], x[1], x[2]))
     return [ev[3] for ev in events]
+
+
+def trip_matches_budget(
+    budget: Budget,
+    segments: list[TripSegment],
+    member_ids: set[int] | None = None,
+) -> bool:
+    """Verifica se un viaggio appartiene al budget (tag esplicito o auto-tracking gruppo/lavoro)."""
+    mids = member_ids or set()
+    for seg in segments:
+        if seg.budget_id == budget.id:
+            return True
+        if seg.budget_id is not None or seg.is_unattributed_gap:
+            continue
+        if not _budget_matches_segment(budget, seg):
+            continue
+        if budget.auto_track_work_costs and seg.trip_type == TripType.WORK:
+            if not mids or seg.driver_id in mids:
+                return True
+        if budget.auto_track_members_personal and mids and seg.trip_type == TripType.PERSONAL:
+            occupants = {p.user_id for p in seg.passengers}
+            if seg.driver_id is not None:
+                occupants.add(seg.driver_id)
+            if occupants & mids:
+                return True
+    return False

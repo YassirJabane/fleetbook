@@ -1,4 +1,4 @@
-const CACHE_NAME = "scu-logbook-static-v1";
+const CACHE_NAME = "fleetbook-static-v2";
 const STATIC_ASSETS = [
   "/",
   "/manifest.json",
