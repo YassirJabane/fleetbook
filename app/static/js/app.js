@@ -1,0 +1,1356 @@
+// Applicazione frontend principale SCU Fleet & Fuel Logbook
+window.scuApp = function(initialUser) {
+  return {
+    user: initialUser,
+    isAdmin: initialUser.role === "admin",
+    tab: "dashboard",
+    theme: localStorage.getItem("scu_theme") || "auto",
+    online: navigator.onLine,
+    loading: false,
+    installPrompt: null,
+    toasts: [],
+
+    // Dati principali
+    dashboard: { vehicles: [], active_trips: [], personal_summary: { recent_trips: [], recent_entries: [] }, alerts: [], global_summary: null },
+    activeUsers: [],
+    allUsers: [],
+    trips: [],
+    anomalies: [],
+    refuels: [],
+    cycles: [],
+    groupSummary: { users: [] },
+    budgets: [],
+    showInactiveBudgets: false,
+    budgetGroupFilter: "",
+    fleetVehicles: [],
+    showArchivedVehicles: false,
+    ledger: [],
+    settlements: [],
+    issues: [],
+    auditLogs: [],
+    settingsData: { org_name: "", project_name: "", forgotten_trip_hours: 12 },
+    outbox: [],
+    reportPreview: { kind: "trips", rows: [], count: 0, statement: null },
+    reportFilters: { kind: "trips", vehicle_id: "", driver_id: "", user_id: "", budget_id: "", trip_type: "", destination: "", date_from: "", date_to: "" },
+    tripFilters: { vehicle_id: "", status: "", trip_type: "" },
+    selectedVehicleDetail: null,
+    chartInstance: null,
+
+    // Modali e Form
+    modal: null, // 'startTrip' | 'stopTrip' | 'endTrip' | 'cancelTrip' | 'forceCloseTrip' | 'refuel' | 'rectifyRefuel' | 'issue' | 'settlement' | 'user' | 'vehicle' | 'reconstruct' | 'photo' | 'vehicleDoc' | 'adjustment'
+    photoPreviewUrl: null,
+    submitting: false,
+
+    startForm: { vehicle_id: "", start_odometer: 0, trip_type: "WORK", origin: "Sede", destination: "", passenger_ids: [], budget_id: "", notes: "", photo: null },
+    stopForm: { trip_id: null, current_odometer: 0, next_destination: "", next_trip_type: "WORK", next_passenger_ids: [], budget_id: "", notes: "", photo: null },
+    endForm: { trip_id: null, end_odometer: 0, notes: "", report_issue: false, issue_category: "OTHER", issue_priority: "MEDIUM", issue_description: "", photo: null },
+    retroForm: { vehicle_id: "", driver_id: initialUser.id, started_at: "", ended_at: "", notes: "", start_photo: null, end_photo: null, segments: [] },
+    cancelForm: { trip_id: null, reason: "" },
+    forceCloseForm: { trip_id: null, end_odometer: 0, reason: "" },
+    refuelForm: { vehicle_id: "", payer_id: initialUser.id, odometer: 0, amount_eur: "", liters: "", refuel_type: "FULL", budget_id: "", notes: "", photo: null },
+    budgetForm: { id: null, name: "", category: "WORK_FUEL", group_name: "", allocated_amount_eur: "", vehicle_id: "", period_start: "", period_end: "", alert_threshold_pct: 80, auto_track_work_costs: false, auto_track_members_personal: false, member_ids: [], notes: "" },
+    budgetTxForm: { budget_id: null, budget_name: "", tx_type: "EXPENSE", amount_eur: "", description: "", vehicle_id: "" },
+    rectifyForm: { refuel_id: null, void_only: false, reason: "", new_odometer: "", new_amount_eur: "", new_liters: "", new_refuel_type: "FULL" },
+    issueForm: { vehicle_id: "", category: "MECHANICAL", priority: "MEDIUM", description: "", photo: null },
+    issueEditForm: { id: null, status: "OPEN", priority: "MEDIUM", admin_notes: "" },
+    settlementForm: { from_user_id: initialUser.id, to_user_id: "", amount_eur: "", payment_method: "Bonifico / Contanti", notes: "" },
+    adjustmentForm: { kind: "reimbursement", user_id: "", amount_eur: "", description: "" },
+    userForm: { id: null, full_name: "", email: "", role: "volunteer" },
+    vehicleForm: { id: null, name: "", make: "", model: "", plate: "", current_odometer: 0, status: "AVAILABLE", insurance_expiry: "", inspection_expiry: "", notes: "" },
+    vehicleDocForm: { vehicle_id: null, title: "", doc_type: "ASSICURAZIONE", expiry_date: "", notes: "", file: null },
+    reconstructForm: { anomaly_id: null, driver_id: "", trip_type: "WORK", destination: "", passenger_ids: [], resolution_notes: "", dismiss: false },
+    photoModalUrl: "",
+
+    async init() {
+      window.addEventListener("online", async () => {
+        this.online = true;
+        this.toast("Connessione ripristinata", "success");
+        await this.syncNow();
+      });
+      window.addEventListener("offline", () => {
+        this.online = false;
+        this.toast("Modalità offline attiva: i dati in coda verranno salvati sul dispositivo", "warning");
+      });
+      window.addEventListener("beforeinstallprompt", (e) => {
+        e.preventDefault();
+        this.installPrompt = e;
+      });
+
+      await this.refreshOutbox();
+      await this.loadAll();
+      if (this.online) {
+        await this.syncNow(true);
+      }
+    },
+
+    icon(name, size = 18) {
+      return window.SCUIcons.svg(name, size);
+    },
+
+    setTheme(val) {
+      this.theme = val;
+      localStorage.setItem("scu_theme", val);
+      document.documentElement.setAttribute("data-theme", val);
+    },
+
+    async installPWA() {
+      if (!this.installPrompt) return;
+      this.installPrompt.prompt();
+      await this.installPrompt.userChoice;
+      this.installPrompt = null;
+    },
+
+    toast(message, type = "info") {
+      const id = Date.now() + Math.random();
+      this.toasts.push({ id, message, type });
+      setTimeout(() => {
+        this.toasts = this.toasts.filter((t) => t.id !== id);
+      }, 4500);
+    },
+
+    fmtDate(iso) {
+      if (!iso) return "-";
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) return iso;
+      return d.toLocaleString("it-IT", { dateStyle: "short", timeStyle: "short" });
+    },
+
+    fmtEur(val) {
+      const n = Number(val || 0);
+      return n.toLocaleString("it-IT", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " €";
+    },
+
+    tripDuration(startedIso) {
+      if (!startedIso) return "-";
+      const diffMin = Math.max(0, Math.floor((Date.now() - new Date(startedIso).getTime()) / 60000));
+      const h = Math.floor(diffMin / 60);
+      const m = diffMin % 60;
+      return h > 0 ? `${h}h ${m}m` : `${m} min`;
+    },
+
+    statusBadge(st) {
+      const map = {
+        AVAILABLE: { cls: "badge-success", label: "Disponibile" },
+        IN_USE: { cls: "badge-warning", label: "In uso" },
+        MAINTENANCE: { cls: "badge-danger", label: "Manutenzione" },
+        UNAVAILABLE: { cls: "badge-neutral", label: "Non disponibile" },
+        ACTIVE: { cls: "badge-info", label: "Attivo" },
+        COMPLETED: { cls: "badge-success", label: "Concluso" },
+        CANCELLED: { cls: "badge-neutral", label: "Annullato" },
+        FORCE_CLOSED: { cls: "badge-warning", label: "Chiuso d'ufficio" },
+        CONSOLIDATED: { cls: "badge-success", label: "Definitivo" },
+        PROVISIONAL: { cls: "badge-warning", label: "Provvisorio" },
+        OPEN: { cls: "badge-danger", label: "Aperta" },
+        IN_PROGRESS: { cls: "badge-warning", label: "In lavorazione" },
+        RESOLVED: { cls: "badge-success", label: "Risolta" },
+        CLOSED: { cls: "badge-neutral", label: "Chiusa" },
+        ANOMALY: { cls: "badge-danger", label: "Anomalia" },
+      };
+      return map[st] || { cls: "badge-neutral", label: st };
+    },
+
+    async switchTab(nextTab) {
+      this.tab = nextTab;
+      if (nextTab === "dashboard") {
+        await this.loadDashboard();
+      } else if (nextTab === "fleet") {
+        await this.loadFleet();
+      } else if (nextTab === "trips") {
+        await Promise.all([this.loadTrips(), this.loadAnomalies()]);
+      } else if (nextTab === "refuels") {
+        await this.loadRefuels();
+      } else if (nextTab === "accounting") {
+        await this.loadAccounting();
+      } else if (nextTab === "issues") {
+        await this.loadIssues();
+      } else if (nextTab === "reports") {
+        await this.loadReportPreview();
+      } else if (nextTab === "admin" && this.isAdmin) {
+        await this.loadAdminData();
+      } else if (nextTab === "profile") {
+        await this.refreshOutbox();
+      }
+    },
+
+    async loadAll() {
+      this.loading = true;
+      try {
+        await Promise.all([
+          this.loadDashboard(),
+          this.loadFleet(),
+          this.loadActiveUsers(),
+          this.loadTrips(),
+          this.loadRefuels(),
+          this.loadAccounting(),
+          this.loadIssues(),
+        ]);
+        if (this.isAdmin) {
+          await Promise.all([this.loadAnomalies(), this.loadAdminData()]);
+        }
+      } finally {
+        this.loading = false;
+      }
+    },
+
+    async fetchWithCache(cacheKey, apiPath) {
+      if (this.online) {
+        try {
+          const data = await window.SCUApi.request("GET", apiPath);
+          await window.SCUDB.setCache(cacheKey, data);
+          return data;
+        } catch (err) {
+          const cached = await window.SCUDB.getCache(cacheKey);
+          if (cached) return cached;
+          throw err;
+        }
+      }
+      const cached = await window.SCUDB.getCache(cacheKey);
+      if (cached) return cached;
+      throw new Error("Dato non disponibile offline");
+    },
+
+    async loadDashboard() {
+      try {
+        this.dashboard = await this.fetchWithCache("dashboard", "/api/dashboard");
+        this.$nextTick(() => this.renderCharts());
+      } catch (err) {
+        this.toast(err.message, "danger");
+      }
+    },
+
+    async loadFleet() {
+      try {
+        const qs = this.showArchivedVehicles ? "?include_inactive=true" : "";
+        this.fleetVehicles = await this.fetchWithCache("fleet" + qs, "/api/vehicles" + qs);
+      } catch (err) {
+        this.toast(err.message, "danger");
+      }
+    },
+
+    async loadActiveUsers() {
+      try {
+        this.activeUsers = await this.fetchWithCache("activeUsers", "/api/users/active-list");
+      } catch (_) {}
+    },
+
+    async loadTrips() {
+      try {
+        const params = new URLSearchParams();
+        if (this.tripFilters.vehicle_id) params.set("vehicle_id", this.tripFilters.vehicle_id);
+        if (this.tripFilters.status) params.set("trip_status", this.tripFilters.status);
+        if (this.tripFilters.trip_type) params.set("trip_type", this.tripFilters.trip_type);
+        const qs = params.toString() ? `?${params.toString()}` : "";
+        this.trips = await this.fetchWithCache("trips" + qs, "/api/trips" + qs);
+      } catch (err) {
+        this.toast(err.message, "danger");
+      }
+    },
+
+    async loadAnomalies() {
+      try {
+        this.anomalies = await this.fetchWithCache("anomalies", "/api/vehicles/anomalies?only_open=true");
+      } catch (_) {}
+    },
+
+    async loadRefuels() {
+      try {
+        const [r, c] = await Promise.all([
+          this.fetchWithCache("refuels", "/api/refuels"),
+          this.fetchWithCache("cycles", "/api/refuels/cycles"),
+        ]);
+        this.refuels = r;
+        this.cycles = c;
+      } catch (err) {
+        this.toast(err.message, "danger");
+      }
+    },
+
+    async loadAccounting() {
+      try {
+        const bqs = this.showInactiveBudgets ? "?include_inactive=true" : "";
+        const [gs, led, setts, bgs] = await Promise.all([
+          this.fetchWithCache("groupSummary", "/api/accounting/group-summary"),
+          this.fetchWithCache("ledger", "/api/accounting/ledger"),
+          this.fetchWithCache("settlements", "/api/accounting/settlements"),
+          this.fetchWithCache("budgets" + bqs, "/api/budgets" + bqs),
+        ]);
+        this.groupSummary = gs;
+        this.ledger = led;
+        this.settlements = setts;
+        this.budgets = bgs;
+      } catch (err) {
+        this.toast(err.message, "danger");
+      }
+    },
+
+    async loadIssues() {
+      try {
+        this.issues = await this.fetchWithCache("issues", "/api/issues");
+      } catch (err) {
+        this.toast(err.message, "danger");
+      }
+    },
+
+    async loadAdminData() {
+      if (!this.isAdmin || !this.online) return;
+      try {
+        const [u, a, s] = await Promise.all([
+          window.SCUApi.request("GET", "/api/users"),
+          window.SCUApi.request("GET", "/api/admin/audit-logs"),
+          window.SCUApi.request("GET", "/api/admin/settings"),
+        ]);
+        this.allUsers = u;
+        this.auditLogs = a;
+        this.settingsData = s;
+      } catch (_) {}
+    },
+
+    async refreshOutbox() {
+      this.outbox = await window.SCUDB.listOutbox();
+    },
+
+    async syncNow(silent = false) {
+      if (!this.online) {
+        if (!silent) this.toast("Sei offline: sincronizzazione rimandata", "warning");
+        return;
+      }
+      const res = await window.SCUSync.flushQueue(() => this.refreshOutbox());
+      await this.refreshOutbox();
+      if (res.synced > 0) {
+        this.toast(`${res.synced} operazione/i sincronizzata/e`, "success");
+        await this.loadAll();
+      } else if (res.errors > 0 && !silent) {
+        this.toast(`${res.errors} operazione/i con errore di sincronizzazione`, "danger");
+      }
+    },
+
+    async removeOutboxItem(id) {
+      await window.SCUDB.deleteOutbox(id);
+      await this.refreshOutbox();
+    },
+
+    renderCharts() {
+      const el = document.getElementById("kmChart");
+      if (!el || typeof Chart === "undefined") return;
+      if (this.chartInstance) {
+        this.chartInstance.destroy();
+      }
+      const workKm = this.dashboard.charts?.km_split?.work || 0;
+      const persKm = this.dashboard.charts?.km_split?.personal || 0;
+      this.chartInstance = new Chart(el, {
+        type: "doughnut",
+        data: {
+          labels: ["Lavoro (km)", "Personale (km)"],
+          datasets: [{ data: [workKm, persKm], backgroundColor: ["#2563eb", "#10b981"], borderWidth: 0 }],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { position: "bottom" } },
+        },
+      });
+    },
+
+    // Gestione acquisizione + compressione foto cruscotto / scontrino
+    async handlePhotoSelect(event, targetForm) {
+      const file = event.target.files && event.target.files[0];
+      if (!file) return;
+      try {
+        const compressed = await window.SCUMedia.compressImage(file);
+        targetForm.photo = compressed;
+        this.toast(`Foto ottimizzata: ${compressed.sizeKB} KB (${compressed.width}×${compressed.height}px)`, "info");
+      } catch (err) {
+        this.toast("Impossibile elaborare la foto: " + err.message, "danger");
+      }
+    },
+
+    formatSegmentOccupants(seg) {
+      if (seg.is_unattributed_gap) return "Non attribuito";
+      const parts = [];
+      if (seg.driver_name && seg.driver_name !== "Non attribuito") {
+        parts.push(`${seg.driver_name} (Guid.)`);
+      }
+      if (seg.passenger_names && seg.passenger_names.length) {
+        parts.push(...seg.passenger_names);
+      }
+      if (!parts.length) return "-";
+      return `${parts.join(", ")} (${parts.length} a bordo)`;
+    },
+
+    userNameById(uid) {
+      const found = this.activeUsers.find((u) => Number(u.id) === Number(uid));
+      return found ? found.full_name : this.user.full_name;
+    },
+
+    toLocalInputDT(d = new Date()) {
+      const pad = (n) => String(n).padStart(2, "0");
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    },
+
+    togglePax(arr, uid) {
+      const idx = arr.indexOf(uid);
+      if (idx >= 0) arr.splice(idx, 1);
+      else arr.push(uid);
+    },
+
+    // --- Apertura Modali ---
+    openStartTripModal(vehicle) {
+      this.startForm = {
+        vehicle_id: vehicle.id,
+        start_odometer: vehicle.current_odometer,
+        trip_type: "WORK",
+        origin: "Sede",
+        destination: "",
+        passenger_ids: [],
+        budget_id: "",
+        notes: "",
+        photo: null,
+      };
+      this.modal = "startTrip";
+    },
+
+    openStopTripModal(trip) {
+      const seg = trip.segments[trip.segments.length - 1];
+      this.stopForm = {
+        trip_id: trip.id,
+        current_odometer: seg ? seg.start_odometer : trip.start_odometer,
+        next_destination: "",
+        next_trip_type: seg ? seg.trip_type : "WORK",
+        next_passenger_ids: seg ? [...seg.passenger_ids] : [],
+        budget_id: seg && seg.budget_id ? String(seg.budget_id) : "",
+        notes: "",
+        photo: null,
+      };
+      this.modal = "stopTrip";
+    },
+
+    openEndTripModal(trip) {
+      const seg = trip.segments[trip.segments.length - 1];
+      this.endForm = {
+        trip_id: trip.id,
+        end_odometer: seg ? seg.start_odometer : trip.start_odometer,
+        notes: "",
+        report_issue: false,
+        issue_category: "OTHER",
+        issue_priority: "MEDIUM",
+        issue_description: "",
+        photo: null,
+      };
+      this.modal = "endTrip";
+    },
+
+    openRetroTripModal(vehicle = null) {
+      const v = vehicle || this.dashboard.vehicles[0];
+      const baseKm = v ? v.current_odometer : 0;
+      const nowStr = this.toLocalInputDT(new Date());
+      this.retroForm = {
+        vehicle_id: v ? v.id : "",
+        driver_id: this.user.id,
+        started_at: nowStr,
+        ended_at: nowStr,
+        notes: "",
+        start_photo: null,
+        end_photo: null,
+        segments: [
+          {
+            trip_type: "WORK",
+            origin: "Sede",
+            destination: "",
+            start_odometer: baseKm,
+            end_odometer: baseKm,
+            passenger_ids: [],
+            budget_id: "",
+          },
+        ],
+      };
+      this.modal = "retroTrip";
+    },
+
+    onRetroVehicleChange() {
+      const v = this.dashboard.vehicles.find((x) => Number(x.id) === Number(this.retroForm.vehicle_id));
+      if (v && this.retroForm.segments.length === 1) {
+        this.retroForm.segments[0].start_odometer = v.current_odometer;
+        this.retroForm.segments[0].end_odometer = v.current_odometer;
+      }
+    },
+
+    onRetroDriverChange() {
+      const drvId = Number(this.retroForm.driver_id);
+      this.retroForm.segments.forEach((seg) => {
+        seg.passenger_ids = seg.passenger_ids.filter((id) => Number(id) !== drvId);
+      });
+    },
+
+    addRetroSegment() {
+      const prev = this.retroForm.segments[this.retroForm.segments.length - 1];
+      const nextStart = prev ? Number(prev.end_odometer || prev.start_odometer || 0) : 0;
+      this.retroForm.segments.push({
+        trip_type: prev ? prev.trip_type : "WORK",
+        origin: prev && prev.destination ? prev.destination : "Sede",
+        destination: "",
+        start_odometer: nextStart,
+        end_odometer: nextStart,
+        passenger_ids: prev ? [...prev.passenger_ids] : [],
+        budget_id: prev ? prev.budget_id : "",
+      });
+    },
+
+    removeRetroSegment(idx) {
+      if (this.retroForm.segments.length <= 1) return;
+      this.retroForm.segments.splice(idx, 1);
+    },
+
+    async handleNamedPhotoSelect(event, targetObj, fieldName) {
+      const file = event.target.files && event.target.files[0];
+      if (!file) return;
+      try {
+        const compressed = await window.SCUMedia.compressImage(file);
+        targetObj[fieldName] = compressed;
+        this.toast(`Foto ottimizzata: ${compressed.sizeKB} KB (${compressed.width}×${compressed.height}px)`, "info");
+      } catch (err) {
+        this.toast("Impossibile elaborare la foto: " + err.message, "danger");
+      }
+    },
+
+    openCancelTripModal(trip) {
+      this.cancelForm = { trip_id: trip.id, reason: "" };
+      this.modal = "cancelTrip";
+    },
+
+    openForceCloseModal(trip) {
+      const seg = trip.segments[trip.segments.length - 1];
+      this.forceCloseForm = {
+        trip_id: trip.id,
+        end_odometer: seg ? seg.start_odometer : trip.start_odometer,
+        reason: "",
+      };
+      this.modal = "forceCloseTrip";
+    },
+
+    openRefuelModal(vehicle = null) {
+      const v = vehicle || this.dashboard.vehicles[0];
+      this.refuelForm = {
+        vehicle_id: v ? v.id : "",
+        payer_id: this.user.id,
+        odometer: v ? v.current_odometer : 0,
+        amount_eur: "",
+        liters: "",
+        refuel_type: "FULL",
+        budget_id: "",
+        notes: "",
+        photo: null,
+      };
+      this.modal = "refuel";
+    },
+
+    openBudgetModal(b = null) {
+      this.budgetForm = b
+        ? {
+            id: b.id,
+            name: b.name,
+            category: b.category,
+            group_name: b.group_name || "",
+            allocated_amount_eur: b.allocated_amount_eur,
+            vehicle_id: b.vehicle_id ? String(b.vehicle_id) : "",
+            period_start: b.period_start || "",
+            period_end: b.period_end || "",
+            alert_threshold_pct: b.alert_threshold_pct,
+            auto_track_work_costs: Boolean(b.auto_track_work_costs),
+            auto_track_members_personal: Boolean(b.auto_track_members_personal),
+            member_ids: b.member_ids ? [...b.member_ids] : [],
+            notes: b.notes || "",
+          }
+        : {
+            id: null,
+            name: "",
+            category: "WORK_FUEL",
+            group_name: "",
+            allocated_amount_eur: "",
+            vehicle_id: "",
+            period_start: "",
+            period_end: "",
+            alert_threshold_pct: 80,
+            auto_track_work_costs: false,
+            auto_track_members_personal: true,
+            member_ids: [],
+            notes: "",
+          };
+      this.modal = "budget";
+    },
+
+    filteredBudgets() {
+      if (!this.budgetGroupFilter) return this.budgets;
+      if (this.budgetGroupFilter === "__NONE__") return this.budgets.filter((b) => !b.group_name);
+      return this.budgets.filter((b) => b.group_name === this.budgetGroupFilter);
+    },
+
+    budgetGroupsList() {
+      const s = new Set();
+      this.budgets.forEach((b) => {
+        if (b.group_name) s.add(b.group_name);
+      });
+      return Array.from(s).sort();
+    },
+
+    openBudgetTxModal(b) {
+      this.budgetTxForm = {
+        budget_id: b.id,
+        budget_name: b.name,
+        tx_type: "EXPENSE",
+        amount_eur: "",
+        description: "",
+        vehicle_id: b.vehicle_id ? String(b.vehicle_id) : "",
+      };
+      this.modal = "budgetTx";
+    },
+
+    openRectifyModal(refuel) {
+      this.rectifyForm = {
+        refuel_id: refuel.id,
+        void_only: false,
+        reason: "",
+        new_odometer: refuel.odometer,
+        new_amount_eur: refuel.amount_eur,
+        new_liters: refuel.liters,
+        new_refuel_type: refuel.refuel_type,
+      };
+      this.modal = "rectifyRefuel";
+    },
+
+    openIssueModal(vehicle = null) {
+      const v = vehicle || this.dashboard.vehicles[0];
+      this.issueForm = {
+        vehicle_id: v ? v.id : "",
+        category: "MECHANICAL",
+        priority: "MEDIUM",
+        description: "",
+        photo: null,
+      };
+      this.modal = "issue";
+    },
+
+    openIssueEditModal(issue) {
+      this.issueEditForm = {
+        id: issue.id,
+        status: issue.status,
+        priority: issue.priority,
+        admin_notes: issue.admin_notes || "",
+      };
+      this.modal = "issueEdit";
+    },
+
+    openSettlementModal() {
+      const other = this.activeUsers.find((u) => u.id !== this.user.id);
+      this.settlementForm = {
+        from_user_id: this.user.id,
+        to_user_id: other ? other.id : "",
+        amount_eur: "",
+        payment_method: "Bonifico / Contanti",
+        notes: "",
+      };
+      this.modal = "settlement";
+    },
+
+    openAdjustmentModal(kind) {
+      const firstUser = this.activeUsers[0];
+      this.adjustmentForm = {
+        kind,
+        user_id: firstUser ? firstUser.id : "",
+        amount_eur: "",
+        description: kind === "reimbursement" ? "Rimborso spese carburante" : "Versamento cassa comune",
+      };
+      this.modal = "adjustment";
+    },
+
+    openUserModal(u = null) {
+      this.userForm = u
+        ? { id: u.id, full_name: u.full_name, email: u.email, role: u.role }
+        : { id: null, full_name: "", email: "", role: "volunteer" };
+      this.modal = "user";
+    },
+
+    openVehicleModal(v = null) {
+      this.vehicleForm = v
+        ? {
+            id: v.id,
+            name: v.name,
+            make: v.make,
+            model: v.model,
+            plate: v.plate,
+            current_odometer: v.current_odometer,
+            status: v.status,
+            insurance_expiry: v.insurance_expiry || "",
+            inspection_expiry: v.inspection_expiry || "",
+            notes: v.notes || "",
+          }
+        : { id: null, name: "", make: "", model: "", plate: "", current_odometer: 0, status: "AVAILABLE", insurance_expiry: "", inspection_expiry: "", notes: "" };
+      this.modal = "vehicle";
+    },
+
+    async openVehicleDetail(vehicleId) {
+      try {
+        this.selectedVehicleDetail = await this.fetchWithCache(`vehicle_${vehicleId}`, `/api/vehicles/${vehicleId}`);
+        this.modal = "vehicleDetail";
+      } catch (err) {
+        this.toast(err.message, "danger");
+      }
+    },
+
+    openVehicleDocModal(vehicleId) {
+      this.vehicleDocForm = { vehicle_id: vehicleId, title: "", doc_type: "ASSICURAZIONE", expiry_date: "", notes: "", file: null };
+      this.modal = "vehicleDoc";
+    },
+
+    openReconstructModal(anom) {
+      const first = this.activeUsers[0];
+      this.reconstructForm = {
+        anomaly_id: anom.id,
+        driver_id: first ? first.id : "",
+        trip_type: "WORK",
+        destination: "Ricostruzione amministrativa",
+        passenger_ids: [],
+        resolution_notes: "",
+        dismiss: false,
+      };
+      this.modal = "reconstruct";
+    },
+
+    viewPhoto(mediaId) {
+      this.photoModalUrl = `/api/media/${mediaId}`;
+      this.modal = "photo";
+    },
+
+    // --- Azioni ---
+    async submitStartTrip() {
+      this.submitting = true;
+      try {
+        const payload = {
+          vehicle_id: Number(this.startForm.vehicle_id),
+          start_odometer: Number(this.startForm.start_odometer),
+          trip_type: this.startForm.trip_type,
+          origin: this.startForm.origin || "Sede",
+          destination: this.startForm.destination,
+          passenger_ids: this.startForm.passenger_ids,
+          budget_id: this.startForm.budget_id ? Number(this.startForm.budget_id) : null,
+          notes: this.startForm.notes || null,
+        };
+        if (!this.online) {
+          await window.SCUSync.enqueue({
+            label: `Richiesta avvio viaggio (${payload.destination}) — da confermare su server`,
+            method: "POST",
+            path: "/api/trips/start",
+            payload,
+            photoBlob: this.startForm.photo?.blob || null,
+            photoFilename: this.startForm.photo?.filename || null,
+            photoField: "start_photo_id",
+            photoEntityType: "trip_start",
+          });
+          await this.refreshOutbox();
+          this.modal = null;
+          this.toast("Salvato sul dispositivo (in attesa conferma server al ritorno della connessione)", "warning");
+          return;
+        }
+        if (this.startForm.photo) {
+          const media = await window.SCUMedia.uploadCompressed(this.startForm.photo.blob, this.startForm.photo.filename, "trip_start");
+          payload.start_photo_id = media.id;
+        }
+        const res = await window.SCUApi.request("POST", "/api/trips/start", payload, {
+          "X-Idempotency-Key": window.SCUApi.newIdempotencyKey(),
+        });
+        this.modal = null;
+        if (res.anomaly) {
+          this.toast(`Viaggio avviato con anomalia km (+${res.anomaly.gap_km} km segnalati agli admin)`, "warning");
+        } else {
+          this.toast("Viaggio avviato", "success");
+        }
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.submitting = false;
+      }
+    },
+
+    async submitStopTrip() {
+      this.submitting = true;
+      try {
+        const payload = {
+          current_odometer: Number(this.stopForm.current_odometer),
+          next_destination: this.stopForm.next_destination,
+          next_trip_type: this.stopForm.next_trip_type,
+          next_passenger_ids: this.stopForm.next_passenger_ids,
+          budget_id: this.stopForm.budget_id ? Number(this.stopForm.budget_id) : null,
+          notes: this.stopForm.notes || null,
+        };
+        if (this.stopForm.photo) {
+          const media = await window.SCUMedia.uploadCompressed(this.stopForm.photo.blob, this.stopForm.photo.filename, "trip_stop");
+          payload.photo_id = media.id;
+        }
+        await window.SCUApi.request("POST", `/api/trips/${this.stopForm.trip_id}/stop`, payload, {
+          "X-Idempotency-Key": window.SCUApi.newIdempotencyKey(),
+        });
+        this.modal = null;
+        this.toast("Tappa registrata e nuovo segmento avviato", "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.submitting = false;
+      }
+    },
+
+    async submitEndTrip() {
+      this.submitting = true;
+      try {
+        const payload = {
+          end_odometer: Number(this.endForm.end_odometer),
+          notes: this.endForm.notes || null,
+          issue_category: this.endForm.report_issue ? this.endForm.issue_category : null,
+          issue_priority: this.endForm.issue_priority,
+          issue_description: this.endForm.report_issue ? this.endForm.issue_description : null,
+        };
+        if (!this.online) {
+          await window.SCUSync.enqueue({
+            label: `Chiusura viaggio #${this.endForm.trip_id}`,
+            method: "POST",
+            path: `/api/trips/${this.endForm.trip_id}/end`,
+            payload,
+            photoBlob: this.endForm.photo?.blob || null,
+            photoFilename: this.endForm.photo?.filename || null,
+            photoField: "end_photo_id",
+            photoEntityType: "trip_end",
+          });
+          await this.refreshOutbox();
+          this.modal = null;
+          this.toast("Chiusura salvata sul dispositivo (verrà sincronizzata appena online)", "warning");
+          return;
+        }
+        if (this.endForm.photo) {
+          const media = await window.SCUMedia.uploadCompressed(this.endForm.photo.blob, this.endForm.photo.filename, "trip_end");
+          payload.end_photo_id = media.id;
+        }
+        await window.SCUApi.request("POST", `/api/trips/${this.endForm.trip_id}/end`, payload, {
+          "X-Idempotency-Key": window.SCUApi.newIdempotencyKey(),
+        });
+        this.modal = null;
+        this.toast("Viaggio terminato e veicolo reso disponibile", "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.submitting = false;
+      }
+    },
+
+    async submitRetroTrip() {
+      this.submitting = true;
+      try {
+        const payload = {
+          vehicle_id: Number(this.retroForm.vehicle_id),
+          driver_id: this.isAdmin ? Number(this.retroForm.driver_id) : null,
+          started_at: this.retroForm.started_at ? new Date(this.retroForm.started_at).toISOString() : null,
+          ended_at: this.retroForm.ended_at ? new Date(this.retroForm.ended_at).toISOString() : null,
+          notes: this.retroForm.notes || null,
+          segments: this.retroForm.segments.map((s) => ({
+            trip_type: s.trip_type,
+            origin: s.origin || "Sede",
+            destination: s.destination,
+            start_odometer: Number(s.start_odometer),
+            end_odometer: Number(s.end_odometer),
+            passenger_ids: s.passenger_ids,
+            budget_id: s.budget_id ? Number(s.budget_id) : null,
+          })),
+        };
+        if (!this.online) {
+          await window.SCUSync.enqueue({
+            label: `Viaggio a posteriori (${payload.segments[0]?.destination || ""})`,
+            method: "POST",
+            path: "/api/trips/retroactive",
+            payload,
+            photoBlob: this.retroForm.end_photo?.blob || null,
+            photoFilename: this.retroForm.end_photo?.filename || null,
+            photoField: "end_photo_id",
+            photoEntityType: "trip_end",
+          });
+          await this.refreshOutbox();
+          this.modal = null;
+          this.toast("Viaggio a posteriori salvato sul dispositivo", "warning");
+          return;
+        }
+        if (this.retroForm.start_photo) {
+          const m1 = await window.SCUMedia.uploadCompressed(this.retroForm.start_photo.blob, this.retroForm.start_photo.filename, "trip_start");
+          payload.start_photo_id = m1.id;
+        }
+        if (this.retroForm.end_photo) {
+          const m2 = await window.SCUMedia.uploadCompressed(this.retroForm.end_photo.blob, this.retroForm.end_photo.filename, "trip_end");
+          payload.end_photo_id = m2.id;
+        }
+        const res = await window.SCUApi.request("POST", "/api/trips/retroactive", payload, {
+          "X-Idempotency-Key": window.SCUApi.newIdempotencyKey(),
+        });
+        this.modal = null;
+        if (res.anomaly) {
+          this.toast(`Viaggio a posteriori salvato con discrepanza km (+${res.anomaly.gap_km} km)`, "warning");
+        } else {
+          this.toast("Viaggio a posteriori registrato", "success");
+        }
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.submitting = false;
+      }
+    },
+
+    async submitCancelTrip() {
+      this.submitting = true;
+      try {
+        await window.SCUApi.request("POST", `/api/trips/${this.cancelForm.trip_id}/cancel`, { reason: this.cancelForm.reason });
+        this.modal = null;
+        this.toast("Viaggio annullato e movimenti stornati", "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.submitting = false;
+      }
+    },
+
+    async submitForceCloseTrip() {
+      this.submitting = true;
+      try {
+        await window.SCUApi.request("POST", `/api/trips/${this.forceCloseForm.trip_id}/force-close`, {
+          end_odometer: Number(this.forceCloseForm.end_odometer),
+          reason: this.forceCloseForm.reason,
+        });
+        this.modal = null;
+        this.toast("Viaggio chiuso d'ufficio e registrato in audit", "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.submitting = false;
+      }
+    },
+
+    async submitRefuel() {
+      this.submitting = true;
+      try {
+        const payload = {
+          vehicle_id: Number(this.refuelForm.vehicle_id),
+          payer_id: this.isAdmin ? Number(this.refuelForm.payer_id) : null,
+          odometer: Number(this.refuelForm.odometer),
+          amount_eur: String(this.refuelForm.amount_eur),
+          liters: String(this.refuelForm.liters),
+          refuel_type: this.refuelForm.refuel_type,
+          budget_id: this.refuelForm.budget_id ? Number(this.refuelForm.budget_id) : null,
+          notes: this.refuelForm.notes || null,
+        };
+        if (!this.online) {
+          await window.SCUSync.enqueue({
+            label: `Rifornimento ${payload.amount_eur} € (${payload.odometer} km)`,
+            method: "POST",
+            path: "/api/refuels",
+            payload,
+            photoBlob: this.refuelForm.photo?.blob || null,
+            photoFilename: this.refuelForm.photo?.filename || null,
+            photoField: "receipt_photo_id",
+            photoEntityType: "refuel_receipt",
+          });
+          await this.refreshOutbox();
+          this.modal = null;
+          this.toast("Rifornimento salvato sul dispositivo", "warning");
+          return;
+        }
+        if (this.refuelForm.photo) {
+          const media = await window.SCUMedia.uploadCompressed(this.refuelForm.photo.blob, this.refuelForm.photo.filename, "refuel_receipt");
+          payload.receipt_photo_id = media.id;
+        }
+        await window.SCUApi.request("POST", "/api/refuels", payload, {
+          "X-Idempotency-Key": window.SCUApi.newIdempotencyKey(),
+        });
+        this.modal = null;
+        this.toast("Rifornimento registrato e cicli aggiornati", "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.submitting = false;
+      }
+    },
+
+    async submitRectifyRefuel() {
+      this.submitting = true;
+      try {
+        await window.SCUApi.request("POST", `/api/refuels/${this.rectifyForm.refuel_id}/rectify`, {
+          reason: this.rectifyForm.reason,
+          void_only: this.rectifyForm.void_only,
+          new_odometer: this.rectifyForm.void_only ? null : Number(this.rectifyForm.new_odometer),
+          new_amount_eur: this.rectifyForm.void_only ? null : String(this.rectifyForm.new_amount_eur),
+          new_liters: this.rectifyForm.void_only ? null : String(this.rectifyForm.new_liters),
+          new_refuel_type: this.rectifyForm.void_only ? null : this.rectifyForm.new_refuel_type,
+        });
+        this.modal = null;
+        this.toast("Rettifica registrata e contabilità ricalcolata", "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.submitting = false;
+      }
+    },
+
+    async submitIssue() {
+      this.submitting = true;
+      try {
+        const payload = {
+          vehicle_id: Number(this.issueForm.vehicle_id),
+          category: this.issueForm.category,
+          priority: this.issueForm.priority,
+          description: this.issueForm.description,
+        };
+        if (!this.online) {
+          await window.SCUSync.enqueue({
+            label: `Segnalazione ${payload.category}`,
+            method: "POST",
+            path: "/api/issues",
+            payload,
+            photoBlob: this.issueForm.photo?.blob || null,
+            photoFilename: this.issueForm.photo?.filename || null,
+            photoField: "photo_id",
+            photoEntityType: "vehicle_issue",
+          });
+          await this.refreshOutbox();
+          this.modal = null;
+          this.toast("Segnalazione salvata sul dispositivo", "warning");
+          return;
+        }
+        if (this.issueForm.photo) {
+          const media = await window.SCUMedia.uploadCompressed(this.issueForm.photo.blob, this.issueForm.photo.filename, "vehicle_issue");
+          payload.photo_id = media.id;
+        }
+        await window.SCUApi.request("POST", "/api/issues", payload, {
+          "X-Idempotency-Key": window.SCUApi.newIdempotencyKey(),
+        });
+        this.modal = null;
+        this.toast("Segnalazione inviata", "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.submitting = false;
+      }
+    },
+
+    async submitIssueEdit() {
+      this.submitting = true;
+      try {
+        await window.SCUApi.request("PATCH", `/api/issues/${this.issueEditForm.id}`, {
+          status: this.issueEditForm.status,
+          priority: this.issueEditForm.priority,
+          admin_notes: this.issueEditForm.admin_notes,
+        });
+        this.modal = null;
+        this.toast("Segnalazione aggiornata", "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.submitting = false;
+      }
+    },
+
+    async submitSettlement() {
+      this.submitting = true;
+      try {
+        await window.SCUApi.request("POST", "/api/accounting/settlements", {
+          from_user_id: Number(this.settlementForm.from_user_id),
+          to_user_id: Number(this.settlementForm.to_user_id),
+          amount_eur: String(this.settlementForm.amount_eur),
+          payment_method: this.settlementForm.payment_method,
+          notes: this.settlementForm.notes || null,
+        }, { "X-Idempotency-Key": window.SCUApi.newIdempotencyKey() });
+        this.modal = null;
+        this.toast("Pareggiamento registrato nel ledger", "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.submitting = false;
+      }
+    },
+
+    async submitAdjustment() {
+      this.submitting = true;
+      try {
+        const endpoint = this.adjustmentForm.kind === "reimbursement"
+          ? "/api/accounting/reimbursements"
+          : "/api/accounting/common-fund";
+        await window.SCUApi.request("POST", endpoint, {
+          user_id: Number(this.adjustmentForm.user_id),
+          amount_eur: String(this.adjustmentForm.amount_eur),
+          description: this.adjustmentForm.description,
+        });
+        this.modal = null;
+        this.toast("Movimento registrato", "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.submitting = false;
+      }
+    },
+
+    async submitUser() {
+      this.submitting = true;
+      try {
+        if (this.userForm.id) {
+          await window.SCUApi.request("PATCH", `/api/users/${this.userForm.id}`, {
+            full_name: this.userForm.full_name,
+            role: this.userForm.role,
+          });
+        } else {
+          await window.SCUApi.request("POST", "/api/users", {
+            full_name: this.userForm.full_name,
+            email: this.userForm.email,
+            role: this.userForm.role,
+          });
+        }
+        this.modal = null;
+        this.toast("Utente salvato", "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.submitting = false;
+      }
+    },
+
+    async toggleUserActive(u) {
+      try {
+        const action = u.is_active ? "deactivate" : "reactivate";
+        await window.SCUApi.request("POST", `/api/users/${u.id}/${action}`);
+        this.toast(u.is_active ? "Utente disattivato" : "Utente riattivato", "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      }
+    },
+
+    async submitVehicle() {
+      this.submitting = true;
+      try {
+        const payload = {
+          name: this.vehicleForm.name,
+          make: this.vehicleForm.make,
+          model: this.vehicleForm.model,
+          plate: this.vehicleForm.plate,
+          current_odometer: Number(this.vehicleForm.current_odometer),
+          status: this.vehicleForm.status,
+          insurance_expiry: this.vehicleForm.insurance_expiry || null,
+          inspection_expiry: this.vehicleForm.inspection_expiry || null,
+          notes: this.vehicleForm.notes || null,
+        };
+        if (this.vehicleForm.id) {
+          await window.SCUApi.request("PATCH", `/api/vehicles/${this.vehicleForm.id}`, payload);
+        } else {
+          await window.SCUApi.request("POST", "/api/vehicles", payload);
+        }
+        this.modal = null;
+        this.toast("Veicolo salvato", "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.submitting = false;
+      }
+    },
+
+    async deleteOrArchiveVehicle(v) {
+      if (!confirm(`Rimuovere il veicolo "${v.name}" (${v.plate})?\nSe ha viaggi o rifornimenti registrati verrà archiviato preservando lo storico.`)) {
+        return;
+      }
+      try {
+        const res = await window.SCUApi.request("DELETE", `/api/vehicles/${v.id}`);
+        this.toast(res.mode === "deleted" ? "Veicolo eliminato" : "Veicolo archiviato (storico preservato)", "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      }
+    },
+
+    async restoreVehicle(v) {
+      try {
+        await window.SCUApi.request("POST", `/api/vehicles/${v.id}/restore`);
+        this.toast("Veicolo ripristinato nella flotta attiva", "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      }
+    },
+
+    async submitBudget() {
+      this.submitting = true;
+      try {
+        const payload = {
+          name: this.budgetForm.name,
+          category: this.budgetForm.category,
+          group_name: this.budgetForm.group_name || null,
+          allocated_amount_eur: String(this.budgetForm.allocated_amount_eur),
+          vehicle_id: this.budgetForm.vehicle_id ? Number(this.budgetForm.vehicle_id) : null,
+          period_start: this.budgetForm.period_start || null,
+          period_end: this.budgetForm.period_end || null,
+          alert_threshold_pct: Number(this.budgetForm.alert_threshold_pct || 80),
+          auto_track_work_costs: Boolean(this.budgetForm.auto_track_work_costs),
+          auto_track_members_personal: Boolean(this.budgetForm.auto_track_members_personal),
+          member_ids: this.budgetForm.member_ids,
+          notes: this.budgetForm.notes || null,
+        };
+        if (this.budgetForm.id) {
+          await window.SCUApi.request("PATCH", `/api/budgets/${this.budgetForm.id}`, payload);
+        } else {
+          await window.SCUApi.request("POST", "/api/budgets", payload);
+        }
+        this.modal = null;
+        this.toast("Budget salvato", "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.submitting = false;
+      }
+    },
+
+    async submitBudgetTx() {
+      this.submitting = true;
+      try {
+        await window.SCUApi.request("POST", `/api/budgets/${this.budgetTxForm.budget_id}/transactions`, {
+          tx_type: this.budgetTxForm.tx_type,
+          amount_eur: String(this.budgetTxForm.amount_eur),
+          description: this.budgetTxForm.description,
+          vehicle_id: this.budgetTxForm.vehicle_id ? Number(this.budgetTxForm.vehicle_id) : null,
+        });
+        this.modal = null;
+        this.toast("Movimento budget registrato", "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.submitting = false;
+      }
+    },
+
+    async deleteOrArchiveBudget(b) {
+      if (!confirm(`Rimuovere il budget "${b.name}"? Se ha movimenti collegati verrà archiviato.`)) {
+        return;
+      }
+      try {
+        const res = await window.SCUApi.request("DELETE", `/api/budgets/${b.id}`);
+        this.toast(res.mode === "deleted" ? "Budget eliminato" : "Budget archiviato", "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      }
+    },
+
+    async submitVehicleDoc() {
+      this.submitting = true;
+      try {
+        let mediaId = null;
+        if (this.vehicleDocForm.file) {
+          const form = new FormData();
+          form.append("file", this.vehicleDocForm.file);
+          form.append("entity_type", "vehicle_document");
+          form.append("entity_id", String(this.vehicleDocForm.vehicle_id));
+          form.append("allow_pdf", "true");
+          const resp = await fetch("/api/media/upload", { method: "POST", body: form, credentials: "same-origin" });
+          const data = await resp.json();
+          if (!resp.ok) throw new Error(data.detail || "Errore upload documento");
+          mediaId = data.id;
+        }
+        await window.SCUApi.request("POST", `/api/vehicles/${this.vehicleDocForm.vehicle_id}/documents`, {
+          title: this.vehicleDocForm.title,
+          doc_type: this.vehicleDocForm.doc_type,
+          expiry_date: this.vehicleDocForm.expiry_date || null,
+          media_file_id: mediaId,
+          notes: this.vehicleDocForm.notes || null,
+        });
+        this.modal = null;
+        this.toast("Documento allegato al veicolo", "success");
+        await this.openVehicleDetail(this.vehicleDocForm.vehicle_id);
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.submitting = false;
+      }
+    },
+
+    async submitReconstruct() {
+      this.submitting = true;
+      try {
+        await window.SCUApi.request("POST", `/api/trips/anomalies/${this.reconstructForm.anomaly_id}/reconstruct`, {
+          driver_id: this.reconstructForm.dismiss ? null : Number(this.reconstructForm.driver_id),
+          trip_type: this.reconstructForm.trip_type,
+          destination: this.reconstructForm.destination,
+          passenger_ids: this.reconstructForm.passenger_ids,
+          resolution_notes: this.reconstructForm.resolution_notes,
+          dismiss: this.reconstructForm.dismiss,
+        });
+        this.modal = null;
+        this.toast("Anomalia chilometrica gestita", "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.submitting = false;
+      }
+    },
+
+    buildReportQuery() {
+      const p = new URLSearchParams();
+      if (this.reportFilters.vehicle_id) p.set("vehicle_id", this.reportFilters.vehicle_id);
+      if (this.reportFilters.driver_id) p.set("driver_id", this.reportFilters.driver_id);
+      if (this.reportFilters.user_id) p.set("user_id", this.reportFilters.user_id);
+      if (this.reportFilters.budget_id) p.set("budget_id", this.reportFilters.budget_id);
+      if (this.reportFilters.trip_type) p.set("trip_type", this.reportFilters.trip_type);
+      if (this.reportFilters.destination) p.set("destination", this.reportFilters.destination);
+      if (this.reportFilters.date_from) p.set("date_from", this.reportFilters.date_from + "T00:00:00");
+      if (this.reportFilters.date_to) p.set("date_to", this.reportFilters.date_to + "T23:59:59");
+      const qs = p.toString();
+      return qs ? `?${qs}` : "";
+    },
+
+    async loadReportPreview() {
+      if (!this.online) return;
+      try {
+        const qs = this.buildReportQuery();
+        this.reportPreview = await window.SCUApi.request("GET", `/api/reports/${this.reportFilters.kind}${qs}`);
+      } catch (err) {
+        this.toast(err.message, "danger");
+      }
+    },
+
+    downloadReportUrl(fmt) {
+      return `/api/reports/${this.reportFilters.kind}/${fmt}${this.buildReportQuery()}`;
+    },
+
+    async saveSettings() {
+      try {
+        await window.SCUApi.request("PUT", "/api/admin/settings", { settings: this.settingsData });
+        this.toast("Impostazioni salvate", "success");
+      } catch (err) {
+        this.toast(err.message, "danger");
+      }
+    },
+
+    async checkForgottenNow() {
+      try {
+        const res = await window.SCUApi.request("POST", "/api/admin/check-forgotten");
+        this.toast(`Verifica completata (${res.notified_count} viaggi dimenticati notificati)`, "info");
+        await this.loadDashboard();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      }
+    },
+  };
+};

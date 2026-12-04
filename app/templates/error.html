@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}{{ title }} — {{ app_name }}{% endblock %}
+{% block body %}
+<div style="min-height:100vh; display:flex; align-items:center; justify-content:center; padding:24px;">
+  <div class="card" style="max-width:480px; width:100%;">
+    <div class="flex items-center gap-3 mb-3">
+      <div class="brand-logo">SCU</div>
+      <div>
+        <div class="brand-title">{{ app_name }}</div>
+        <div class="brand-sub">{{ org_name }}</div>
+      </div>
+    </div>
+    <div class="alert alert-danger mb-3">
+      <div>
+        <strong>Errore {{ status_code }} — {{ title }}</strong>
+        <div style="margin-top:4px;">{{ message }}</div>
+      </div>
+    </div>
+    <p class="text-muted" style="font-size:13px;">
+      Se stai accedendo tramite Cloudflare Access, verifica di aver completato il login con l'email autorizzata dal gruppo.
+    </p>
+    <a href="/" class="btn btn-primary btn-block mt-3">Riprova accesso</a>
+
+    {% if env == 'dev' %}
+    <div style="margin-top:18px; padding-top:14px; border-top:1px solid var(--border);">
+      <div class="label" style="margin-bottom:6px;">Sviluppo locale (ENV=dev): cambia email mock</div>
+      <form id="dev-switch-form" class="flex gap-2">
+        <input class="input" type="email" id="dev-switch-email" placeholder="es. tua.email@gmail.com" required />
+        <button class="btn btn-sm" type="submit">Accedi</button>
+      </form>
+      <div id="dev-switch-err" class="text-danger" style="font-size:12px; margin-top:6px; display:none;"></div>
+    </div>
+    <script>
+      document.getElementById("dev-switch-form").addEventListener("submit", async function(e) {
+        e.preventDefault();
+        var err = document.getElementById("dev-switch-err");
+        err.style.display = "none";
+        try {
+          var email = document.getElementById("dev-switch-email").value;
+          var r = await fetch("/api/dev/switch-user", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email: email }),
+            credentials: "same-origin"
+          });
+          if (!r.ok) {
+            var data = await r.json().catch(function() { return {}; });
+            throw new Error(data.detail || "Errore cambio utente");
+          }
+          window.location.href = "/";
+        } catch (ex) {
+          err.textContent = ex.message;
+          err.style.display = "block";
+        }
+      });
+    </script>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

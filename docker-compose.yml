@@ -1,0 +1,14 @@
+services:
+  fleetbook:
+    build: .
+    container_name: fleetbook
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      - TZ=Europe/Rome
+    volumes:
+      - ./data:/data
+      - ./media:/media

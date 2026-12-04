@@ -1,0 +1,132 @@
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.config import get_settings
+from app.database import get_db
+from app.middleware.permissions import require_admin
+from app.models.system import AppSetting, AuditLog, Notification
+from app.models.user import User
+from app.schemas.common import SettingsUpdateIn
+from app.services import trip_engine
+from app.services.audit_engine import log_audit
+
+router = APIRouter(prefix="/api/admin", tags=["admin"])
+
+
+@router.get("/audit-logs")
+def list_audit_logs(
+    entity_type: str | None = None,
+    limit: int = 100,
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
+) -> list[dict]:
+    users_map = {u.id: u.full_name for u in db.scalars(select(User))}
+    stmt = select(AuditLog).order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+    if entity_type:
+        stmt = stmt.where(AuditLog.entity_type == entity_type)
+    return [
+        {
+            "id": a.id,
+            "user_id": a.user_id,
+            "user_name": users_map.get(a.user_id, "Sistema") if a.user_id else "Sistema",
+            "action": a.action,
+            "entity_type": a.entity_type,
+            "entity_id": a.entity_id,
+            "before_json": a.before_json,
+            "after_json": a.after_json,
+            "reason": a.reason,
+            "created_at": a.created_at,
+        }
+        for a in db.scalars(stmt.limit(max(1, min(limit, 300))))
+    ]
+
+
+@router.get("/notifications")
+def list_notifications(
+    only_unread: bool = False,
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
+) -> list[dict]:
+    stmt = select(Notification).order_by(Notification.created_at.desc(), Notification.id.desc())
+    if only_unread:
+        stmt = stmt.where(Notification.is_read.is_(False))
+    return [
+        {
+            "id": n.id,
+            "severity": n.severity.value,
+            "title": n.title,
+            "message": n.message,
+            "entity_type": n.entity_type,
+            "entity_id": n.entity_id,
+            "is_read": n.is_read,
+            "created_at": n.created_at,
+        }
+        for n in db.scalars(stmt.limit(100))
+    ]
+
+
+@router.post("/notifications/{notification_id}/read")
+def mark_notification_read(
+    notification_id: int,
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
+) -> dict:
+    notif = db.get(Notification, notification_id)
+    if not notif:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notifica non trovata")
+    notif.is_read = True
+    db.commit()
+    return {"id": notif.id, "is_read": True}
+
+
+@router.get("/settings")
+def get_app_settings(
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
+) -> dict:
+    cfg = get_settings()
+    stored = {s.key: s.value for s in db.scalars(select(AppSetting))}
+    return {
+        "org_name": stored.get("org_name", cfg.org_name),
+        "project_name": stored.get("project_name", cfg.project_name),
+        "forgotten_trip_hours": int(stored.get("forgotten_trip_hours", cfg.forgotten_trip_hours)),
+        "telegram_configured": bool(cfg.telegram_bot_token and cfg.telegram_chat_id),
+        "env": cfg.env,
+    }
+
+
+@router.put("/settings")
+def update_app_settings(
+    payload: SettingsUpdateIn,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> dict:
+    allowed_keys = {"org_name", "project_name", "forgotten_trip_hours"}
+    updated = {}
+    for k, v in payload.settings.items():
+        if k not in allowed_keys:
+            continue
+        val_str = str(v).strip()
+        if not val_str:
+            continue
+        db.merge(AppSetting(key=k, value=val_str, updated_by_id=admin.id))
+        updated[k] = val_str
+    log_audit(
+        db,
+        user_id=admin.id,
+        action="SETTINGS_UPDATED",
+        entity_type="app_setting",
+        after=updated,
+    )
+    db.commit()
+    return {"updated": updated}
+
+
+@router.post("/check-forgotten")
+def trigger_forgotten_check(
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> dict:
+    count = trip_engine.notify_forgotten_trips(db, actor_id=admin.id)
+    return {"notified_count": count}

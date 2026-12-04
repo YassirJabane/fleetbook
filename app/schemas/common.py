@@ -1,0 +1,256 @@
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
+
+from app.models.enums import (
+    BudgetCategory,
+    BudgetTxType,
+    IssueCategory,
+    IssuePriority,
+    IssueStatus,
+    RefuelType,
+    TripType,
+    UserRole,
+    VehicleStatus,
+)
+
+
+class OnboardingVehicleIn(BaseModel):
+    name: str = Field(min_length=2, max_length=100)
+    make: str = Field(default="Fiat", min_length=1, max_length=80)
+    model: str = Field(default="Panda", min_length=1, max_length=80)
+    plate: str = Field(min_length=3, max_length=24)
+    current_odometer: int = Field(default=0, ge=0)
+
+
+class OnboardingBootstrapIn(BaseModel):
+    full_name: str = Field(min_length=2, max_length=120)
+    email: EmailStr | None = None
+    org_name: str = Field(default="Servizio Civile Universale", min_length=2, max_length=150)
+    project_name: str = Field(default="Gestione Flotta Volontari", min_length=2, max_length=150)
+    create_initial_vehicles: bool = True
+    vehicles: list[OnboardingVehicleIn] | None = None
+
+
+class UserCreateIn(BaseModel):
+    full_name: str = Field(min_length=2, max_length=120)
+    email: EmailStr
+    role: UserRole = UserRole.VOLUNTEER
+
+
+class UserUpdateIn(BaseModel):
+    full_name: str | None = Field(default=None, min_length=2, max_length=120)
+    role: UserRole | None = None
+    is_active: bool | None = None
+
+
+class UserOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    full_name: str
+    email: str
+    role: UserRole
+    is_active: bool
+    created_at: datetime
+
+
+class VehicleCreateIn(BaseModel):
+    name: str = Field(min_length=2, max_length=100)
+    make: str = Field(min_length=1, max_length=80)
+    model: str = Field(min_length=1, max_length=80)
+    plate: str = Field(min_length=3, max_length=24)
+    current_odometer: int = Field(default=0, ge=0)
+    status: VehicleStatus = VehicleStatus.AVAILABLE
+    insurance_expiry: date | None = None
+    inspection_expiry: date | None = None
+    notes: str | None = Field(default=None, max_length=2000)
+
+
+class VehicleUpdateIn(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=100)
+    make: str | None = Field(default=None, min_length=1, max_length=80)
+    model: str | None = Field(default=None, min_length=1, max_length=80)
+    plate: str | None = Field(default=None, min_length=3, max_length=24)
+    current_odometer: int | None = Field(default=None, ge=0)
+    status: VehicleStatus | None = None
+    insurance_expiry: date | None = None
+    inspection_expiry: date | None = None
+    notes: str | None = Field(default=None, max_length=2000)
+    is_active: bool | None = None
+
+
+class VehicleDocumentIn(BaseModel):
+    title: str = Field(min_length=2, max_length=150)
+    doc_type: str = Field(default="ALTRO", min_length=2, max_length=50)
+    expiry_date: date | None = None
+    media_file_id: int | None = None
+    notes: str | None = Field(default=None, max_length=1000)
+
+
+class TripStartIn(BaseModel):
+    vehicle_id: int
+    start_odometer: int = Field(ge=0)
+    trip_type: TripType
+    origin: str = Field(default="Sede", min_length=1, max_length=200)
+    destination: str = Field(min_length=1, max_length=200)
+    passenger_ids: list[int] = Field(default_factory=list)
+    start_photo_id: int | None = None
+    budget_id: int | None = None
+    notes: str | None = Field(default=None, max_length=2000)
+
+
+class TripStopIn(BaseModel):
+    current_odometer: int = Field(ge=0)
+    next_destination: str = Field(min_length=1, max_length=200)
+    next_trip_type: TripType
+    next_passenger_ids: list[int] = Field(default_factory=list)
+    photo_id: int | None = None
+    budget_id: int | None = None
+    notes: str | None = Field(default=None, max_length=2000)
+
+
+class TripEndIn(BaseModel):
+    end_odometer: int = Field(ge=0)
+    end_photo_id: int | None = None
+    notes: str | None = Field(default=None, max_length=2000)
+    issue_category: IssueCategory | None = None
+    issue_description: str | None = Field(default=None, max_length=2000)
+    issue_priority: IssuePriority = IssuePriority.MEDIUM
+
+
+class RetroactiveSegmentIn(BaseModel):
+    trip_type: TripType
+    origin: str = Field(default="Sede", min_length=1, max_length=200)
+    destination: str = Field(min_length=1, max_length=200)
+    start_odometer: int = Field(ge=0)
+    end_odometer: int = Field(ge=0)
+    passenger_ids: list[int] = Field(default_factory=list)
+    budget_id: int | None = None
+    notes: str | None = Field(default=None, max_length=2000)
+
+
+class TripRetroactiveIn(BaseModel):
+    vehicle_id: int
+    driver_id: int | None = None
+    started_at: datetime | None = None
+    ended_at: datetime | None = None
+    segments: list[RetroactiveSegmentIn] = Field(min_length=1)
+    start_photo_id: int | None = None
+    end_photo_id: int | None = None
+    notes: str | None = Field(default=None, max_length=2000)
+
+
+class TripCancelIn(BaseModel):
+    reason: str = Field(min_length=3, max_length=1000)
+
+
+class TripForceCloseIn(BaseModel):
+    end_odometer: int = Field(ge=0)
+    reason: str = Field(min_length=3, max_length=1000)
+
+
+class AnomalyReconstructIn(BaseModel):
+    driver_id: int | None = None
+    trip_type: TripType = TripType.WORK
+    destination: str = Field(default="Ricostruzione amministrativa", max_length=200)
+    passenger_ids: list[int] = Field(default_factory=list)
+    resolution_notes: str = Field(min_length=3, max_length=1000)
+    dismiss: bool = False
+
+
+class RefuelCreateIn(BaseModel):
+    vehicle_id: int
+    payer_id: int | None = None
+    odometer: int = Field(ge=0)
+    amount_eur: Decimal = Field(gt=0)
+    liters: Decimal = Field(gt=0)
+    refuel_type: RefuelType
+    refuel_date: datetime | None = None
+    receipt_photo_id: int | None = None
+    budget_id: int | None = None
+    notes: str | None = Field(default=None, max_length=1000)
+
+
+class RefuelRectifyIn(BaseModel):
+    reason: str = Field(min_length=3, max_length=1000)
+    void_only: bool = False
+    new_payer_id: int | None = None
+    new_odometer: int | None = Field(default=None, ge=0)
+    new_amount_eur: Decimal | None = Field(default=None, gt=0)
+    new_liters: Decimal | None = Field(default=None, gt=0)
+    new_refuel_type: RefuelType | None = None
+    new_refuel_date: datetime | None = None
+    new_notes: str | None = Field(default=None, max_length=1000)
+
+
+class SettlementCreateIn(BaseModel):
+    from_user_id: int
+    to_user_id: int
+    amount_eur: Decimal = Field(gt=0)
+    payment_method: str = Field(default="Bonifico / Contanti", min_length=2, max_length=60)
+    notes: str | None = Field(default=None, max_length=500)
+
+
+class AccountingAdjustmentIn(BaseModel):
+    user_id: int
+    amount_eur: Decimal = Field(gt=0)
+    description: str = Field(min_length=3, max_length=300)
+
+
+class IssueCreateIn(BaseModel):
+    vehicle_id: int
+    category: IssueCategory
+    priority: IssuePriority = IssuePriority.MEDIUM
+    description: str = Field(min_length=3, max_length=2000)
+    photo_id: int | None = None
+
+
+class IssueUpdateIn(BaseModel):
+    priority: IssuePriority | None = None
+    status: IssueStatus | None = None
+    admin_notes: str | None = Field(default=None, max_length=2000)
+
+
+class SettingsUpdateIn(BaseModel):
+    settings: dict[str, Any]
+
+
+class BudgetCreateIn(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    category: BudgetCategory = BudgetCategory.GENERAL
+    group_name: str | None = Field(default=None, max_length=100)
+    allocated_amount_eur: Decimal = Field(ge=0)
+    vehicle_id: int | None = None
+    period_start: date | None = None
+    period_end: date | None = None
+    alert_threshold_pct: int = Field(default=80, ge=1, le=100)
+    auto_track_work_costs: bool = False
+    auto_track_members_personal: bool = False
+    member_ids: list[int] = Field(default_factory=list)
+    notes: str | None = Field(default=None, max_length=1000)
+
+
+class BudgetUpdateIn(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=120)
+    category: BudgetCategory | None = None
+    group_name: str | None = Field(default=None, max_length=100)
+    allocated_amount_eur: Decimal | None = Field(default=None, ge=0)
+    vehicle_id: int | None = None
+    period_start: date | None = None
+    period_end: date | None = None
+    alert_threshold_pct: int | None = Field(default=None, ge=1, le=100)
+    auto_track_work_costs: bool | None = None
+    auto_track_members_personal: bool | None = None
+    member_ids: list[int] | None = None
+    notes: str | None = Field(default=None, max_length=1000)
+    is_active: bool | None = None
+
+
+class BudgetTxCreateIn(BaseModel):
+    tx_type: BudgetTxType
+    amount_eur: Decimal = Field(gt=0)
+    description: str = Field(min_length=2, max_length=300)
+    vehicle_id: int | None = None
+    tx_date: datetime | None = None

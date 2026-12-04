@@ -1,0 +1,583 @@
+from datetime import datetime, timedelta
+from decimal import Decimal
+
+from fastapi import HTTPException, status
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
+
+from app.database import begin_immediate
+from app.models.enums import (
+    CostStatus,
+    CycleStatus,
+    NotificationSeverity,
+    RefuelStatus,
+    RefuelType,
+    SegmentStatus,
+)
+from app.models.refuel import Refuel, RefuelCycle
+from app.models.trip import TripSegment
+from app.models.user import User
+from app.models.vehicle import Vehicle, VehicleEvent
+from app.services import accounting_engine, budget_engine
+from app.services.audit_engine import log_audit
+from app.services.notification_engine import create_notification
+from app.utils.money import (
+    ZERO,
+    D,
+    quantize_eur,
+    quantize_liters,
+    quantize_price_liter,
+    quantize_unit_cost,
+)
+from app.utils.time import now_rome, to_rome
+
+
+def _latest_consolidated_cost_per_km(cycles: list[RefuelCycle]) -> Decimal | None:
+    consolidated = [c for c in cycles if c.status == CycleStatus.CONSOLIDATED and c.cost_per_km is not None]
+    if not consolidated:
+        return None
+    consolidated.sort(key=lambda c: (c.end_odometer or 0, c.id))
+    return D(consolidated[-1].cost_per_km)
+
+
+def recalculate_vehicle_cycles(
+    db: Session,
+    vehicle_id: int,
+    actor_id: int | None = None,
+) -> list[RefuelCycle]:
+    """
+    Motore Full-to-Full indipendente dal frontend:
+    - Ricostruisce tutti i cicli tra pieni completi consecutivi per il veicolo.
+    - Include tutti i rifornimenti parziali effettuati nell'intervallo del ciclo.
+    - Rileva anomalie (inversioni km/data, pieni duplicati a 0 km, cicli con importo <= 0)
+      senza produrre costi apparentemente esatti.
+    - Aggiorna tutti i TripSegment completati del veicolo (CONSOLIDATED / PROVISIONAL / ANOMALY)
+      e sincronizza il ledger contabile tramite storni/nuove scritture.
+    """
+    # Scollega prima eventuali riferimenti per poter rigenerare la proiezione dei cicli
+    for r in db.scalars(select(Refuel).where(Refuel.vehicle_id == vehicle_id)):
+        r.cycle_id = None
+    for s in db.scalars(select(TripSegment).where(TripSegment.vehicle_id == vehicle_id)):
+        s.refuel_cycle_id = None
+    db.flush()
+
+    db.execute(delete(RefuelCycle).where(RefuelCycle.vehicle_id == vehicle_id))
+    db.flush()
+
+    active_refuels = list(
+        db.scalars(
+            select(Refuel)
+            .where(Refuel.vehicle_id == vehicle_id, Refuel.status == RefuelStatus.ACTIVE)
+            .order_by(Refuel.odometer.asc(), Refuel.refuel_date.asc(), Refuel.id.asc())
+        )
+    )
+
+    # Controllo coerenza cronologica / chilometrica (normalizzando a Europe/Rome per SQLite)
+    chrono_refuels = sorted(
+        active_refuels,
+        key=lambda r: (to_rome(r.refuel_date), r.odometer, r.id),
+    )
+    anomaly_refuel_ids: set[int] = set()
+    for idx in range(1, len(chrono_refuels)):
+        prev_r = chrono_refuels[idx - 1]
+        curr_r = chrono_refuels[idx]
+        curr_dt = to_rome(curr_r.refuel_date)
+        prev_dt = to_rome(prev_r.refuel_date)
+        if (
+            curr_dt is not None
+            and prev_dt is not None
+            and curr_r.odometer < prev_r.odometer
+            and (curr_dt - prev_dt) > timedelta(minutes=1)
+        ):
+            anomaly_refuel_ids.add(prev_r.id)
+            anomaly_refuel_ids.add(curr_r.id)
+
+    created_cycles: list[RefuelCycle] = []
+
+    if active_refuels:
+        full_indices = [i for i, r in enumerate(active_refuels) if r.refuel_type == RefuelType.FULL]
+
+        if not full_indices:
+            # Solo rifornimenti parziali senza ancora un pieno iniziale
+            total_amt = quantize_eur(sum((D(r.amount_eur) for r in active_refuels), ZERO))
+            total_lit = quantize_liters(sum((D(r.liters) for r in active_refuels), Decimal("0")))
+            has_anom = any(r.id in anomaly_refuel_ids for r in active_refuels)
+            c = RefuelCycle(
+                vehicle_id=vehicle_id,
+                start_refuel_id=None,
+                end_refuel_id=None,
+                start_odometer=active_refuels[0].odometer,
+                end_odometer=None,
+                total_km=None,
+                total_amount_eur=total_amt,
+                total_liters=total_lit,
+                cost_per_km=None,
+                status=CycleStatus.ANOMALY if has_anom else CycleStatus.OPEN,
+                anomaly_reason="Inversione chilometrica rispetto alle date registrate" if has_anom else None,
+            )
+            db.add(c)
+            db.flush()
+            for r in active_refuels:
+                r.cycle_id = c.id
+            created_cycles.append(c)
+        else:
+            first_full_idx = full_indices[0]
+            # Eventuali rifornimenti parziali precedenti al primo pieno completo
+            if first_full_idx > 0:
+                pre_refuels = active_refuels[:first_full_idx]
+                pre_amt = quantize_eur(sum((D(r.amount_eur) for r in pre_refuels), ZERO))
+                pre_lit = quantize_liters(sum((D(r.liters) for r in pre_refuels), Decimal("0")))
+                c_pre = RefuelCycle(
+                    vehicle_id=vehicle_id,
+                    start_refuel_id=None,
+                    end_refuel_id=active_refuels[first_full_idx].id,
+                    start_odometer=pre_refuels[0].odometer,
+                    end_odometer=active_refuels[first_full_idx].odometer,
+                    total_km=None,
+                    total_amount_eur=pre_amt,
+                    total_liters=pre_lit,
+                    cost_per_km=None,
+                    status=CycleStatus.OPEN,
+                    anomaly_reason=None,
+                )
+                db.add(c_pre)
+                db.flush()
+                for r in pre_refuels:
+                    r.cycle_id = c_pre.id
+                created_cycles.append(c_pre)
+
+            # Cicli tra pieni completi consecutivi F_{i-1} -> F_i
+            for pos in range(1, len(full_indices)):
+                i_start = full_indices[pos - 1]
+                i_end = full_indices[pos]
+                f_start = active_refuels[i_start]
+                f_end = active_refuels[i_end]
+
+                between_partials = active_refuels[i_start + 1 : i_end]
+                cycle_refuels = [*between_partials, f_end]
+
+                total_amt = quantize_eur(sum((D(r.amount_eur) for r in cycle_refuels), ZERO))
+                total_lit = quantize_liters(sum((D(r.liters) for r in cycle_refuels), Decimal("0")))
+                km_diff = f_end.odometer - f_start.odometer
+
+                anom_reasons: list[str] = []
+                if km_diff <= 0:
+                    anom_reasons.append(
+                        f"Distanza nulla o negativa tra pieni ({f_start.odometer} -> {f_end.odometer} km)"
+                    )
+                if f_start.id in anomaly_refuel_ids or any(r.id in anomaly_refuel_ids for r in cycle_refuels):
+                    anom_reasons.append("Inversione chilometrica/temporale nei rifornimenti del ciclo")
+                if total_amt <= ZERO:
+                    anom_reasons.append("Importo totale del ciclo non positivo")
+
+                if anom_reasons:
+                    c = RefuelCycle(
+                        vehicle_id=vehicle_id,
+                        start_refuel_id=f_start.id,
+                        end_refuel_id=f_end.id,
+                        start_odometer=f_start.odometer,
+                        end_odometer=f_end.odometer,
+                        total_km=km_diff,
+                        total_amount_eur=total_amt,
+                        total_liters=total_lit,
+                        cost_per_km=None,
+                        status=CycleStatus.ANOMALY,
+                        anomaly_reason="; ".join(anom_reasons),
+                    )
+                else:
+                    cost_per_km = quantize_unit_cost(total_amt / Decimal(km_diff))
+                    c = RefuelCycle(
+                        vehicle_id=vehicle_id,
+                        start_refuel_id=f_start.id,
+                        end_refuel_id=f_end.id,
+                        start_odometer=f_start.odometer,
+                        end_odometer=f_end.odometer,
+                        total_km=km_diff,
+                        total_amount_eur=total_amt,
+                        total_liters=total_lit,
+                        cost_per_km=cost_per_km,
+                        status=CycleStatus.CONSOLIDATED,
+                        closed_at=f_end.refuel_date,
+                    )
+                db.add(c)
+                db.flush()
+                for r in cycle_refuels:
+                    r.cycle_id = c.id
+                created_cycles.append(c)
+
+            # Ciclo aperto dopo l'ultimo pieno completo
+            last_full_idx = full_indices[-1]
+            last_full = active_refuels[last_full_idx]
+            trailing_partials = active_refuels[last_full_idx + 1 :]
+            trailing_amt = quantize_eur(sum((D(r.amount_eur) for r in trailing_partials), ZERO))
+            trailing_lit = quantize_liters(sum((D(r.liters) for r in trailing_partials), Decimal("0")))
+            has_trailing_anom = last_full.id in anomaly_refuel_ids or any(
+                r.id in anomaly_refuel_ids for r in trailing_partials
+            )
+            c_open = RefuelCycle(
+                vehicle_id=vehicle_id,
+                start_refuel_id=last_full.id,
+                end_refuel_id=None,
+                start_odometer=last_full.odometer,
+                end_odometer=None,
+                total_km=None,
+                total_amount_eur=trailing_amt,
+                total_liters=trailing_lit,
+                cost_per_km=None,
+                status=CycleStatus.ANOMALY if has_trailing_anom else CycleStatus.OPEN,
+                anomaly_reason=(
+                    "Inversione chilometrica/temporale nei rifornimenti successivi all'ultimo pieno"
+                    if has_trailing_anom
+                    else None
+                ),
+            )
+            db.add(c_open)
+            db.flush()
+            if last_full.cycle_id is None:
+                last_full.cycle_id = c_open.id
+            for r in trailing_partials:
+                r.cycle_id = c_open.id
+            created_cycles.append(c_open)
+
+    # Notifica amministratori se presenti cicli in anomalia
+    anomalies = [c for c in created_cycles if c.status == CycleStatus.ANOMALY]
+    if anomalies:
+        create_notification(
+            db,
+            target_role="admin",
+            severity=NotificationSeverity.WARNING,
+            title="Anomalia ciclo carburante rilevata",
+            message=f"Veicolo #{vehicle_id}: {anomalies[0].anomaly_reason}",
+            entity_type="vehicle",
+            entity_id=vehicle_id,
+            notify_telegram=True,
+        )
+
+    # Aggiorna tutti i segmenti completati del veicolo
+    est_rate = _latest_consolidated_cost_per_km(created_cycles)
+    segments = list(
+        db.scalars(
+            select(TripSegment)
+            .where(TripSegment.vehicle_id == vehicle_id, TripSegment.status == SegmentStatus.COMPLETED)
+            .order_by(TripSegment.start_odometer.asc(), TripSegment.id.asc())
+        )
+    )
+
+    for seg in segments:
+        if seg.is_unattributed_gap:
+            seg.cost_status = CostStatus.PROVISIONAL
+            seg.total_cost = None
+            seg.unit_cost_per_km = None
+            accounting_engine.sync_segment_accounting(db, seg, actor_id=actor_id)
+            continue
+
+        s_start = seg.start_odometer
+        s_end = seg.end_odometer if seg.end_odometer is not None else seg.start_odometer
+        dist = seg.distance_km if seg.distance_km is not None else max(0, s_end - s_start)
+
+        if dist == 0:
+            matching_cons = next(
+                (
+                    c
+                    for c in created_cycles
+                    if c.status == CycleStatus.CONSOLIDATED
+                    and c.end_odometer is not None
+                    and c.start_odometer <= s_start <= c.end_odometer
+                ),
+                None,
+            )
+            if matching_cons:
+                seg.cost_status = CostStatus.CONSOLIDATED
+                seg.refuel_cycle_id = matching_cons.id
+                seg.unit_cost_per_km = matching_cons.cost_per_km
+                seg.total_cost = ZERO
+                seg.estimated_unit_cost = None
+                seg.estimated_cost = None
+            else:
+                seg.cost_status = CostStatus.PROVISIONAL
+                seg.unit_cost_per_km = None
+                seg.total_cost = None
+                seg.estimated_unit_cost = est_rate
+                seg.estimated_cost = ZERO if est_rate is not None else None
+            accounting_engine.sync_segment_accounting(db, seg, actor_id=actor_id)
+            continue
+
+        # Calcolo overlap con cicli definiti (start_odometer .. end_odometer o aperto)
+        overlapping_cycles: list[tuple[RefuelCycle, int]] = []
+        for c in created_cycles:
+            c_start = c.start_odometer
+            c_end = c.end_odometer if c.end_odometer is not None else 10**9
+            ov_start = max(s_start, c_start)
+            ov_end = min(s_end, c_end)
+            if ov_end > ov_start:
+                overlapping_cycles.append((c, ov_end - ov_start))
+
+        # Verifica se tocca un ciclo in anomalia
+        anomaly_cycle = next((c for c, _ in overlapping_cycles if c.status == CycleStatus.ANOMALY), None)
+        if anomaly_cycle is not None:
+            seg.cost_status = CostStatus.ANOMALY
+            seg.refuel_cycle_id = anomaly_cycle.id
+            seg.unit_cost_per_km = None
+            seg.total_cost = None
+            seg.estimated_unit_cost = None
+            seg.estimated_cost = None
+            accounting_engine.sync_segment_accounting(
+                db, seg, actor_id=actor_id, reason="Ciclo carburante in anomalia"
+            )
+            continue
+
+        consolidated_overlaps = [
+            (c, km)
+            for c, km in overlapping_cycles
+            if c.status == CycleStatus.CONSOLIDATED and c.cost_per_km is not None
+        ]
+        covered_km = sum(km for _, km in consolidated_overlaps)
+
+        if covered_km == dist and consolidated_overlaps:
+            raw_cost = sum((Decimal(km) * D(c.cost_per_km) for c, km in consolidated_overlaps), ZERO)
+            total_cost = quantize_eur(raw_cost)
+            unit_cost = quantize_unit_cost(raw_cost / Decimal(dist))
+            primary_cycle = max(consolidated_overlaps, key=lambda item: item[1])[0]
+
+            seg.cost_status = CostStatus.CONSOLIDATED
+            seg.refuel_cycle_id = primary_cycle.id
+            seg.unit_cost_per_km = unit_cost
+            seg.total_cost = total_cost
+            seg.estimated_unit_cost = None
+            seg.estimated_cost = None
+        else:
+            open_cycle = next((c for c, _ in overlapping_cycles if c.status == CycleStatus.OPEN), None)
+            seg.cost_status = CostStatus.PROVISIONAL
+            seg.refuel_cycle_id = open_cycle.id if open_cycle else None
+            seg.unit_cost_per_km = None
+            seg.total_cost = None
+            if est_rate is not None:
+                seg.estimated_unit_cost = est_rate
+                seg.estimated_cost = quantize_eur(Decimal(dist) * est_rate)
+            else:
+                seg.estimated_unit_cost = None
+                seg.estimated_cost = None
+
+        accounting_engine.sync_segment_accounting(db, seg, actor_id=actor_id)
+
+    db.flush()
+    return created_cycles
+
+
+def create_refuel(
+    db: Session,
+    *,
+    vehicle_id: int,
+    payer_id: int,
+    recorded_by: User,
+    odometer: int,
+    amount_eur: Decimal,
+    liters: Decimal,
+    refuel_type: RefuelType,
+    refuel_date: datetime | None = None,
+    receipt_photo_id: int | None = None,
+    budget_id: int | None = None,
+    notes: str | None = None,
+) -> Refuel:
+    begin_immediate(db)
+    vehicle = db.get(Vehicle, vehicle_id)
+    if not vehicle or not vehicle.is_active:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Veicolo non trovato")
+
+    budget_engine.validate_active_budget(db, budget_id)
+
+    payer = db.get(User, payer_id)
+    if not payer:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Utente pagatore non trovato")
+
+    amt = quantize_eur(amount_eur)
+    lit = quantize_liters(liters)
+    if amt <= ZERO or lit <= Decimal("0.000"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Importo e litri devono essere positivi")
+    if odometer < 0:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Chilometraggio non valido")
+
+    dt = to_rome(refuel_date) if refuel_date else now_rome()
+    assert dt is not None
+    window_start = dt - timedelta(minutes=30)
+    window_end = dt + timedelta(minutes=30)
+
+    # Prevenzione rifornimenti duplicati accidentali
+    candidates = list(
+        db.scalars(
+            select(Refuel).where(
+                Refuel.vehicle_id == vehicle_id,
+                Refuel.status == RefuelStatus.ACTIVE,
+                Refuel.odometer == odometer,
+                Refuel.amount_eur == amt,
+            )
+        )
+    )
+    duplicate = next(
+        (
+            c
+            for c in candidates
+            if (cdt := to_rome(c.refuel_date)) is not None and window_start <= cdt <= window_end
+        ),
+        None,
+    )
+    if duplicate is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Possibile rifornimento duplicato rilevato (stesso veicolo, km e importo)",
+        )
+
+    price_per_liter = quantize_price_liter(amt / lit)
+
+    refuel = Refuel(
+        vehicle_id=vehicle_id,
+        payer_id=payer_id,
+        recorded_by_id=recorded_by.id,
+        refuel_date=dt,
+        odometer=odometer,
+        amount_eur=amt,
+        liters=lit,
+        price_per_liter=price_per_liter,
+        refuel_type=refuel_type,
+        status=RefuelStatus.ACTIVE,
+        receipt_photo_id=receipt_photo_id,
+        budget_id=budget_id,
+        notes=notes,
+    )
+    db.add(refuel)
+    db.flush()
+
+    if odometer > vehicle.current_odometer:
+        vehicle.current_odometer = odometer
+
+    db.add(
+        VehicleEvent(
+            vehicle_id=vehicle_id,
+            event_type="REFUEL_RECORDED",
+            description=f"Rifornimento {refuel_type.value}: {amt} € ({lit} L) a {odometer} km",
+            odometer=odometer,
+            user_id=recorded_by.id,
+        )
+    )
+
+    accounting_engine.record_fuel_advance(db, refuel, actor_id=recorded_by.id)
+    recalculate_vehicle_cycles(db, vehicle_id, actor_id=recorded_by.id)
+
+    log_audit(
+        db,
+        user_id=recorded_by.id,
+        action="REFUEL_CREATED",
+        entity_type="refuel",
+        entity_id=refuel.id,
+        after={
+            "vehicle_id": vehicle_id,
+            "payer_id": payer_id,
+            "odometer": odometer,
+            "amount_eur": str(amt),
+            "liters": str(lit),
+            "refuel_type": refuel_type.value,
+        },
+    )
+    db.commit()
+    db.refresh(refuel)
+    return refuel
+
+
+def rectify_refuel(
+    db: Session,
+    *,
+    refuel_id: int,
+    admin_user: User,
+    reason: str,
+    void_only: bool = False,
+    new_payer_id: int | None = None,
+    new_odometer: int | None = None,
+    new_amount_eur: Decimal | None = None,
+    new_liters: Decimal | None = None,
+    new_refuel_type: RefuelType | None = None,
+    new_refuel_date: datetime | None = None,
+    new_notes: str | None = None,
+) -> tuple[Refuel, Refuel | None]:
+    """
+    Rettifica amministrativa tracciata di un rifornimento:
+    - Non modifica mai silenziosamente il record esistente.
+    - Marca il record originale come VOIDED o RECTIFIED e storna il suo anticipo.
+    - Se richiesto, crea un nuovo record collegato via rectifies_refuel_id e ricalcola i cicli.
+    """
+    if not reason or len(reason.strip()) < 3:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Motivazione obbligatoria per rettifica")
+
+    begin_immediate(db)
+    original = db.get(Refuel, refuel_id)
+    if not original:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Rifornimento non trovato")
+    if original.status != RefuelStatus.ACTIVE:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Rifornimento già rettificato o annullato")
+
+    before_snapshot = {
+        "odometer": original.odometer,
+        "amount_eur": str(original.amount_eur),
+        "liters": str(original.liters),
+        "payer_id": original.payer_id,
+        "refuel_type": original.refuel_type.value,
+        "status": original.status.value,
+    }
+
+    original.status = RefuelStatus.VOIDED if void_only else RefuelStatus.RECTIFIED
+    original.rectify_reason = reason.strip()
+
+    accounting_engine.reverse_entries_for_refuel(
+        db, original.id, actor_id=admin_user.id, reason=f"Rettifica rifornimento #{original.id}: {reason}"
+    )
+
+    replacement: Refuel | None = None
+    if not void_only:
+        amt = quantize_eur(new_amount_eur if new_amount_eur is not None else original.amount_eur)
+        lit = quantize_liters(new_liters if new_liters is not None else original.liters)
+        odo = new_odometer if new_odometer is not None else original.odometer
+        payer_id = new_payer_id if new_payer_id is not None else original.payer_id
+        rtype = new_refuel_type if new_refuel_type is not None else original.refuel_type
+        rdate = new_refuel_date if new_refuel_date is not None else original.refuel_date
+        if amt <= ZERO or lit <= Decimal("0.000") or odo < 0:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valori rettifica non validi")
+
+        replacement = Refuel(
+            vehicle_id=original.vehicle_id,
+            payer_id=payer_id,
+            recorded_by_id=admin_user.id,
+            refuel_date=rdate,
+            odometer=odo,
+            amount_eur=amt,
+            liters=lit,
+            price_per_liter=quantize_price_liter(amt / lit),
+            refuel_type=rtype,
+            status=RefuelStatus.ACTIVE,
+            rectifies_refuel_id=original.id,
+            rectify_reason=reason.strip(),
+            receipt_photo_id=original.receipt_photo_id,
+            notes=new_notes if new_notes is not None else original.notes,
+        )
+        db.add(replacement)
+        db.flush()
+        accounting_engine.record_fuel_advance(db, replacement, actor_id=admin_user.id)
+
+    recalculate_vehicle_cycles(db, original.vehicle_id, actor_id=admin_user.id)
+
+    log_audit(
+        db,
+        user_id=admin_user.id,
+        action="REFUEL_RECTIFIED",
+        entity_type="refuel",
+        entity_id=original.id,
+        before=before_snapshot,
+        after={
+            "status": original.status.value,
+            "replacement_id": replacement.id if replacement else None,
+        },
+        reason=reason.strip(),
+    )
+    db.commit()
+    db.refresh(original)
+    if replacement:
+        db.refresh(replacement)
+    return original, replacement

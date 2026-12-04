@@ -1,0 +1,173 @@
+{% extends "base.html" %}
+{% block title %}Inizializzazione — {{ app_name }}{% endblock %}
+{% block body %}
+<div style="min-height:100vh; display:flex; align-items:center; justify-content:center; padding:20px;">
+  <div class="card" style="max-width:680px; width:100%;">
+    <div class="flex items-center gap-3 mb-4">
+      <div class="brand-logo">SCU</div>
+      <div>
+        <h1 class="card-title" style="font-size:18px;">Configurazione Iniziale Sistema</h1>
+        <div class="card-sub">{{ app_name }} — Primo avvio</div>
+      </div>
+    </div>
+
+    <div class="alert alert-info mb-4">
+      <div>
+        <strong>Identità rilevata:</strong> <code>{{ authenticated_email }}</code><br />
+        Questo account verrà registrato come primo <strong>Amministratore</strong> del registro digitale.
+      </div>
+    </div>
+
+    <form id="onboarding-form" class="form-grid">
+      <div class="field field-full">
+        <label class="label">Nome e Cognome Amministratore</label>
+        <input class="input" type="text" id="full_name" required placeholder="Es. Mario Rossi" />
+      </div>
+      {% if env != 'production' %}
+      <div class="field field-full">
+        <label class="label">Email Amministratore (modalità dev)</label>
+        <input class="input" type="email" id="email" value="{{ authenticated_email }}" required />
+      </div>
+      {% endif %}
+      <div class="field">
+        <label class="label">Organizzazione / Ente</label>
+        <input class="input" type="text" id="org_name" value="{{ org_name }}" required />
+      </div>
+      <div class="field">
+        <label class="label">Nome Progetto SCU</label>
+        <input class="input" type="text" id="project_name" value="{{ project_name }}" required />
+      </div>
+
+      <div class="field field-full" style="border-top:1px solid var(--border); padding-top:14px; margin-top:4px;">
+        <div class="flex items-center justify-between wrap gap-2">
+          <label class="flex items-center gap-2" style="cursor:pointer;">
+            <input type="checkbox" id="create_initial_vehicles" checked />
+            <strong>Configura subito i veicoli condivisi e i km attuali</strong>
+          </label>
+          <button type="button" class="btn btn-sm" id="add-veh-btn">+ Aggiungi veicolo</button>
+        </div>
+        <div class="hint mt-1">Inserisci i km reali letti sul cruscotto al giorno 0 per evitare anomalie al primo viaggio.</div>
+      </div>
+
+      <div id="vehicles-container" class="field field-full" style="display:flex; flex-direction:column; gap:10px;"></div>
+
+      <div id="onboarding-error" class="field field-full alert alert-danger" style="display:none;"></div>
+      <div class="field field-full">
+        <button type="submit" class="btn btn-primary btn-block" id="submit-btn">Completa Inizializzazione</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+const vehiclesState = [
+  { name: "Veicolo 1", plate: "SCU-001", make: "Fiat", model: "Panda", current_odometer: 0 },
+  { name: "Veicolo 2", plate: "SCU-002", make: "Dacia", model: "Sandero", current_odometer: 0 },
+];
+
+const container = document.getElementById("vehicles-container");
+const toggleEl = document.getElementById("create_initial_vehicles");
+const addBtn = document.getElementById("add-veh-btn");
+
+function renderVehicles() {
+  const enabled = toggleEl.checked;
+  container.style.display = enabled ? "flex" : "none";
+  addBtn.style.display = enabled ? "inline-flex" : "none";
+  container.innerHTML = "";
+  vehiclesState.forEach((v, idx) => {
+    const card = document.createElement("div");
+    card.className = "card";
+    card.style.padding = "12px";
+    card.style.background = "var(--bg-subtle)";
+    card.innerHTML = `
+      <div class="flex items-center justify-between mb-2">
+        <strong style="font-size:13px;">Veicolo #${idx + 1}</strong>
+        ${vehiclesState.length > 1 ? `<button type="button" class="btn btn-sm" data-remove="${idx}">Rimuovi</button>` : ""}
+      </div>
+      <div class="form-grid">
+        <div class="field">
+          <label class="label">Nome</label>
+          <input class="input" type="text" required data-idx="${idx}" data-field="name" value="${v.name}" />
+        </div>
+        <div class="field">
+          <label class="label">Targa</label>
+          <input class="input" type="text" required data-idx="${idx}" data-field="plate" value="${v.plate}" />
+        </div>
+        <div class="field">
+          <label class="label">Marca</label>
+          <input class="input" type="text" required data-idx="${idx}" data-field="make" value="${v.make}" />
+        </div>
+        <div class="field">
+          <label class="label">Modello</label>
+          <input class="input" type="text" required data-idx="${idx}" data-field="model" value="${v.model}" />
+        </div>
+        <div class="field field-full">
+          <label class="label">Km attuali sul cruscotto</label>
+          <input class="input" type="number" min="0" required data-idx="${idx}" data-field="current_odometer" value="${v.current_odometer}" />
+        </div>
+      </div>
+    `;
+    container.appendChild(card);
+  });
+
+  container.querySelectorAll("input[data-idx]").forEach((inp) => {
+    inp.addEventListener("input", (ev) => {
+      const i = Number(ev.target.dataset.idx);
+      const f = ev.target.dataset.field;
+      vehiclesState[i][f] = f === "current_odometer" ? Number(ev.target.value || 0) : ev.target.value;
+    });
+  });
+
+  container.querySelectorAll("button[data-remove]").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      const i = Number(ev.target.dataset.remove);
+      vehiclesState.splice(i, 1);
+      renderVehicles();
+    });
+  });
+}
+
+toggleEl.addEventListener("change", renderVehicles);
+addBtn.addEventListener("click", () => {
+  const n = vehiclesState.length + 1;
+  vehiclesState.push({ name: `Veicolo ${n}`, plate: `SCU-00${n}`, make: "Fiat", model: "Panda", current_odometer: 0 });
+  renderVehicles();
+});
+renderVehicles();
+
+document.getElementById("onboarding-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = document.getElementById("submit-btn");
+  const errBox = document.getElementById("onboarding-error");
+  errBox.style.display = "none";
+  btn.disabled = true;
+  btn.textContent = "Inizializzazione in corso...";
+  try {
+    const emailEl = document.getElementById("email");
+    const includeVeh = toggleEl.checked;
+    const payload = {
+      full_name: document.getElementById("full_name").value,
+      email: emailEl ? emailEl.value : null,
+      org_name: document.getElementById("org_name").value,
+      project_name: document.getElementById("project_name").value,
+      create_initial_vehicles: includeVeh,
+      vehicles: includeVeh ? vehiclesState : [],
+    };
+    const resp = await fetch("/api/onboarding/bootstrap", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.detail || "Errore durante l'inizializzazione");
+    window.location.href = "/";
+  } catch (err) {
+    errBox.textContent = err.message;
+    errBox.style.display = "flex";
+    btn.disabled = false;
+    btn.textContent = "Completa Inizializzazione";
+  }
+});
+</script>
+{% endblock %}

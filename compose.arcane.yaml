@@ -1,0 +1,21 @@
+services:
+  fleetbook:
+    image: ghcr.io/yassirjabane/fleetbook:latest
+    container_name: fleetbook
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - TZ=Europe/Rome
+      - SECRET_KEY=${SECRET_KEY}
+      - CF_ACCESS_TEAM_DOMAIN=${CF_ACCESS_TEAM_DOMAIN}
+      - CF_ACCESS_AUD=${CF_ACCESS_AUD}
+    volumes:
+      - ./data:/data
+      - ./media:/media
+    networks:
+      - cloudflare_tunnels_default
+
+networks:
+  cloudflare_tunnels_default:
+    external: true

@@ -1,0 +1,673 @@
+import csv
+import io
+from datetime import datetime
+from typing import Any
+
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.lib.units import mm
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.config import get_settings
+from app.models.accounting import AccountingEntry
+from app.models.budget import Budget
+from app.models.enums import CostStatus, LedgerEntryType, RefuelStatus, SegmentStatus, TripStatus, TripType
+from app.models.refuel import Refuel
+from app.models.system import AppSetting
+from app.models.trip import Trip, TripPassenger, TripSegment
+from app.models.user import User
+from app.models.vehicle import Vehicle
+from app.services import accounting_engine, budget_engine
+from app.utils.money import ZERO, D, quantize_eur
+from app.utils.time import format_it_date, format_it_dt, now_rome, to_rome
+
+
+def _get_header_config(db: Session) -> tuple[str, str]:
+    settings = get_settings()
+    org = db.get(AppSetting, "org_name")
+    proj = db.get(AppSetting, "project_name")
+    return (
+        org.value if org else settings.org_name,
+        proj.value if proj else settings.project_name,
+    )
+
+
+def query_trips_report_rows(
+    db: Session,
+    *,
+    date_from: datetime | None = None,
+    date_to: datetime | None = None,
+    vehicle_id: int | None = None,
+    user_id: int | None = None,
+    driver_id: int | None = None,
+    trip_type: TripType | None = None,
+    destination: str | None = None,
+    budget_id: int | None = None,
+) -> list[dict[str, Any]]:
+    users_map = {u.id: u.full_name for u in db.scalars(select(User))}
+    vehicles_map = {v.id: v for v in db.scalars(select(Vehicle))}
+
+    stmt = (
+        select(TripSegment, Trip)
+        .join(Trip, TripSegment.trip_id == Trip.id)
+        .where(Trip.status != TripStatus.CANCELLED, TripSegment.status != SegmentStatus.CANCELLED)
+        .order_by(TripSegment.started_at.desc(), TripSegment.id.desc())
+    )
+    if vehicle_id is not None:
+        stmt = stmt.where(TripSegment.vehicle_id == vehicle_id)
+    if driver_id is not None:
+        stmt = stmt.where(TripSegment.driver_id == driver_id)
+    if trip_type is not None:
+        stmt = stmt.where(TripSegment.trip_type == trip_type)
+    if destination:
+        stmt = stmt.where(TripSegment.destination.ilike(f"%{destination.strip()}%"))
+    if budget_id is not None:
+        stmt = stmt.where(TripSegment.budget_id == budget_id)
+
+    rows: list[dict[str, Any]] = []
+    for seg, trip in db.execute(stmt).all():
+        seg_dt = to_rome(seg.started_at)
+        if date_from and seg_dt and seg_dt < to_rome(date_from):
+            continue
+        if date_to and seg_dt and seg_dt > to_rome(date_to):
+            continue
+
+        pax_ids = list(db.scalars(select(TripPassenger.user_id).where(TripPassenger.segment_id == seg.id)))
+        if user_id is not None and seg.driver_id != user_id and user_id not in pax_ids:
+            continue
+
+        v = vehicles_map.get(seg.vehicle_id)
+        driver_name = users_map.get(seg.driver_id, "Non attribuito") if seg.driver_id else "Non attribuito"
+        pax_names = ", ".join(users_map.get(pid, f"#{pid}") for pid in pax_ids) or "-"
+
+        if seg.cost_status == CostStatus.CONSOLIDATED and seg.total_cost is not None:
+            cost_display = f"{quantize_eur(seg.total_cost):.2f} € (Definitivo)"
+            cost_num = float(quantize_eur(seg.total_cost))
+        elif seg.estimated_cost is not None:
+            cost_display = f"{quantize_eur(seg.estimated_cost):.2f} € (Provvisorio)"
+            cost_num = float(quantize_eur(seg.estimated_cost))
+        else:
+            cost_display = "In attesa pieno" if seg.cost_status == CostStatus.PROVISIONAL else "Anomalia"
+            cost_num = 0.0
+
+        rows.append(
+            {
+                "trip_id": trip.id,
+                "segment_id": seg.id,
+                "segment_index": seg.segment_index,
+                "data": format_it_dt(seg.started_at),
+                "veicolo": v.name if v else f"#{seg.vehicle_id}",
+                "targa": v.plate if v else "-",
+                "guidatore": driver_name,
+                "passeggeri": pax_names,
+                "partenza": seg.origin,
+                "destinazione": seg.destination,
+                "km_iniziali": seg.start_odometer,
+                "km_finali": seg.end_odometer if seg.end_odometer is not None else "-",
+                "km_percorsi": seg.distance_km if seg.distance_km is not None else 0,
+                "tipologia": seg.trip_type.value,
+                "stato_costo": seg.cost_status.value,
+                "costo": cost_display,
+                "costo_valore": cost_num,
+            }
+        )
+    return rows
+
+def query_fuel_report_rows(
+    db: Session,
+    *,
+    date_from: datetime | None = None,
+    date_to: datetime | None = None,
+    vehicle_id: int | None = None,
+    budget_id: int | None = None,
+) -> list[dict[str, Any]]:
+    users_map = {u.id: u.full_name for u in db.scalars(select(User))}
+    vehicles_map = {v.id: v for v in db.scalars(select(Vehicle))}
+
+    stmt = (
+        select(Refuel)
+        .where(Refuel.status == RefuelStatus.ACTIVE)
+        .order_by(Refuel.refuel_date.desc(), Refuel.id.desc())
+    )
+    if vehicle_id is not None:
+        stmt = stmt.where(Refuel.vehicle_id == vehicle_id)
+    if budget_id is not None:
+        stmt = stmt.where(Refuel.budget_id == budget_id)
+
+    rows: list[dict[str, Any]] = []
+    for r in db.scalars(stmt):
+        rdt = to_rome(r.refuel_date)
+        if date_from and rdt and rdt < to_rome(date_from):
+            continue
+        if date_to and rdt and rdt > to_rome(date_to):
+            continue
+        v = vehicles_map.get(r.vehicle_id)
+        rows.append(
+            {
+                "refuel_id": r.id,
+                "data": format_it_dt(r.refuel_date),
+                "veicolo": v.name if v else f"#{r.vehicle_id}",
+                "targa": v.plate if v else "-",
+                "pagatore": users_map.get(r.payer_id, f"#{r.payer_id}"),
+                "chilometraggio": r.odometer,
+                "litri": f"{D(r.liters):.3f}",
+                "importo": f"{quantize_eur(r.amount_eur):.2f}",
+                "prezzo_litro": f"{D(r.price_per_liter):.4f}",
+                "tipologia": "Pieno completo" if r.refuel_type.value == "FULL" else "Parziale",
+                "rif_foto": f"media#{r.receipt_photo_id}" if r.receipt_photo_id else "-",
+            }
+        )
+    return rows
+
+def query_accounting_report_rows(db: Session) -> list[dict[str, Any]]:
+    summary = accounting_engine.get_group_balance_summary(db)
+    rows: list[dict[str, Any]] = []
+    for u in summary["users"]:
+        rows.append(
+            {
+                "utente": u["full_name"],
+                "email": u["email"],
+                "anticipi": f"{u['fuel_advances']:.2f}",
+                "consumi_personali": f"{u['personal_consumed']:.2f}",
+                "consumi_lavoro": f"{u['work_consumed']:.2f}",
+                "rimborsi": f"{u['reimbursements_received']:.2f}",
+                "pagamenti_inviati": f"{u['settlements_paid']:.2f}",
+                "pagamenti_ricevuti": f"{u['settlements_received']:.2f}",
+                "cassa_comune": f"{u['common_fund_deposits']:.2f}",
+                "saldo_netto": f"{u['net_balance']:.2f}",
+            }
+        )
+    return rows
+
+
+def query_statement_report(
+    db: Session,
+    *,
+    user_id: int | None = None,
+    budget_id: int | None = None,
+    date_from: datetime | None = None,
+    date_to: datetime | None = None,
+) -> dict[str, Any]:
+    """
+    Costruisce l'Estratto Conto cronologico con Dare, Avere e Saldo Progressivo:
+    - se budget_id è valorizzato: estratto conto del budget/gruppo (chiusura == remaining_eur)
+    - se user_id è valorizzato: estratto conto personale del volontario (chiusura == net_balance)
+    - altrimenti: estratto conto generale di tutti i movimenti del gruppo
+    """
+    df = to_rome(date_from)
+    dt_to = to_rome(date_to)
+    rows: list[dict[str, Any]] = []
+    opening_balance = ZERO
+    total_in = ZERO
+    total_out = ZERO
+    subtitle_lines: list[str] = []
+    extra_notes: list[str] = []
+
+    if budget_id is not None:
+        budget = db.get(Budget, budget_id)
+        if not budget:
+            raise ValueError("Budget non trovato")
+        bsum = budget_engine.compute_budget_summary(db, budget)
+        items = budget_engine.get_budget_statement_items(db, budget)
+
+        opening_balance = quantize_eur(budget.allocated_amount_eur)
+        running = opening_balance
+        for item in items:
+            idt = item["dt"]
+            amt = item["signed_amount"]
+            if df and idt < df:
+                opening_balance = quantize_eur(opening_balance + amt)
+                running = opening_balance
+                continue
+            if dt_to and idt > dt_to:
+                continue
+            running = quantize_eur(running + amt)
+            if amt >= ZERO:
+                total_in = quantize_eur(total_in + amt)
+            else:
+                total_out = quantize_eur(total_out + abs(amt))
+            rows.append(
+                {
+                    "data": format_it_dt(idt),
+                    "tipo": item["tipo"],
+                    "descrizione": item["descrizione"],
+                    "dare": f"{abs(amt):.2f}" if amt < ZERO else "",
+                    "avere": f"{amt:.2f}" if amt > ZERO else "",
+                    "saldo": f"{running:.2f}",
+                }
+            )
+
+        title = f"Estratto Conto Budget — {budget.name}"
+        grp = budget.group_name or "Nessun gruppo"
+        members_str = ", ".join(bsum["member_names"]) if bsum["member_names"] else "Tutti"
+        subtitle_lines = [
+            f"<b>Gruppo:</b> {grp} &nbsp;|&nbsp; <b>Categoria:</b> {budget.category.value} &nbsp;|&nbsp; <b>Veicolo:</b> {bsum['vehicle_name']}",
+            f"<b>Membri associati:</b> {members_str}",
+        ]
+        if bsum["member_breakdown"]:
+            bd_text = ", ".join(f"{m['full_name']}: {m['amount_eur']} €" for m in bsum["member_breakdown"])
+            extra_notes.append(f"<b>Ripartizione spese per membro nel budget:</b> {bd_text}")
+        closing_balance = running
+    elif user_id is not None:
+        user = db.get(User, user_id)
+        if not user:
+            raise ValueError("Utente non trovato")
+        usum = accounting_engine.get_user_balance_summary(db, user_id)
+        entries = list(
+            db.scalars(
+                select(AccountingEntry)
+                .where(AccountingEntry.user_id == user_id)
+                .order_by(AccountingEntry.entry_date.asc(), AccountingEntry.id.asc())
+            )
+        )
+        running = ZERO
+        for e in entries:
+            edt = to_rome(e.entry_date) or to_rome(e.created_at)
+            assert edt is not None
+            amt = quantize_eur(e.amount_eur)
+            if df and edt < df:
+                opening_balance = quantize_eur(opening_balance + amt)
+                running = opening_balance
+                continue
+            if dt_to and edt > dt_to:
+                continue
+            running = quantize_eur(running + amt)
+            if amt >= ZERO:
+                total_in = quantize_eur(total_in + amt)
+            else:
+                total_out = quantize_eur(total_out + abs(amt))
+            rows.append(
+                {
+                    "data": format_it_dt(edt),
+                    "tipo": e.entry_type.value,
+                    "descrizione": e.description + (" [Stornato]" if e.is_reversed else ""),
+                    "dare": f"{abs(amt):.2f}" if amt < ZERO else "",
+                    "avere": f"{amt:.2f}" if amt > ZERO else "",
+                    "saldo": f"{running:.2f}",
+                }
+            )
+        title = f"Estratto Conto Volontario — {user.full_name}"
+        subtitle_lines = [
+            f"<b>Intestatario:</b> {user.full_name} ({user.email}) &nbsp;|&nbsp; <b>Stato:</b> {'Attivo' if user.is_active else 'Disattivato'}",
+            f"<b>Anticipi carburante:</b> {usum['fuel_advances']:.2f} € &nbsp;|&nbsp; <b>Consumi personali:</b> {usum['personal_consumed']:.2f} € &nbsp;|&nbsp; <b>Consumi lavoro (ente):</b> {usum['work_consumed']:.2f} €",
+        ]
+        closing_balance = running
+    else:
+        users_map = {u.id: u.full_name for u in db.scalars(select(User))}
+        entries = list(
+            db.scalars(
+                select(AccountingEntry)
+                .where(AccountingEntry.entry_type != LedgerEntryType.WORK_CONSUMPTION)
+                .order_by(AccountingEntry.entry_date.asc(), AccountingEntry.id.asc())
+            )
+        )
+        running = ZERO
+        for e in entries:
+            edt = to_rome(e.entry_date) or to_rome(e.created_at)
+            assert edt is not None
+            amt = quantize_eur(e.amount_eur)
+            if df and edt < df:
+                opening_balance = quantize_eur(opening_balance + amt)
+                running = opening_balance
+                continue
+            if dt_to and edt > dt_to:
+                continue
+            running = quantize_eur(running + amt)
+            if amt >= ZERO:
+                total_in = quantize_eur(total_in + amt)
+            else:
+                total_out = quantize_eur(total_out + abs(amt))
+            uname = users_map.get(e.user_id, "Sistema") if e.user_id else "Ente"
+            rows.append(
+                {
+                    "data": format_it_dt(edt),
+                    "tipo": e.entry_type.value,
+                    "descrizione": f"[{uname}] {e.description}",
+                    "dare": f"{abs(amt):.2f}" if amt < ZERO else "",
+                    "avere": f"{amt:.2f}" if amt > ZERO else "",
+                    "saldo": f"{running:.2f}",
+                }
+            )
+        title = "Estratto Conto Generale Flotta"
+        subtitle_lines = ["<b>Ambito:</b> Tutti i volontari (movimenti personali, anticipi, rimborsi e pareggiamenti)"]
+        closing_balance = running
+
+    period_label = (
+        f"Dal {format_it_date(df) if df else 'inizio storico'} al {format_it_date(dt_to) if dt_to else format_it_date(now_rome())}"
+    )
+    subtitle_lines.append(f"<b>Periodo:</b> {period_label}")
+
+    return {
+        "title": title,
+        "subtitle_lines": subtitle_lines,
+        "extra_notes": extra_notes,
+        "opening_balance": f"{opening_balance:.2f}",
+        "total_in": f"{total_in:.2f}",
+        "total_out": f"{total_out:.2f}",
+        "closing_balance": f"{closing_balance:.2f}",
+        "rows": rows,
+    }
+
+
+def _to_statement_pdf_bytes(db: Session, statement: dict[str, Any]) -> bytes:
+    org_name, project_name = _get_header_config(db)
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=A4,
+        leftMargin=14 * mm,
+        rightMargin=14 * mm,
+        topMargin=14 * mm,
+        bottomMargin=14 * mm,
+    )
+    styles = getSampleStyleSheet()
+    elements: list[Any] = []
+
+    elements.append(Paragraph(f"<b>{org_name}</b> — {project_name}", styles["Normal"]))
+    elements.append(Paragraph(f"<b>{statement['title']}</b>", styles["Title"]))
+    elements.append(Paragraph(f"Emesso il {format_it_dt(now_rome())} (Europe/Rome)", styles["Normal"]))
+    elements.append(Spacer(1, 3 * mm))
+
+    for line in statement["subtitle_lines"]:
+        elements.append(Paragraph(line, styles["Normal"]))
+    elements.append(Spacer(1, 4 * mm))
+
+    kpi_data = [
+        [
+            Paragraph("<b>Saldo Iniziale</b>", styles["BodyText"]),
+            Paragraph("<b>Totale Entrate / Avere (+)</b>", styles["BodyText"]),
+            Paragraph("<b>Totale Uscite / Dare (-)</b>", styles["BodyText"]),
+            Paragraph("<b>Saldo Finale</b>", styles["BodyText"]),
+        ],
+        [
+            Paragraph(f"{statement['opening_balance']} €", styles["BodyText"]),
+            Paragraph(f"+{statement['total_in']} €", styles["BodyText"]),
+            Paragraph(f"-{statement['total_out']} €", styles["BodyText"]),
+            Paragraph(f"<b>{statement['closing_balance']} €</b>", styles["BodyText"]),
+        ],
+    ]
+    kpi_table = Table(kpi_data, colWidths=[45 * mm, 45 * mm, 45 * mm, 47 * mm])
+    kpi_table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eff6ff")),
+                ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#93c5fd")),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ]
+        )
+    )
+    elements.append(kpi_table)
+    elements.append(Spacer(1, 5 * mm))
+
+    headers = [
+        ("Data", "data", 28 * mm),
+        ("Tipo", "tipo", 28 * mm),
+        ("Descrizione", "descrizione", 68 * mm),
+        ("Dare €", "dare", 19 * mm),
+        ("Avere €", "avere", 19 * mm),
+        ("Saldo €", "saldo", 20 * mm),
+    ]
+    table_data = [[Paragraph(f"<b>{label}</b>", styles["BodyText"]) for label, _, _ in headers]]
+    for row in statement["rows"]:
+        table_data.append([Paragraph(str(row.get(k, "")), styles["BodyText"]) for _, k, _ in headers])
+    if not statement["rows"]:
+        table_data.append(
+            [Paragraph("Nessun movimento nel periodo selezionato.", styles["BodyText"]), "", "", "", "", ""]
+        )
+
+    table = Table(table_data, colWidths=[w for _, _, w in headers], repeatRows=1)
+    table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1e3a8a")),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                ("FONTSIZE", (0, 0), (-1, -1), 8),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")]),
+                ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#cbd5e1")),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("ALIGN", (3, 1), (-1, -1), "RIGHT"),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ]
+        )
+    )
+    elements.append(table)
+
+    for note in statement.get("extra_notes", []):
+        elements.append(Spacer(1, 4 * mm))
+        elements.append(Paragraph(note, styles["Normal"]))
+
+    elements.append(Spacer(1, 6 * mm))
+    elements.append(
+        Paragraph(
+            f"<i>Documento generato automaticamente dal ledger immutabile di {get_settings().app_name}.</i>",
+            styles["Italic"],
+        )
+    )
+    doc.build(elements)
+    return buf.getvalue()
+
+
+def _to_csv_bytes(headers: list[tuple[str, str]], rows: list[dict[str, Any]]) -> bytes:
+    buf = io.StringIO()
+    buf.write("\ufeff")  # UTF-8 BOM per compatibilità Excel italiano
+    writer = csv.writer(buf, delimiter=";")
+    writer.writerow([label for label, _ in headers])
+    for row in rows:
+        writer.writerow([row.get(key, "") for _, key in headers])
+    return buf.getvalue().encode("utf-8")
+
+
+def _to_pdf_bytes(
+    db: Session,
+    *,
+    title: str,
+    headers: list[tuple[str, str]],
+    rows: list[dict[str, Any]],
+    summary_lines: list[str] | None = None,
+) -> bytes:
+    org_name, project_name = _get_header_config(db)
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=landscape(A4),
+        leftMargin=12 * mm,
+        rightMargin=12 * mm,
+        topMargin=14 * mm,
+        bottomMargin=14 * mm,
+    )
+    styles = getSampleStyleSheet()
+    elements: list[Any] = []
+
+    elements.append(Paragraph(f"<b>{org_name}</b> — {project_name}", styles["Normal"]))
+    elements.append(Paragraph(f"<b>{title}</b>", styles["Title"]))
+    elements.append(
+        Paragraph(
+            f"Generato il {format_it_dt(now_rome())} (Europe/Rome) — Riepilogo operativo estratto dal registro digitale.",
+            styles["Normal"],
+        )
+    )
+    elements.append(Spacer(1, 6 * mm))
+
+    table_data = [[Paragraph(f"<b>{label}</b>", styles["BodyText"]) for label, _ in headers]]
+    for row in rows:
+        table_data.append(
+            [Paragraph(str(row.get(key, "")), styles["BodyText"]) for _, key in headers]
+        )
+    if not rows:
+        table_data.append([Paragraph("Nessun dato presente per i filtri selezionati.", styles["BodyText"])] + [""] * (len(headers) - 1))
+
+    avail_width = landscape(A4)[0] - 24 * mm
+    col_width = avail_width / max(1, len(headers))
+    table = Table(table_data, colWidths=[col_width] * len(headers), repeatRows=1)
+    table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1e3a8a")),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                ("FONTSIZE", (0, 0), (-1, -1), 8),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")]),
+                ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#cbd5e1")),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ]
+        )
+    )
+    elements.append(table)
+
+    if summary_lines:
+        elements.append(Spacer(1, 6 * mm))
+        for line in summary_lines:
+            elements.append(Paragraph(line, styles["Normal"]))
+
+    elements.append(Spacer(1, 6 * mm))
+    elements.append(
+        Paragraph(
+            f"<i>Nota: Documento interno generato da {get_settings().app_name}. "
+            "Verificare la conformità rispetto a eventuali moduli ufficiali dell'ente prima dell'invio formale.</i>",
+            styles["Italic"],
+        )
+    )
+
+    doc.build(elements)
+    return buf.getvalue()
+
+
+def export_report(
+    db: Session,
+    *,
+    kind: str,
+    fmt: str,
+    filters: dict[str, Any] | None = None,
+) -> tuple[bytes, str, str]:
+    flt = filters or {}
+    if kind == "trips":
+        rows = query_trips_report_rows(
+            db,
+            date_from=flt.get("date_from"),
+            date_to=flt.get("date_to"),
+            vehicle_id=flt.get("vehicle_id"),
+            user_id=flt.get("user_id"),
+            driver_id=flt.get("driver_id"),
+            trip_type=flt.get("trip_type"),
+            destination=flt.get("destination"),
+            budget_id=flt.get("budget_id"),
+        )
+        headers = [
+            ("Data", "data"),
+            ("Veicolo", "veicolo"),
+            ("Targa", "targa"),
+            ("Guidatore", "guidatore"),
+            ("Passeggeri", "passeggeri"),
+            ("Partenza", "partenza"),
+            ("Destinazione", "destinazione"),
+            ("Km Iniz.", "km_iniziali"),
+            ("Km Fin.", "km_finali"),
+            ("Km", "km_percorsi"),
+            ("Tipo", "tipologia"),
+            ("Costo", "costo"),
+        ]
+        title = "Report Viaggi e Segmenti"
+        total_km = sum(int(r["km_percorsi"] or 0) for r in rows)
+        summary = [f"<b>Totale segmenti:</b> {len(rows)} — <b>Chilometri totali:</b> {total_km} km"]
+    elif kind == "fuel":
+        rows = query_fuel_report_rows(
+            db,
+            date_from=flt.get("date_from"),
+            date_to=flt.get("date_to"),
+            vehicle_id=flt.get("vehicle_id"),
+            budget_id=flt.get("budget_id"),
+        )
+        headers = [
+            ("Data", "data"),
+            ("Veicolo", "veicolo"),
+            ("Targa", "targa"),
+            ("Pagatore", "pagatore"),
+            ("Km", "chilometraggio"),
+            ("Litri", "litri"),
+            ("Importo €", "importo"),
+            ("€/L", "prezzo_litro"),
+            ("Tipologia", "tipologia"),
+            ("Foto", "rif_foto"),
+        ]
+        title = "Report Rifornimenti Carburante"
+        total_eur = sum((D(r["importo"]) for r in rows), ZERO)
+        summary = [f"<b>Totale rifornimenti:</b> {len(rows)} — <b>Spesa complessiva:</b> {quantize_eur(total_eur):.2f} €"]
+    elif kind == "accounting":
+        rows = query_accounting_report_rows(db)
+        headers = [
+            ("Volontario", "utente"),
+            ("Email", "email"),
+            ("Anticipi €", "anticipi"),
+            ("Pers. €", "consumi_personali"),
+            ("Lavoro €", "consumi_lavoro"),
+            ("Rimborsi €", "rimborsi"),
+            ("Pag. Inviati €", "pagamenti_inviati"),
+            ("Pag. Ricevuti €", "pagamenti_ricevuti"),
+            ("Saldo Netto €", "saldo_netto"),
+        ]
+        title = "Report Contabile e Saldi Volontari"
+        group_sum = accounting_engine.get_group_balance_summary(db)
+        summary = [
+            f"<b>Totale anticipi:</b> {group_sum['total_fuel_advances']:.2f} € — "
+            f"<b>Consumi personali:</b> {group_sum['total_personal_consumed']:.2f} € — "
+            f"<b>Consumi lavorativi ente:</b> {group_sum['total_work_consumed']:.2f} €"
+        ]
+    elif kind == "admin":
+        rows = query_accounting_report_rows(db)
+        headers = [
+            ("Volontario", "utente"),
+            ("Anticipi €", "anticipi"),
+            ("Consumi Pers. €", "consumi_personali"),
+            ("Consumi Lavoro €", "consumi_lavoro"),
+            ("Rimborsi €", "rimborsi"),
+            ("Saldo Netto €", "saldo_netto"),
+        ]
+        title = "Report Amministrativo Riepilogativo"
+        trips_rows = query_trips_report_rows(db, date_from=flt.get("date_from"), date_to=flt.get("date_to"))
+        fuel_rows = query_fuel_report_rows(db, date_from=flt.get("date_from"), date_to=flt.get("date_to"))
+        group_sum = accounting_engine.get_group_balance_summary(db)
+        summary = [
+            f"<b>Segmenti registrati:</b> {len(trips_rows)} — <b>Rifornimenti:</b> {len(fuel_rows)}",
+            f"<b>Totale anticipi:</b> {group_sum['total_fuel_advances']:.2f} € — "
+            f"<b>Totale consumi lavoro:</b> {group_sum['total_work_consumed']:.2f} € — "
+            f"<b>Totale consumi personali:</b> {group_sum['total_personal_consumed']:.2f} €",
+        ]
+    elif kind == "statement":
+        st = query_statement_report(
+            db,
+            user_id=flt.get("user_id"),
+            budget_id=flt.get("budget_id"),
+            date_from=flt.get("date_from"),
+            date_to=flt.get("date_to"),
+        )
+        ts = now_rome().strftime("%Y%m%d_%H%M")
+        if fmt == "pdf":
+            return _to_statement_pdf_bytes(db, st), "application/pdf", f"scu_estratto_conto_{ts}.pdf"
+        if fmt == "csv":
+            st_headers = [
+                ("Data", "data"),
+                ("Tipo", "tipo"),
+                ("Descrizione", "descrizione"),
+                ("Dare €", "dare"),
+                ("Avere €", "avere"),
+                ("Saldo Progressivo €", "saldo"),
+            ]
+            return _to_csv_bytes(st_headers, st["rows"]), "text/csv; charset=utf-8", f"scu_estratto_conto_{ts}.csv"
+        raise ValueError(f"Formato non supportato: {fmt}")
+    else:
+        raise ValueError(f"Tipo report non supportato: {kind}")
+
+    ts = now_rome().strftime("%Y%m%d_%H%M")
+    if fmt == "csv":
+        return _to_csv_bytes(headers, rows), "text/csv; charset=utf-8", f"scu_report_{kind}_{ts}.csv"
+    if fmt == "pdf":
+        return _to_pdf_bytes(db, title=title, headers=headers, rows=rows, summary_lines=summary), "application/pdf", f"scu_report_{kind}_{ts}.pdf"
+    raise ValueError(f"Formato non supportato: {fmt}")

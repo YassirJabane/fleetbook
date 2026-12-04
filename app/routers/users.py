@@ -1,0 +1,217 @@
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.database import get_db
+from app.middleware.permissions import get_current_user, require_admin
+from app.models.accounting import AccountingEntry
+from app.models.trip import Trip
+from app.models.user import User
+from app.schemas.common import UserCreateIn, UserOut, UserUpdateIn
+from app.services import accounting_engine
+from app.services.audit_engine import log_audit
+
+router = APIRouter(prefix="/api/users", tags=["users"])
+
+
+@router.get("/active-list")
+def list_active_users_for_selection(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> list[dict]:
+    """Elenco sintetico dei volontari attivi per selettori passeggeri/pagatore."""
+    users = db.scalars(select(User).where(User.is_active.is_(True)).order_by(User.full_name))
+    return [
+        {
+            "id": u.id,
+            "full_name": u.full_name,
+            "email": u.email,
+            "role": u.role.value,
+        }
+        for u in users
+    ]
+
+
+@router.get("", response_model=list[UserOut])
+def list_all_users(
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
+) -> list[User]:
+    return list(db.scalars(select(User).order_by(User.full_name)))
+
+
+@router.post("", response_model=UserOut, status_code=status.HTTP_201_CREATED)
+def create_user(
+    payload: UserCreateIn,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> User:
+    email = str(payload.email).strip().lower()
+    if db.scalar(select(User).where(User.email == email)):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email già registrata")
+
+    user = User(
+        full_name=payload.full_name.strip(),
+        email=email,
+        role=payload.role,
+        is_active=True,
+    )
+    db.add(user)
+    db.flush()
+    log_audit(
+        db,
+        user_id=admin.id,
+        action="USER_CREATED",
+        entity_type="user",
+        entity_id=user.id,
+        after={"full_name": user.full_name, "email": user.email, "role": user.role.value},
+    )
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+@router.patch("/{user_id}", response_model=UserOut)
+def update_user(
+    user_id: int,
+    payload: UserUpdateIn,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> User:
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Utente non trovato")
+
+    before = {"full_name": user.full_name, "role": user.role.value, "is_active": user.is_active}
+    if payload.full_name is not None:
+        user.full_name = payload.full_name.strip()
+    if payload.role is not None:
+        user.role = payload.role
+    if payload.is_active is not None:
+        if user.id == admin.id and not payload.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Non puoi disattivare il tuo stesso account amministratore",
+            )
+        user.is_active = payload.is_active
+
+    log_audit(
+        db,
+        user_id=admin.id,
+        action="USER_UPDATED",
+        entity_type="user",
+        entity_id=user.id,
+        before=before,
+        after={"full_name": user.full_name, "role": user.role.value, "is_active": user.is_active},
+    )
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+@router.post("/{user_id}/deactivate", response_model=UserOut)
+def deactivate_user(
+    user_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> User:
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Utente non trovato")
+    if user.id == admin.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Non puoi disattivare il tuo stesso account",
+        )
+    user.is_active = False
+    log_audit(
+        db,
+        user_id=admin.id,
+        action="USER_DEACTIVATED",
+        entity_type="user",
+        entity_id=user.id,
+        after={"is_active": False},
+    )
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+@router.post("/{user_id}/reactivate", response_model=UserOut)
+def reactivate_user(
+    user_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> User:
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Utente non trovato")
+    user.is_active = True
+    log_audit(
+        db,
+        user_id=admin.id,
+        action="USER_REACTIVATED",
+        entity_type="user",
+        entity_id=user.id,
+        after={"is_active": True},
+    )
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+@router.get("/{user_id}/activity")
+def get_user_activity(
+    user_id: int,
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
+) -> dict:
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Utente non trovato")
+
+    summary = accounting_engine.get_user_balance_summary(db, user_id)
+    trips = list(
+        db.scalars(select(Trip).where(Trip.driver_id == user_id).order_by(Trip.started_at.desc()).limit(20))
+    )
+    entries = list(
+        db.scalars(
+            select(AccountingEntry)
+            .where(AccountingEntry.user_id == user_id)
+            .order_by(AccountingEntry.entry_date.desc(), AccountingEntry.id.desc())
+            .limit(30)
+        )
+    )
+    return {
+        "user": {
+            "id": user.id,
+            "full_name": user.full_name,
+            "email": user.email,
+            "role": user.role.value,
+            "is_active": user.is_active,
+        },
+        "balance": summary,
+        "recent_trips": [
+            {
+                "id": t.id,
+                "vehicle_id": t.vehicle_id,
+                "status": t.status.value,
+                "start_odometer": t.start_odometer,
+                "end_odometer": t.end_odometer,
+                "started_at": t.started_at,
+                "ended_at": t.ended_at,
+            }
+            for t in trips
+        ],
+        "recent_entries": [
+            {
+                "id": e.id,
+                "entry_type": e.entry_type.value,
+                "amount_eur": str(e.amount_eur),
+                "description": e.description,
+                "entry_date": e.entry_date,
+                "is_reversed": e.is_reversed,
+            }
+            for e in entries
+        ],
+    }

@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.env
+data/*
+!data/.gitkeep
+media/*
+!media/.gitkeep
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
+Thumbs.db
