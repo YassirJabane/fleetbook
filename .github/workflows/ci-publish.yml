@@ -35,10 +35,12 @@ jobs:
           ENV: test
           DATABASE_URL: sqlite:///./test_ci.db
           DATA_DIR: ./data
-        run: python -m alembic upgrade head
+        run: |
+          python -m alembic upgrade head
+          rm -f test_ci.db*
 
       - name: Esegui suite test completa
-        run: pytest -v
+        run: python -m pytest -v
 
   docker:
     name: Build & Push Immagine GHCR
