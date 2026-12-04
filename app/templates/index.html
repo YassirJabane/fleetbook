@@ -877,8 +877,14 @@
           <template x-for="m in mediaItems" :key="m.id">
             <div class="photo-card">
               <div class="photo-thumb-wrap" @click="openMediaModal(m)">
-                <template x-if="m.is_image">
-                  <img :src="m.url" :alt="m.context_title" loading="lazy" />
+                <template x-if="m.is_image && !photoFailedIds[m.id]">
+                  <img :src="photoSrc(m.id, m.url)" :alt="m.context_title" loading="lazy" @error="handlePhotoImgError($event, m.id, false)" />
+                </template>
+                <template x-if="m.is_image && photoFailedIds[m.id]">
+                  <div class="photo-error-box">
+                    <span x-html="icon('alert', 24)"></span>
+                    <span>Anteprima non disponibile</span>
+                  </div>
                 </template>
                 <template x-if="!m.is_image">
                   <div class="flex items-center justify-between" style="height:100%; justify-content:center; flex-direction:column; gap:6px; padding:12px;">
@@ -1227,10 +1233,52 @@
     <button class="bottom-nav-btn" :class="{active: tab==='accounting'}" @click="switchTab('accounting')">
       <span x-html="icon('wallet', 19)"></span><span>Saldi</span>
     </button>
-    <button class="bottom-nav-btn" :class="{active: tab==='profile'}" @click="switchTab('profile')">
-      <span x-html="icon('user', 19)"></span><span>Profilo</span>
+    <button class="bottom-nav-btn" :class="{active: mobileMenuOpen || ['fleet','photos','reports','issues','admin','profile'].includes(tab)}" @click="mobileMenuOpen = !mobileMenuOpen">
+      <span x-html="icon('more', 19)"></span><span>Altro</span>
     </button>
   </nav>
+
+  <!-- Menu Mobile a comparsa ("••• Altro") -->
+  <template x-if="mobileMenuOpen">
+    <div class="mobile-more-backdrop" @click.self="mobileMenuOpen = false">
+      <div class="mobile-more-sheet">
+        <div class="flex items-center justify-between mb-3">
+          <strong style="font-size:15px;">Tutte le sezioni</strong>
+          <button type="button" class="btn btn-sm" @click="mobileMenuOpen = false">Chiudi</button>
+        </div>
+        <div class="field mb-3" x-show="budgets.length > 0">
+          <label class="label">Budget Attivo</label>
+          <select class="select" x-model="activeBudgetId" @change="selectActiveBudget($event.target.value); mobileMenuOpen = false">
+            <option value="">Tutti i budget (Flotta)</option>
+            <template x-for="b in budgets.filter(x => x.is_active)" :key="b.id">
+              <option :value="String(b.id)" x-text="`${b.name}${b.group_name ? ' [' + b.group_name + ']' : ''} — ${fmtEur(b.remaining_eur)}`"></option>
+            </template>
+          </select>
+        </div>
+        <div class="mobile-more-grid">
+          <button type="button" class="mobile-more-item" :class="{active: tab==='fleet'}" @click="switchTab('fleet')">
+            <span x-html="icon('car', 18)"></span><span>Flotta Veicoli</span>
+          </button>
+          <button type="button" class="mobile-more-item" :class="{active: tab==='photos'}" @click="switchTab('photos')">
+            <span x-html="icon('camera', 18)"></span>
+            <span>Revisione Foto <span class="badge badge-warning" x-show="mediaCounts.pending > 0" x-text="mediaCounts.pending"></span></span>
+          </button>
+          <button type="button" class="mobile-more-item" :class="{active: tab==='reports'}" @click="switchTab('reports')">
+            <span x-html="icon('file', 18)"></span><span>Report &amp; PDF</span>
+          </button>
+          <button type="button" class="mobile-more-item" :class="{active: tab==='issues'}" @click="switchTab('issues')">
+            <span x-html="icon('wrench', 18)"></span><span>Manutenzione</span>
+          </button>
+          <button type="button" class="mobile-more-item" x-show="isAdmin" :class="{active: tab==='admin'}" @click="switchTab('admin')">
+            <span x-html="icon('users', 18)"></span><span>Utenti &amp; Audit</span>
+          </button>
+          <button type="button" class="mobile-more-item" :class="{active: tab==='profile'}" @click="switchTab('profile')">
+            <span x-html="icon('settings', 18)"></span><span>Profilo &amp; Offline</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </template>
 
   <!-- MODALI OPERATIVI -->
   <template x-if="modal !== null">
@@ -1832,12 +1880,16 @@
                 <div class="card-sub" x-show="photoModalMeta" x-text="photoModalMeta ? `${photoModalMeta.category_label} • ${fmtDate(photoModalMeta.created_at)} • Caricata da ${photoModalMeta.uploaded_by_name}` : ''"></div>
               </div>
               <div class="flex gap-2">
-                <a class="btn btn-sm" :href="photoModalUrl" target="_blank">Apri originale</a>
+                <a class="btn btn-sm" :href="photoModalMeta ? `/api/media/${photoModalMeta.id}` : photoModalUrl" target="_blank">Apri originale</a>
+                <a class="btn btn-sm" :href="photoModalMeta ? `/api/media/${photoModalMeta.id}?download=1` : photoModalUrl" target="_blank">Scarica</a>
                 <button type="button" class="btn btn-sm" @click="modal=null">Chiudi</button>
               </div>
             </div>
-            <template x-if="!photoModalMeta || photoModalMeta.is_image">
-              <img :src="photoModalUrl" alt="Foto allegata" style="width:100%; max-height:62vh; object-fit:contain; border-radius:10px; border:1px solid var(--border); background:var(--bg-subtle);" />
+            <template x-if="photoModalError">
+              <div class="alert alert-danger mb-3"><span x-text="photoModalError"></span></div>
+            </template>
+            <template x-if="(!photoModalMeta || photoModalMeta.is_image) && !photoModalError">
+              <img :src="photoModalUrl" alt="Foto allegata" @error="if(photoModalMeta) handlePhotoImgError($event, photoModalMeta.id, true); else photoModalError='Impossibile caricare la foto.';" style="width:100%; max-height:62vh; object-fit:contain; border-radius:10px; border:1px solid var(--border); background:var(--bg-subtle);" />
             </template>
             <template x-if="photoModalMeta && !photoModalMeta.is_image">
               <div class="alert alert-info">
@@ -1878,11 +1930,11 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/vendor/chart.umd.min.js"></script>
-<script src="/static/js/icons.js"></script>
-<script src="/static/js/media.js"></script>
-<script src="/static/js/db.js"></script>
-<script src="/static/js/api.js"></script>
-<script src="/static/js/sync.js"></script>
-<script src="/static/js/app.js"></script>
+<script src="/static/js/icons.js?v=3"></script>
+<script src="/static/js/media.js?v=3"></script>
+<script src="/static/js/db.js?v=3"></script>
+<script src="/static/js/api.js?v=3"></script>
+<script src="/static/js/sync.js?v=3"></script>
+<script src="/static/js/app.js?v=3"></script>
 <script defer src="/static/js/vendor/alpine.min.js"></script>
 {% endblock %}

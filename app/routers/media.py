@@ -22,6 +22,7 @@ CATEGORY_LABELS = {
     "trip_stop": "Cruscotto Tappa",
     "trip_end": "Cruscotto Fine",
     "refuel": "Scontrino Rifornimento",
+    "refuel_receipt": "Scontrino Rifornimento",
     "issue": "Segnalazione Guasto",
     "vehicle_document": "Documento Veicolo",
 }
@@ -283,6 +284,7 @@ def review_media(
 @router.get("/{media_id}")
 def get_media(
     media_id: int,
+    download: bool = False,
     db: Session = Depends(get_db),
     _current_user: User = Depends(get_current_user),
 ) -> FileResponse:
@@ -294,5 +296,6 @@ def get_media(
         path=path,
         media_type=media.mime_type,
         filename=media.uuid_filename,
+        content_disposition_type="attachment" if download else "inline",
         headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"},
     )

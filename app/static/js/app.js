@@ -42,7 +42,11 @@ window.scuApp = function(initialUser) {
 
     // Modali e Form
     modal: null, // 'startTrip' | 'stopTrip' | 'endTrip' | 'cancelTrip' | 'forceCloseTrip' | 'refuel' | 'rectifyRefuel' | 'issue' | 'settlement' | 'user' | 'vehicle' | 'reconstruct' | 'photo' | 'vehicleDoc' | 'adjustment'
+    mobileMenuOpen: false,
     photoPreviewUrl: null,
+    photoModalError: "",
+    photoBlobCache: {},
+    photoFailedIds: {},
     submitting: false,
 
     startForm: { vehicle_id: "", start_odometer: 0, trip_type: "WORK", origin: "Sede", destination: "", passenger_ids: [], budget_id: "", notes: "", photo: null },
@@ -189,6 +193,7 @@ window.scuApp = function(initialUser) {
     },
 
     async switchTab(nextTab) {
+      this.mobileMenuOpen = false;
       this.tab = nextTab;
       if (nextTab === "dashboard") {
         await this.loadDashboard();
@@ -783,7 +788,8 @@ window.scuApp = function(initialUser) {
     },
 
     async viewPhoto(mediaId, fallbackTitle = "") {
-      this.photoModalUrl = `/api/media/${mediaId}`;
+      this.photoModalError = "";
+      this.photoModalUrl = this.photoSrc(mediaId);
       let found = this.mediaItems.find((m) => Number(m.id) === Number(mediaId)) || null;
       if (!found && this.online) {
         await this.loadMedia();
@@ -795,10 +801,45 @@ window.scuApp = function(initialUser) {
     },
 
     openMediaModal(item) {
-      this.photoModalUrl = item.url || `/api/media/${item.id}`;
+      this.photoModalError = "";
+      this.photoModalUrl = this.photoSrc(item.id, item.url);
       this.photoModalMeta = { ...item };
       this.photoReviewNotes = item.review_notes || "";
       this.modal = "photo";
+    },
+
+    photoSrc(mediaId, fallbackUrl = null) {
+      if (this.photoBlobCache[mediaId]) return this.photoBlobCache[mediaId];
+      return fallbackUrl || `/api/media/${mediaId}`;
+    },
+
+    async handlePhotoImgError(event, mediaId, isModal = false) {
+      const img = event?.target;
+      if (!img || img.dataset.retried === "1") {
+        this.photoFailedIds = { ...this.photoFailedIds, [mediaId]: true };
+        if (isModal) this.photoModalError = "Impossibile caricare l'immagine dal server (file mancante o sessione scaduta).";
+        return;
+      }
+      img.dataset.retried = "1";
+      try {
+        const resp = await fetch(`/api/media/${mediaId}`, { credentials: "same-origin" });
+        if (!resp.ok) {
+          this.photoFailedIds = { ...this.photoFailedIds, [mediaId]: true };
+          if (isModal) this.photoModalError = `Errore caricamento foto (HTTP ${resp.status}).`;
+          return;
+        }
+        const blob = await resp.blob();
+        const objUrl = URL.createObjectURL(blob);
+        this.photoBlobCache = { ...this.photoBlobCache, [mediaId]: objUrl };
+        img.src = objUrl;
+        if (isModal) {
+          this.photoModalUrl = objUrl;
+          this.photoModalError = "";
+        }
+      } catch (_) {
+        this.photoFailedIds = { ...this.photoFailedIds, [mediaId]: true };
+        if (isModal) this.photoModalError = "Errore di rete durante il caricamento della foto.";
+      }
     },
 
     async reviewMedia(mediaId, reviewStatus, notes = null) {

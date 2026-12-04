@@ -171,5 +171,10 @@ def resolve_media_path(media: MediaFile, settings: Settings | None = None) -> Pa
     cfg = settings or get_settings()
     path = _safe_resolve_under(cfg.uploads_dir, media.relative_path)
     if not path.is_file():
+        legacy_dir = (cfg.data_path / "uploads").resolve()
+        if legacy_dir != cfg.uploads_dir.resolve():
+            legacy_path = _safe_resolve_under(legacy_dir, media.relative_path)
+            if legacy_path.is_file():
+                return legacy_path
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File multimediale non trovato su disco")
     return path

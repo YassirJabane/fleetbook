@@ -1,16 +1,16 @@
-const CACHE_NAME = "fleetbook-static-v2";
+const CACHE_NAME = "fleetbook-static-v3";
 const STATIC_ASSETS = [
   "/",
   "/manifest.json",
-  "/static/css/app.css",
+  "/static/css/app.css?v=3",
   "/static/js/vendor/alpine.min.js",
   "/static/js/vendor/chart.umd.min.js",
-  "/static/js/icons.js",
-  "/static/js/media.js",
-  "/static/js/db.js",
-  "/static/js/api.js",
-  "/static/js/sync.js",
-  "/static/js/app.js",
+  "/static/js/icons.js?v=3",
+  "/static/js/media.js?v=3",
+  "/static/js/db.js?v=3",
+  "/static/js/api.js?v=3",
+  "/static/js/sync.js?v=3",
+  "/static/js/app.js?v=3",
   "/static/icons/icon-192.png",
   "/static/icons/icon-512.png",
   "/static/icons/favicon.svg"
@@ -40,7 +40,27 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Asset statici: cache-first con aggiornamento in background
+  // File applicativi CSS/JS (non vendor): network-first per ricevere subito gli aggiornamenti
+  const isAppCode =
+    url.pathname.startsWith("/static/css/") ||
+    (url.pathname.startsWith("/static/js/") && !url.pathname.startsWith("/static/js/vendor/"));
+
+  if (isAppCode) {
+    event.respondWith(
+      fetch(req)
+        .then((resp) => {
+          if (resp && resp.ok) {
+            const copy = resp.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
+          }
+          return resp;
+        })
+        .catch(() => caches.match(req))
+    );
+    return;
+  }
+
+  // Vendor e icone: cache-first con aggiornamento in background
   if (url.pathname.startsWith("/static/") || url.pathname === "/manifest.json") {
     event.respondWith(
       caches.match(req).then((cached) => {

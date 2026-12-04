@@ -34,9 +34,13 @@ def test_media_upload_validation_and_security(test_env, seeded_data, monkeypatch
     assert body["height"] <= 1200
     assert body["mime_type"] in ("image/webp", "image/jpeg")
 
-    # 2. Download autenticato funziona
+    # 2. Download/visualizzazione autenticata: inline di default, attachment con ?download=1
     r_dl = client.get(body["url"], headers=headers_for("vol_a@example.com"))
     assert r_dl.status_code == 200
+    assert r_dl.headers.get("content-disposition", "").startswith("inline")
+    r_att = client.get(body["url"] + "?download=1", headers=headers_for("vol_a@example.com"))
+    assert r_att.status_code == 200
+    assert r_att.headers.get("content-disposition", "").startswith("attachment")
 
     # 3. File falso con estensione .jpg ma contenuto testo/script -> 400
     r_fake = client.post(
