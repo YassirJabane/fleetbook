@@ -1,18 +1,19 @@
-const CACHE_NAME = "fleetbook-static-v3";
+const CACHE_NAME = "fleetbook-static-v4";
 const STATIC_ASSETS = [
   "/",
   "/manifest.json",
-  "/static/css/app.css?v=3",
+  "/static/css/app.css?v=4",
   "/static/js/vendor/alpine.min.js",
   "/static/js/vendor/chart.umd.min.js",
-  "/static/js/icons.js?v=3",
-  "/static/js/media.js?v=3",
-  "/static/js/db.js?v=3",
-  "/static/js/api.js?v=3",
-  "/static/js/sync.js?v=3",
-  "/static/js/app.js?v=3",
+  "/static/js/icons.js?v=4",
+  "/static/js/media.js?v=4",
+  "/static/js/db.js?v=4",
+  "/static/js/api.js?v=4",
+  "/static/js/sync.js?v=4",
+  "/static/js/app.js?v=4",
   "/static/icons/icon-192.png",
   "/static/icons/icon-512.png",
+  "/static/icons/fleetbook-banner.png",
   "/static/icons/favicon.svg"
 ];
 

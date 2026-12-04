@@ -301,3 +301,90 @@ def test_budget_filter_on_trips_and_refuels(client: TestClient, seeded_data):
 
     refuels_b1 = client.get(f"/api/refuels?budget_id={b1}", headers=headers_for("vol_a@example.com")).json()
     assert [r["id"] for r in refuels_b1] == [r1]
+
+
+def test_group_profile_without_cap_rename_and_cross_group_passenger(client: TestClient, seeded_data):
+    v1 = seeded_data["v1"]
+    v2 = seeded_data["v2"]
+    vol_a = seeded_data["vol_a"]
+    vol_b = seeded_data["vol_b"]
+
+    # Crea Gruppo 1 (auto v1, membro vol_a) e Gruppo 2 (auto v2, membro vol_b) senza tetto EUR (0.00)
+    r_g1 = client.post(
+        "/api/budgets",
+        json={
+            "name": "Gruppo 1",
+            "group_name": "Gruppo 1",
+            "category": "PERSONAL_POOL",
+            "allocated_amount_eur": "0.00",
+            "vehicle_id": v1.id,
+            "auto_track_members_personal": True,
+            "member_ids": [vol_a.id],
+        },
+        headers=headers_for("admin@example.com"),
+    )
+    assert r_g1.status_code == 201
+    g1_id = r_g1.json()["id"]
+    assert r_g1.json()["status_flag"] == "OK"
+    assert r_g1.json()["vehicle_plate"] == v1.plate
+
+    r_g2 = client.post(
+        "/api/budgets",
+        json={
+            "name": "Gruppo 2",
+            "group_name": "Gruppo 2",
+            "category": "PERSONAL_POOL",
+            "allocated_amount_eur": "0.00",
+            "vehicle_id": v2.id,
+            "auto_track_members_personal": True,
+            "member_ids": [vol_b.id],
+        },
+        headers=headers_for("admin@example.com"),
+    )
+    assert r_g2.status_code == 201
+    g2_id = r_g2.json()["id"]
+
+    # Rinomina Gruppo 1 -> Gruppo Nord (aggiorna anche group_name coerentemente)
+    r_ren = client.patch(
+        f"/api/budgets/{g1_id}",
+        json={"name": "Gruppo Nord"},
+        headers=headers_for("admin@example.com"),
+    )
+    assert r_ren.status_code == 200
+    assert r_ren.json()["name"] == "Gruppo Nord"
+    assert r_ren.json()["group_name"] == "Gruppo Nord"
+
+    # Viaggio sull'auto del Gruppo Nord con vol_b (dell'altro gruppo) come passeggero
+    client.post(
+        "/api/refuels",
+        json={"vehicle_id": v1.id, "odometer": 50000, "amount_eur": "40.00", "liters": "25.000", "refuel_type": "FULL"},
+        headers=headers_for("admin@example.com"),
+    )
+    t_id = client.post(
+        "/api/trips/start",
+        json={
+            "vehicle_id": v1.id,
+            "start_odometer": 50000,
+            "trip_type": "PERSONAL",
+            "destination": "Uscita con altro gruppo",
+            "passenger_ids": [vol_b.id],
+        },
+        headers=headers_for("vol_a@example.com"),
+    ).json()["trip"]["id"]
+    client.post(f"/api/trips/{t_id}/end", json={"end_odometer": 50100}, headers=headers_for("vol_a@example.com"))
+    client.post(
+        "/api/refuels",
+        json={"vehicle_id": v1.id, "odometer": 50200, "amount_eur": "30.00", "liters": "18.000", "refuel_type": "FULL"},
+        headers=headers_for("admin@example.com"),
+    )
+
+    by_id = {b["id"]: b for b in client.get("/api/budgets", headers=headers_for("admin@example.com")).json()}
+    # 15.00 EUR divisi a metà -> 7.50 EUR ciascuno, nessun falso EXCEEDED
+    assert Decimal(by_id[g1_id]["spent_eur"]) == Decimal("7.50")
+    assert Decimal(by_id[g2_id]["spent_eur"]) == Decimal("7.50")
+    assert by_id[g1_id]["status_flag"] == "OK"
+    assert by_id[g2_id]["status_flag"] == "OK"
+
+    # Filtro viaggi per ciascun profilo mostra il viaggio ad entrambi i gruppi coinvolti
+    assert any(t["id"] == t_id for t in client.get(f"/api/trips?budget_id={g1_id}", headers=headers_for("vol_a@example.com")).json())
+    assert any(t["id"] == t_id for t in client.get(f"/api/trips?budget_id={g2_id}", headers=headers_for("vol_b@example.com")).json())

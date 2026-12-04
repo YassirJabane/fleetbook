@@ -124,11 +124,14 @@ def update_budget(
     }
     data = payload.model_dump(exclude_unset=True)
     if "name" in data and data["name"] is not None:
+        old_name = budget.name
         new_name = data["name"].strip()
         other = db.scalar(select(Budget).where(func.lower(Budget.name) == new_name.lower(), Budget.id != budget_id))
         if other:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Esiste già un budget con questo nome")
         budget.name = new_name
+        if "group_name" not in data and (not budget.group_name or budget.group_name == old_name):
+            budget.group_name = new_name
     if "category" in data and data["category"] is not None:
         budget.category = data["category"]
     if "group_name" in data:

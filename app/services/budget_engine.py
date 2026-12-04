@@ -35,8 +35,8 @@ def validate_active_budget(db: Session, budget_id: int | None) -> Budget | None:
     return budget
 
 
-def _budget_matches_segment(budget: Budget, seg: TripSegment) -> bool:
-    if budget.vehicle_id is not None and seg.vehicle_id != budget.vehicle_id:
+def _budget_matches_segment(budget: Budget, seg: TripSegment, *, ignore_vehicle: bool = False) -> bool:
+    if not ignore_vehicle and budget.vehicle_id is not None and seg.vehicle_id != budget.vehicle_id:
         return False
     seg_dt = to_rome(seg.started_at)
     if budget.period_start and seg_dt and seg_dt.date() < budget.period_start:
@@ -85,13 +85,13 @@ def _collect_auto_personal_items(db: Session, budget: Budget, member_ids: list[i
 
     items: list[dict] = []
     for entry, seg in db.execute(stmt).all():
-        if entry.user_id is None or not _budget_matches_segment(budget, seg):
+        if entry.user_id is None or not _budget_matches_segment(budget, seg, ignore_vehicle=True):
             continue
 
         compatible_ids = [
             cb.id
             for cb in candidate_budgets
-            if entry.user_id in budget_members_map.get(cb.id, set()) and _budget_matches_segment(cb, seg)
+            if entry.user_id in budget_members_map.get(cb.id, set()) and _budget_matches_segment(cb, seg, ignore_vehicle=True)
         ]
         if budget.id not in compatible_ids:
             compatible_ids.append(budget.id)
@@ -214,14 +214,15 @@ def compute_budget_summary(db: Session, budget: Budget) -> dict:
 
     if effective_budget > ZERO:
         usage_pct = float(((spent / effective_budget) * Decimal("100")).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
+        if remaining < ZERO:
+            status_flag = "EXCEEDED"
+        elif usage_pct >= float(budget.alert_threshold_pct):
+            status_flag = "WARNING"
+        else:
+            status_flag = "OK"
     else:
-        usage_pct = 100.0 if spent > ZERO else 0.0
-
-    if remaining < ZERO:
-        status_flag = "EXCEEDED"
-    elif usage_pct >= float(budget.alert_threshold_pct):
-        status_flag = "WARNING"
-    else:
+        # Profilo gruppo senza plafond fisso in EUR: non genera falsi allarmi di sforamento
+        usage_pct = 0.0
         status_flag = "OK"
 
     vehicle = db.get(Vehicle, budget.vehicle_id) if budget.vehicle_id else None
@@ -245,6 +246,7 @@ def compute_budget_summary(db: Session, budget: Budget) -> dict:
         "status_flag": status_flag,
         "vehicle_id": budget.vehicle_id,
         "vehicle_name": vehicle.name if vehicle else "Tutta la flotta",
+        "vehicle_plate": vehicle.plate if vehicle else None,
         "period_start": budget.period_start,
         "period_end": budget.period_end,
         "alert_threshold_pct": budget.alert_threshold_pct,
@@ -404,12 +406,10 @@ def trip_matches_budget(
             return True
         if seg.budget_id is not None or seg.is_unattributed_gap:
             continue
-        if not _budget_matches_segment(budget, seg):
-            continue
-        if budget.auto_track_work_costs and seg.trip_type == TripType.WORK:
+        if budget.auto_track_work_costs and seg.trip_type == TripType.WORK and _budget_matches_segment(budget, seg):
             if not mids or seg.driver_id in mids:
                 return True
-        if budget.auto_track_members_personal and mids and seg.trip_type == TripType.PERSONAL:
+        if budget.auto_track_members_personal and mids and seg.trip_type == TripType.PERSONAL and _budget_matches_segment(budget, seg, ignore_vehicle=True):
             occupants = {p.user_id for p in seg.passengers}
             if seg.driver_id is not None:
                 occupants.add(seg.driver_id)

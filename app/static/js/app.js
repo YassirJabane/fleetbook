@@ -167,7 +167,51 @@ window.scuApp = function(initialUser) {
       return this.budgets.find((b) => String(b.id) === String(this.activeBudgetId) && b.is_active) || null;
     },
 
+    nextGroupDefaultName() {
+      const existingNames = new Set(this.budgets.map((b) => (b.name || "").trim().toLowerCase()));
+      let n = Math.max(1, this.budgets.filter((b) => b.is_active).length + 1);
+      while (existingNames.has(`gruppo ${n}`)) {
+        n += 1;
+      }
+      return `Gruppo ${n}`;
+    },
+
+    orderedDashboardVehicles() {
+      const list = [...(this.dashboard.vehicles || [])];
+      const ab = this.activeBudget;
+      if (!ab || !ab.vehicle_id) return list;
+      const vid = Number(ab.vehicle_id);
+      return list.sort((a, b) => (Number(a.id) === vid ? -1 : Number(b.id) === vid ? 1 : 0));
+    },
+
+    isMemberOfActiveGroup(uid) {
+      const ab = this.activeBudget;
+      if (!ab || !Array.isArray(ab.member_ids)) return true;
+      return ab.member_ids.map(Number).includes(Number(uid));
+    },
+
+    sortedPassengersFor(driverId) {
+      const dId = Number(driverId);
+      const list = (this.activeUsers || []).filter((x) => Number(x.id) !== dId);
+      const ab = this.activeBudget;
+      if (!ab || !Array.isArray(ab.member_ids) || ab.member_ids.length === 0) return list;
+      const mset = new Set(ab.member_ids.map(Number));
+      return [...list].sort((a, b) => {
+        const am = mset.has(Number(a.id)) ? 0 : 1;
+        const bm = mset.has(Number(b.id)) ? 0 : 1;
+        return am - bm;
+      });
+    },
+
     async selectActiveBudget(id) {
+      if (id === "__NEW__") {
+        this.$nextTick(() => {
+          const cur = this.activeBudget ? String(this.activeBudget.id) : "";
+          this.activeBudgetId = cur;
+        });
+        if (this.isAdmin) this.openBudgetModal();
+        return;
+      }
       const nextId = id ? String(id) : "";
       this.activeBudgetId = nextId;
       if (nextId) {
@@ -184,7 +228,7 @@ window.scuApp = function(initialUser) {
         await this.loadReportPreview();
       }
       const b = this.activeBudget;
-      this.toast(b ? `Budget attivo: ${b.name}` : "Vista globale: tutti i budget", "info");
+      this.toast(b ? `Profilo attivo: ${b.name}` : "Vista globale: tutti i gruppi", "info");
     },
 
     downloadActiveBudgetStatementPdf() {
@@ -512,7 +556,9 @@ window.scuApp = function(initialUser) {
     },
 
     openRetroTripModal(vehicle = null) {
-      const v = vehicle || this.dashboard.vehicles[0];
+      const ab = this.activeBudget;
+      const groupVeh = ab && ab.vehicle_id ? this.dashboard.vehicles.find((x) => Number(x.id) === Number(ab.vehicle_id)) : null;
+      const v = vehicle || groupVeh || this.dashboard.vehicles[0];
       const baseKm = v ? v.current_odometer : 0;
       const nowStr = this.toLocalInputDT(new Date());
       this.retroForm = {
@@ -600,7 +646,9 @@ window.scuApp = function(initialUser) {
     },
 
     openRefuelModal(vehicle = null) {
-      const v = vehicle || this.dashboard.vehicles[0];
+      const ab = this.activeBudget;
+      const groupVeh = ab && ab.vehicle_id ? this.dashboard.vehicles.find((x) => Number(x.id) === Number(ab.vehicle_id)) : null;
+      const v = vehicle || groupVeh || this.dashboard.vehicles[0];
       this.refuelForm = {
         vehicle_id: v ? v.id : "",
         payer_id: this.user.id,
@@ -616,12 +664,14 @@ window.scuApp = function(initialUser) {
     },
 
     openBudgetModal(b = null) {
+      const nextName = this.nextGroupDefaultName();
       this.budgetForm = b
         ? {
             id: b.id,
+            original_name: b.name,
             name: b.name,
             category: b.category,
-            group_name: b.group_name || "",
+            group_name: b.group_name || b.name,
             allocated_amount_eur: b.allocated_amount_eur,
             vehicle_id: b.vehicle_id ? String(b.vehicle_id) : "",
             period_start: b.period_start || "",
@@ -634,10 +684,11 @@ window.scuApp = function(initialUser) {
           }
         : {
             id: null,
-            name: "",
-            category: "WORK_FUEL",
-            group_name: "",
-            allocated_amount_eur: "",
+            original_name: "",
+            name: nextName,
+            category: "PERSONAL_POOL",
+            group_name: nextName,
+            allocated_amount_eur: "0.00",
             vehicle_id: "",
             period_start: "",
             period_end: "",
@@ -1335,11 +1386,16 @@ window.scuApp = function(initialUser) {
     async submitBudget() {
       this.submitting = true;
       try {
+        const trimmedName = (this.budgetForm.name || "").trim();
+        let effectiveGroup = (this.budgetForm.group_name || "").trim();
+        if (!effectiveGroup || (this.budgetForm.original_name && effectiveGroup === this.budgetForm.original_name)) {
+          effectiveGroup = trimmedName;
+        }
         const payload = {
-          name: this.budgetForm.name,
+          name: trimmedName,
           category: this.budgetForm.category,
-          group_name: this.budgetForm.group_name || null,
-          allocated_amount_eur: String(this.budgetForm.allocated_amount_eur),
+          group_name: effectiveGroup || null,
+          allocated_amount_eur: String(this.budgetForm.allocated_amount_eur || "0"),
           vehicle_id: this.budgetForm.vehicle_id ? Number(this.budgetForm.vehicle_id) : null,
           period_start: this.budgetForm.period_start || null,
           period_end: this.budgetForm.period_end || null,
@@ -1349,14 +1405,18 @@ window.scuApp = function(initialUser) {
           member_ids: this.budgetForm.member_ids,
           notes: this.budgetForm.notes || null,
         };
+        let saved;
         if (this.budgetForm.id) {
-          await window.SCUApi.request("PATCH", `/api/budgets/${this.budgetForm.id}`, payload);
+          saved = await window.SCUApi.request("PATCH", `/api/budgets/${this.budgetForm.id}`, payload);
         } else {
-          await window.SCUApi.request("POST", "/api/budgets", payload);
+          saved = await window.SCUApi.request("POST", "/api/budgets", payload);
         }
         this.modal = null;
-        this.toast("Budget salvato", "success");
+        this.toast(this.budgetForm.id ? "Profilo gruppo aggiornato" : `Creato ${saved.name}`, "success");
         await this.loadAll();
+        if (!this.budgetForm.id && saved && saved.id) {
+          await this.selectActiveBudget(String(saved.id));
+        }
       } catch (err) {
         this.toast(err.message, "danger");
       } finally {
@@ -1384,12 +1444,17 @@ window.scuApp = function(initialUser) {
     },
 
     async deleteOrArchiveBudget(b) {
-      if (!confirm(`Rimuovere il budget "${b.name}"? Se ha movimenti collegati verrà archiviato.`)) {
+      if (!confirm(`Rimuovere il profilo gruppo "${b.name}"? Se ha movimenti collegati verrà archiviato.`)) {
         return;
       }
       try {
         const res = await window.SCUApi.request("DELETE", `/api/budgets/${b.id}`);
-        this.toast(res.mode === "deleted" ? "Budget eliminato" : "Budget archiviato", "success");
+        if (String(this.activeBudgetId) === String(b.id)) {
+          this.activeBudgetId = "";
+          localStorage.removeItem("fleetbook_active_budget_id");
+        }
+        this.modal = null;
+        this.toast(res.mode === "deleted" ? "Profilo gruppo eliminato" : "Profilo gruppo archiviato", "success");
         await this.loadAll();
       } catch (err) {
         this.toast(err.message, "danger");
