@@ -23,6 +23,10 @@
   --danger-soft: rgba(220, 38, 38, 0.12);
   --info: #0284c7;
   --info-soft: rgba(2, 132, 199, 0.12);
+  --user-same-fg: #1d4ed8;
+  --user-same-bg: #eff6ff;
+  --user-other-fg: #b45309;
+  --user-other-bg: #fffbeb;
   --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
   --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.09);
   --radius-sm: 8px;
@@ -57,6 +61,10 @@ html[data-theme="dark"] {
   --danger-soft: rgba(248, 113, 113, 0.16);
   --info: #38bdf8;
   --info-soft: rgba(56, 189, 248, 0.16);
+  --user-same-fg: #93c5fd;
+  --user-same-bg: #172554;
+  --user-other-fg: #fcd34d;
+  --user-other-bg: #451a03;
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
   --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.5);
 }
@@ -86,6 +94,10 @@ html[data-theme="dark"] {
     --danger-soft: rgba(248, 113, 113, 0.16);
     --info: #38bdf8;
     --info-soft: rgba(56, 189, 248, 0.16);
+    --user-same-fg: #93c5fd;
+    --user-same-bg: #172554;
+    --user-other-fg: #fcd34d;
+    --user-other-bg: #451a03;
     --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
     --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.5);
   }
@@ -774,6 +786,42 @@ tr:last-child td { border-bottom: none; }
 }
 .pax-chip:hover { background: var(--bg-subtle); }
 .pax-chip.selected { background: var(--primary-soft); border-color: var(--primary); color: var(--primary); font-weight: 600; }
+.pax-chip.pax-chip-other {
+  border-color: color-mix(in srgb, var(--warning) 45%, var(--border-strong));
+  background: var(--user-other-bg);
+  color: var(--user-other-fg);
+}
+.pax-chip.pax-chip-other.selected {
+  background: var(--warning-soft);
+  border-color: var(--warning);
+  color: var(--user-other-fg);
+  font-weight: 700;
+}
+
+/* Colorazione utenti nei menu a tendina (stesso gruppo vs altro gruppo) */
+select option.opt-same-group {
+  color: var(--user-same-fg);
+  background-color: var(--user-same-bg);
+  font-weight: 600;
+}
+select option.opt-other-group {
+  color: var(--user-other-fg);
+  background-color: var(--user-other-bg);
+  font-weight: 600;
+}
+select option.opt-unassigned {
+  color: var(--text-soft);
+}
+.select.select-user-same {
+  border-left: 3px solid var(--primary);
+  color: var(--user-same-fg);
+  font-weight: 600;
+}
+.select.select-user-other {
+  border-left: 3px solid var(--warning);
+  color: var(--user-other-fg);
+  font-weight: 600;
+}
 
 .kv-list { display: flex; flex-direction: column; gap: 8px; }
 .kv-row {

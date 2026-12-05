@@ -246,9 +246,9 @@
                       </div>
                       <div class="text-muted mt-1 flex items-center gap-2 wrap" style="font-size:12px;">
                         <span>Guidatore:</span>
-                        <select :aria-label="`Guidatore viaggio #${at.id}`" class="select" style="width:auto; padding:3px 8px; font-size:12px;" :disabled="busyActionKey !== null" :value="at.driver_id ? String(at.driver_id) : ''" @change="changeTripDriver(at, $event.target.value)">
+                        <select :aria-label="`Guidatore viaggio #${at.id}`" class="select" :class="selectUserGroupClass(at.driver_id)" style="width:auto; padding:3px 8px; font-size:12px;" :disabled="busyActionKey !== null" :value="at.driver_id ? String(at.driver_id) : ''" @change="changeTripDriver(at, $event.target.value)">
                           <option value="">Seleziona...</option>
-                          <template x-for="u in activeUsers" :key="u.id"><option :value="String(u.id)" x-text="u.full_name"></option></template>
+                          <template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="String(u.id)" x-text="userOptionLabel(u)"></option></template>
                         </select>
                         <span>• Avviato da <span x-text="tripDuration(at.started_at)"></span></span>
                       </div>
@@ -574,9 +574,9 @@
                   <div class="card-sub flex items-center gap-2 wrap">
                     <span>Guidatore:</span>
                     <template x-if="t.status!=='CANCELLED' && !t.is_placeholder">
-                      <select :aria-label="`Guidatore viaggio #${t.id}`" class="select" style="width:auto; padding:3px 8px; font-size:12px;" :disabled="busyActionKey !== null" :value="t.driver_id ? String(t.driver_id) : ''" @change="changeTripDriver(t, $event.target.value)">
+                      <select :aria-label="`Guidatore viaggio #${t.id}`" class="select" :class="selectUserGroupClass(t.driver_id)" style="width:auto; padding:3px 8px; font-size:12px;" :disabled="busyActionKey !== null" :value="t.driver_id ? String(t.driver_id) : ''" @change="changeTripDriver(t, $event.target.value)">
                         <option value="">Seleziona...</option>
-                        <template x-for="u in activeUsers" :key="u.id"><option :value="String(u.id)" x-text="u.full_name"></option></template>
+                        <template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="String(u.id)" x-text="userOptionLabel(u)"></option></template>
                       </select>
                     </template>
                     <template x-if="t.status==='CANCELLED' || t.is_placeholder">
@@ -1042,10 +1042,10 @@
             </div>
             <div class="field">
               <label class="label" for="media-filter-user">Caricata da</label>
-              <select id="media-filter-user" class="select" x-model="mediaFilters.uploaded_by_id" @change="loadMedia()">
+              <select id="media-filter-user" class="select" :class="selectUserGroupClass(mediaFilters.uploaded_by_id)" x-model="mediaFilters.uploaded_by_id" @change="loadMedia()">
                 <option value="">Tutti</option>
-                <template x-for="u in activeUsers" :key="u.id">
-                  <option :value="u.id" x-text="u.full_name"></option>
+                <template x-for="u in sortedActiveUsers()" :key="u.id">
+                  <option :class="userOptionClass(u)" :value="u.id" x-text="userOptionLabel(u)"></option>
                 </template>
               </select>
             </div>
@@ -1137,9 +1137,9 @@
             </div>
             <div class="field" x-show="reportFilters.kind==='statement' && isAdmin">
               <label class="label" for="rep-user">Volontario (Estratto Conto)</label>
-              <select id="rep-user" class="select" x-model="reportFilters.user_id" @change="reportFilters.budget_id=''; loadReportPreview()">
+              <select id="rep-user" class="select" :class="selectUserGroupClass(reportFilters.user_id)" x-model="reportFilters.user_id" @change="reportFilters.budget_id=''; loadReportPreview()">
                 <option value="">Tutti (Generale) / Seleziona...</option>
-                <template x-for="u in activeUsers" :key="u.id"><option :value="u.id" x-text="u.full_name"></option></template>
+                <template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="u.id" x-text="userOptionLabel(u)"></option></template>
               </select>
             </div>
             <div class="field" x-show="reportFilters.kind==='statement' || reportFilters.kind==='trips' || reportFilters.kind==='fuel'">
@@ -1628,9 +1628,9 @@
             <div class="form-grid">
               <div class="field">
                 <label class="label">Guidatore (non automatico)</label>
-                <select class="select" required x-model="startForm.driver_id" @change="onStartDriverChange()">
+                <select class="select" :class="selectUserGroupClass(startForm.driver_id)" required x-model="startForm.driver_id" @change="onStartDriverChange()">
                   <option value="">-- Seleziona chi guida --</option>
-                  <template x-for="u in activeUsers" :key="u.id"><option :value="u.id" x-text="u.full_name"></option></template>
+                  <template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="u.id" x-text="userOptionLabel(u)"></option></template>
                 </select>
               </div>
               <div class="field">
@@ -1658,7 +1658,7 @@
                 <div class="hint mb-2">Guidatore selezionato: <strong x-text="userNameById(startForm.driver_id)"></strong>. Seleziona manualmente eventuali passeggeri (anche di altri gruppi):</div>
                 <div class="flex gap-2 wrap">
                   <template x-for="u in sortedPassengersFor(startForm.driver_id)" :key="u.id">
-                    <button type="button" class="pax-chip" :class="{selected: startForm.passenger_ids.includes(u.id)}" :aria-pressed="startForm.passenger_ids.includes(u.id)" @click="togglePax(startForm.passenger_ids, u.id)" x-text="u.full_name + (!isMemberOfActiveGroup(u.id) ? ' (altro gruppo)' : '')"></button>
+                    <button type="button" class="pax-chip" :class="{selected: startForm.passenger_ids.includes(u.id), 'pax-chip-other': userGroupRelation(u) === 'other'}" :aria-pressed="startForm.passenger_ids.includes(u.id)" @click="togglePax(startForm.passenger_ids, u.id)" x-text="u.full_name + (userGroupRelation(u) === 'other' ? ` (${(u.budget_names && u.budget_names[0]) || 'altro gruppo'})` : '')"></button>
                   </template>
                 </div>
                 <div class="hint mt-1" x-show="sortedPassengersFor(startForm.driver_id).length === 0">Nessun altro volontario attivo registrato.</div>
@@ -1725,7 +1725,7 @@
                 <div class="hint mb-2">Guidatore: <strong x-text="stopTripTarget ? stopTripTarget.driver_name : 'Non attribuito'"></strong>. Seleziona manualmente i passeggeri (anche di altri gruppi):</div>
                 <div class="flex gap-2 wrap">
                   <template x-for="u in sortedPassengersFor(stopTripTarget ? stopTripTarget.driver_id : null)" :key="u.id">
-                    <button type="button" class="pax-chip" :class="{selected: stopForm.next_passenger_ids.includes(u.id)}" :aria-pressed="stopForm.next_passenger_ids.includes(u.id)" @click="togglePax(stopForm.next_passenger_ids, u.id)" x-text="u.full_name + (!isMemberOfActiveGroup(u.id) ? ' (altro gruppo)' : '')"></button>
+                    <button type="button" class="pax-chip" :class="{selected: stopForm.next_passenger_ids.includes(u.id), 'pax-chip-other': userGroupRelation(u) === 'other'}" :aria-pressed="stopForm.next_passenger_ids.includes(u.id)" @click="togglePax(stopForm.next_passenger_ids, u.id)" x-text="u.full_name + (userGroupRelation(u) === 'other' ? ` (${(u.budget_names && u.budget_names[0]) || 'altro gruppo'})` : '')"></button>
                   </template>
                 </div>
               </div>
@@ -1767,10 +1767,10 @@
               </div>
               <div class="field">
                 <label class="label">Guidatore (non automatico)</label>
-                <select class="select" required x-model="retroForm.driver_id" @change="onRetroDriverChange()">
+                <select class="select" :class="selectUserGroupClass(retroForm.driver_id)" required x-model="retroForm.driver_id" @change="onRetroDriverChange()">
                   <option value="">-- Seleziona chi ha guidato --</option>
-                  <template x-for="u in activeUsers" :key="u.id">
-                    <option :value="u.id" x-text="u.full_name"></option>
+                  <template x-for="u in sortedActiveUsers()" :key="u.id">
+                    <option :class="userOptionClass(u)" :value="u.id" x-text="userOptionLabel(u)"></option>
                   </template>
                 </select>
               </div>
@@ -1827,7 +1827,7 @@
                         <div class="hint mb-1">Guidatore: <strong x-text="userNameById(retroForm.driver_id)"></strong> (incluso). Passeggeri (anche altri gruppi):</div>
                         <div class="flex gap-2 wrap">
                           <template x-for="u in sortedPassengersFor(retroForm.driver_id)" :key="u.id">
-                            <button type="button" class="pax-chip" :class="{selected: seg.passenger_ids.includes(u.id)}" :aria-pressed="seg.passenger_ids.includes(u.id)" @click="togglePax(seg.passenger_ids, u.id)" x-text="u.full_name + (!isMemberOfActiveGroup(u.id) ? ' (altro gruppo)' : '')"></button>
+                            <button type="button" class="pax-chip" :class="{selected: seg.passenger_ids.includes(u.id), 'pax-chip-other': userGroupRelation(u) === 'other'}" :aria-pressed="seg.passenger_ids.includes(u.id)" @click="togglePax(seg.passenger_ids, u.id)" x-text="u.full_name + (userGroupRelation(u) === 'other' ? ` (${(u.budget_names && u.budget_names[0]) || 'altro gruppo'})` : '')"></button>
                           </template>
                         </div>
                       </div>
@@ -1880,9 +1880,9 @@
               </div>
               <div class="field">
                 <label class="label">Guidatore</label>
-                <select class="select" required x-model="editTripForm.driver_id" @change="onEditTripDriverChange()">
+                <select class="select" :class="selectUserGroupClass(editTripForm.driver_id)" required x-model="editTripForm.driver_id" @change="onEditTripDriverChange()">
                   <option value="">-- Seleziona guidatore --</option>
-                  <template x-for="u in activeUsers" :key="u.id"><option :value="u.id" x-text="u.full_name"></option></template>
+                  <template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="u.id" x-text="userOptionLabel(u)"></option></template>
                 </select>
               </div>
               <div class="field">
@@ -1938,7 +1938,7 @@
                         <div class="hint mb-1">Guidatore: <strong x-text="userNameById(editTripForm.driver_id)"></strong> (incluso). Passeggeri:</div>
                         <div class="flex gap-2 wrap">
                           <template x-for="u in sortedPassengersFor(editTripForm.driver_id)" :key="u.id">
-                            <button type="button" class="pax-chip" :class="{selected: seg.passenger_ids.includes(u.id)}" :aria-pressed="seg.passenger_ids.includes(u.id)" @click="togglePax(seg.passenger_ids, u.id)" x-text="u.full_name + (!isMemberOfActiveGroup(u.id) ? ' (altro gruppo)' : '')"></button>
+                            <button type="button" class="pax-chip" :class="{selected: seg.passenger_ids.includes(u.id), 'pax-chip-other': userGroupRelation(u) === 'other'}" :aria-pressed="seg.passenger_ids.includes(u.id)" @click="togglePax(seg.passenger_ids, u.id)" x-text="u.full_name + (userGroupRelation(u) === 'other' ? ` (${(u.budget_names && u.budget_names[0]) || 'altro gruppo'})` : '')"></button>
                           </template>
                         </div>
                       </div>
@@ -2096,8 +2096,8 @@
               <template x-if="isAdmin">
                 <div class="field">
                   <label class="label">Pagatore</label>
-                  <select class="select" x-model="refuelForm.payer_id">
-                    <template x-for="u in activeUsers" :key="u.id"><option :value="u.id" x-text="u.full_name"></option></template>
+                  <select class="select" :class="selectUserGroupClass(refuelForm.payer_id)" x-model="refuelForm.payer_id">
+                    <template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="u.id" x-text="userOptionLabel(u)"></option></template>
                   </select>
                 </div>
               </template>
@@ -2177,8 +2177,8 @@
           <form @submit.prevent="submitSettlement()">
             <div class="card-header"><h3 class="card-title">Registra Pareggiamento</h3><button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button></div>
             <div class="form-grid">
-              <div class="field"><label class="label">Chi paga</label><select class="select" x-model="settlementForm.from_user_id"><template x-for="u in activeUsers" :key="u.id"><option :value="u.id" x-text="u.full_name"></option></template></select></div>
-              <div class="field"><label class="label">Chi riceve</label><select class="select" x-model="settlementForm.to_user_id"><template x-for="u in activeUsers" :key="u.id"><option :value="u.id" x-text="u.full_name"></option></template></select></div>
+              <div class="field"><label class="label">Chi paga</label><select class="select" :class="selectUserGroupClass(settlementForm.from_user_id)" x-model="settlementForm.from_user_id"><template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="u.id" x-text="userOptionLabel(u)"></option></template></select></div>
+              <div class="field"><label class="label">Chi riceve</label><select class="select" :class="selectUserGroupClass(settlementForm.to_user_id)" x-model="settlementForm.to_user_id"><template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="u.id" x-text="userOptionLabel(u)"></option></template></select></div>
               <div class="field"><label class="label">Importo (€)</label><input class="input" type="number" step="0.01" min="0.01" required x-model="settlementForm.amount_eur" /></div>
               <div class="field"><label class="label">Modalità</label><input class="input" type="text" required x-model="settlementForm.payment_method" /></div>
               <div class="field field-full"><label class="label">Note</label><input class="input" type="text" x-model="settlementForm.notes" /></div>
@@ -2192,7 +2192,7 @@
           <form @submit.prevent="submitAdjustment()">
             <div class="card-header"><h3 class="card-title" x-text="adjustmentForm.kind==='reimbursement' ? 'Registra Rimborso Ente' : 'Versamento Cassa Comune'"></h3><button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button></div>
             <div class="form-grid">
-              <div class="field"><label class="label">Volontario</label><select class="select" x-model="adjustmentForm.user_id"><template x-for="u in activeUsers" :key="u.id"><option :value="u.id" x-text="u.full_name"></option></template></select></div>
+              <div class="field"><label class="label">Volontario</label><select class="select" :class="selectUserGroupClass(adjustmentForm.user_id)" x-model="adjustmentForm.user_id"><template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="u.id" x-text="userOptionLabel(u)"></option></template></select></div>
               <div class="field"><label class="label">Importo (€)</label><input class="input" type="number" step="0.01" min="0.01" required x-model="adjustmentForm.amount_eur" /></div>
               <div class="field field-full"><label class="label">Descrizione</label><input class="input" type="text" required x-model="adjustmentForm.description" /></div>
               <div class="field field-full"><button class="btn btn-primary btn-block" :disabled="submitting" type="submit" x-text="submitting ? 'Salvataggio...' : 'Conferma'"></button></div>
@@ -2394,7 +2394,7 @@
               <div class="field field-full"><label class="flex items-center gap-2"><input type="checkbox" x-model="reconstructForm.dismiss" /><span>Archivia come non attribuibile (nessun addebito)</span></label></div>
               <template x-if="!reconstructForm.dismiss">
                 <div class="field field-full form-grid">
-                  <div class="field"><label class="label">Guidatore effettivo</label><select class="select" x-model="reconstructForm.driver_id"><template x-for="u in activeUsers" :key="u.id"><option :value="u.id" x-text="u.full_name"></option></template></select></div>
+                  <div class="field"><label class="label">Guidatore effettivo</label><select class="select" :class="selectUserGroupClass(reconstructForm.driver_id)" x-model="reconstructForm.driver_id"><template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="u.id" x-text="userOptionLabel(u)"></option></template></select></div>
                   <div class="field">
                     <label class="label">Modalità</label>
                     <div class="trip-type-slider" :class="{'is-personal': reconstructForm.trip_type==='PERSONAL'}" role="radiogroup" aria-label="Modalità ricostruzione">
@@ -2478,11 +2478,11 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/vendor/chart.umd.min.js"></script>
-<script src="/static/js/icons.js?v=10"></script>
-<script src="/static/js/media.js?v=10"></script>
-<script src="/static/js/db.js?v=10"></script>
-<script src="/static/js/api.js?v=10"></script>
-<script src="/static/js/sync.js?v=10"></script>
-<script src="/static/js/app.js?v=10"></script>
+<script src="/static/js/icons.js?v=11"></script>
+<script src="/static/js/media.js?v=11"></script>
+<script src="/static/js/db.js?v=11"></script>
+<script src="/static/js/api.js?v=11"></script>
+<script src="/static/js/sync.js?v=11"></script>
+<script src="/static/js/app.js?v=11"></script>
 <script defer src="/static/js/vendor/alpine.min.js"></script>
 {% endblock %}

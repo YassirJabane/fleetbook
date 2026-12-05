@@ -364,17 +364,63 @@ window.scuApp = function(initialUser) {
       return ab.member_ids.map(Number).includes(Number(uid));
     },
 
+    userGroupRelation(u) {
+      if (!u) return "neutral";
+      const mySet = new Set((this.user.budget_ids || []).map(Number));
+      if (mySet.size === 0 && this.activeBudgetId) {
+        mySet.add(Number(this.activeBudgetId));
+      }
+      if (mySet.size === 0) return "neutral";
+      const uGroups = (u.budget_ids || []).map(Number);
+      if (Number(u.id) === Number(this.user.id) || uGroups.some((gid) => mySet.has(gid))) {
+        return "same";
+      }
+      if (uGroups.length > 0) return "other";
+      return "unassigned";
+    },
+
+    userOptionClass(u) {
+      const rel = this.userGroupRelation(u);
+      if (rel === "same") return "opt-same-group";
+      if (rel === "other") return "opt-other-group";
+      if (rel === "unassigned") return "opt-unassigned";
+      return "";
+    },
+
+    selectUserGroupClass(userId) {
+      if (!userId) return "";
+      const u = (this.activeUsers || []).find((x) => Number(x.id) === Number(userId));
+      const rel = this.userGroupRelation(u);
+      if (rel === "same") return "select-user-same";
+      if (rel === "other") return "select-user-other";
+      return "";
+    },
+
+    userOptionLabel(u) {
+      if (!u) return "";
+      const rel = this.userGroupRelation(u);
+      if (rel === "same") return `🔵 ${u.full_name}`;
+      if (rel === "other") {
+        const gLabel = u.budget_names && u.budget_names.length ? u.budget_names.join(", ") : "altro gruppo";
+        return `🟠 ${u.full_name} (${gLabel})`;
+      }
+      if (rel === "unassigned") return `⚪ ${u.full_name}`;
+      return u.full_name;
+    },
+
+    sortedActiveUsers() {
+      const rank = { same: 0, neutral: 0, other: 1, unassigned: 2 };
+      return [...(this.activeUsers || [])].sort((a, b) => {
+        const ra = rank[this.userGroupRelation(a)] ?? 3;
+        const rb = rank[this.userGroupRelation(b)] ?? 3;
+        if (ra !== rb) return ra - rb;
+        return String(a.full_name || "").localeCompare(String(b.full_name || ""), "it");
+      });
+    },
+
     sortedPassengersFor(driverId) {
       const dId = driverId ? Number(driverId) : null;
-      const list = (this.activeUsers || []).filter((x) => dId === null || Number(x.id) !== dId);
-      const ab = this.activeBudget;
-      if (!ab || !Array.isArray(ab.member_ids) || ab.member_ids.length === 0) return list;
-      const mset = new Set(ab.member_ids.map(Number));
-      return [...list].sort((a, b) => {
-        const am = mset.has(Number(a.id)) ? 0 : 1;
-        const bm = mset.has(Number(b.id)) ? 0 : 1;
-        return am - bm;
-      });
+      return this.sortedActiveUsers().filter((x) => dId === null || Number(x.id) !== dId);
     },
 
     budgetQs(extra = {}) {
