@@ -1,7 +1,7 @@
 {
   "name": "FleetBook",
   "short_name": "FleetBook",
-  "description": "Registro digitale viaggi, segmenti, rifornimenti Full-to-Full e contabilità per veicoli condivisi SCU.",
+  "description": "Registro digitale viaggi, segmenti, rifornimenti Full-to-Full e contabilità per veicoli condivisi.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

@@ -1,10 +1,10 @@
 {% extends "base.html" %}
 {% block title %}Inizializzazione — {{ app_name }}{% endblock %}
 {% block body %}
-<div style="min-height:100vh; display:flex; align-items:center; justify-content:center; padding:20px;">
-  <div class="card" style="max-width:680px; width:100%;">
+<div class="auth-page">
+  <div class="card auth-card auth-card-wide">
     <div class="flex items-center gap-3 mb-4">
-      <img src="/static/icons/icon-192.png" alt="{{ app_name }}" style="width:44px; height:44px; border-radius:10px; object-fit:cover;" />
+      <img src="/static/icons/icon-192.png" alt="{{ app_name }}" class="auth-logo" />
       <div>
         <h1 class="card-title" style="font-size:18px;">Configurazione Iniziale Sistema</h1>
         <div class="card-sub">{{ app_name }} — Primo avvio</div>
@@ -13,32 +13,32 @@
 
     <div class="alert alert-info mb-4">
       <div>
-        <strong>Identità rilevata:</strong> <code>{{ authenticated_email }}</code><br />
+        <strong>Identità rilevata:</strong> <code class="code-pill">{{ authenticated_email }}</code><br />
         Questo account verrà registrato come primo <strong>Amministratore</strong> del registro digitale.
       </div>
     </div>
 
     <form id="onboarding-form" class="form-grid">
       <div class="field field-full">
-        <label class="label">Nome e Cognome Amministratore</label>
+        <label class="label" for="full_name">Nome e Cognome Amministratore</label>
         <input class="input" type="text" id="full_name" required placeholder="Es. Mario Rossi" />
       </div>
       {% if env != 'production' %}
       <div class="field field-full">
-        <label class="label">Email Amministratore (modalità dev)</label>
+        <label class="label" for="email">Email Amministratore (modalità dev)</label>
         <input class="input" type="email" id="email" value="{{ authenticated_email }}" required />
       </div>
       {% endif %}
       <div class="field">
-        <label class="label">Organizzazione / Ente</label>
+        <label class="label" for="org_name">Organizzazione / Ente (intestazione PDF)</label>
         <input class="input" type="text" id="org_name" value="{{ org_name }}" required />
       </div>
       <div class="field">
-        <label class="label">Nome Progetto SCU</label>
+        <label class="label" for="project_name">Nome Progetto / Gruppo</label>
         <input class="input" type="text" id="project_name" value="{{ project_name }}" required />
       </div>
 
-      <div class="field field-full" style="border-top:1px solid var(--border); padding-top:14px; margin-top:4px;">
+      <div class="field field-full mt-1" style="border-top:1px solid var(--border); padding-top:14px;">
         <div class="flex items-center justify-between wrap gap-2">
           <label class="flex items-center gap-2" style="cursor:pointer;">
             <input type="checkbox" id="create_initial_vehicles" checked />
@@ -49,9 +49,9 @@
         <div class="hint mt-1">Inserisci i km reali letti sul cruscotto al giorno 0 per evitare anomalie al primo viaggio.</div>
       </div>
 
-      <div id="vehicles-container" class="field field-full" style="display:flex; flex-direction:column; gap:10px;"></div>
+      <div id="vehicles-container" class="field-full stack-sm"></div>
 
-      <div id="onboarding-error" class="field field-full alert alert-danger" style="display:none;"></div>
+      <div id="onboarding-error" class="field-full alert alert-danger" style="display:none;"></div>
       <div class="field field-full">
         <button type="submit" class="btn btn-primary btn-block" id="submit-btn">Completa Inizializzazione</button>
       </div>
@@ -62,13 +62,21 @@
 {% block scripts %}
 <script>
 const vehiclesState = [
-  { name: "Veicolo 1", plate: "SCU-001", make: "Fiat", model: "Panda", current_odometer: 0 },
-  { name: "Veicolo 2", plate: "SCU-002", make: "Dacia", model: "Sandero", current_odometer: 0 },
+  { name: "Veicolo 1", plate: "AA001AA", make: "Fiat", model: "Panda", current_odometer: 0 },
+  { name: "Veicolo 2", plate: "BB002BB", make: "Dacia", model: "Sandero", current_odometer: 0 },
 ];
 
 const container = document.getElementById("vehicles-container");
 const toggleEl = document.getElementById("create_initial_vehicles");
 const addBtn = document.getElementById("add-veh-btn");
+
+function escAttr(val) {
+  return String(val ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
 
 function renderVehicles() {
   const enabled = toggleEl.checked;
@@ -77,34 +85,32 @@ function renderVehicles() {
   container.innerHTML = "";
   vehiclesState.forEach((v, idx) => {
     const card = document.createElement("div");
-    card.className = "card";
-    card.style.padding = "12px";
-    card.style.background = "var(--bg-subtle)";
+    card.className = "card card-nested";
     card.innerHTML = `
       <div class="flex items-center justify-between mb-2">
         <strong style="font-size:13px;">Veicolo #${idx + 1}</strong>
-        ${vehiclesState.length > 1 ? `<button type="button" class="btn btn-sm" data-remove="${idx}">Rimuovi</button>` : ""}
+        ${vehiclesState.length > 1 ? `<button type="button" class="btn btn-sm btn-danger-soft" data-remove="${idx}">Rimuovi</button>` : ""}
       </div>
       <div class="form-grid">
         <div class="field">
           <label class="label">Nome</label>
-          <input class="input" type="text" required data-idx="${idx}" data-field="name" value="${v.name}" />
+          <input class="input" type="text" required data-idx="${idx}" data-field="name" value="${escAttr(v.name)}" />
         </div>
         <div class="field">
           <label class="label">Targa</label>
-          <input class="input" type="text" required data-idx="${idx}" data-field="plate" value="${v.plate}" />
+          <input class="input" type="text" required data-idx="${idx}" data-field="plate" value="${escAttr(v.plate)}" />
         </div>
         <div class="field">
           <label class="label">Marca</label>
-          <input class="input" type="text" required data-idx="${idx}" data-field="make" value="${v.make}" />
+          <input class="input" type="text" required data-idx="${idx}" data-field="make" value="${escAttr(v.make)}" />
         </div>
         <div class="field">
           <label class="label">Modello</label>
-          <input class="input" type="text" required data-idx="${idx}" data-field="model" value="${v.model}" />
+          <input class="input" type="text" required data-idx="${idx}" data-field="model" value="${escAttr(v.model)}" />
         </div>
         <div class="field field-full">
           <label class="label">Km attuali sul cruscotto</label>
-          <input class="input" type="number" min="0" required data-idx="${idx}" data-field="current_odometer" value="${v.current_odometer}" />
+          <input class="input" type="number" min="0" required data-idx="${idx}" data-field="current_odometer" value="${escAttr(v.current_odometer)}" />
         </div>
       </div>
     `;
@@ -131,7 +137,7 @@ function renderVehicles() {
 toggleEl.addEventListener("change", renderVehicles);
 addBtn.addEventListener("click", () => {
   const n = vehiclesState.length + 1;
-  vehiclesState.push({ name: `Veicolo ${n}`, plate: `SCU-00${n}`, make: "Fiat", model: "Panda", current_odometer: 0 });
+  vehiclesState.push({ name: `Veicolo ${n}`, plate: `AA00${n}AA`, make: "Fiat", model: "Panda", current_odometer: 0 });
   renderVehicles();
 });
 renderVehicles();

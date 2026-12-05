@@ -1,4 +1,4 @@
-// Applicazione frontend principale SCU Fleet & Fuel Logbook
+// Applicazione frontend principale FleetBook
 window.scuApp = function(initialUser) {
   return {
     user: initialUser,
@@ -7,6 +7,9 @@ window.scuApp = function(initialUser) {
     theme: localStorage.getItem("scu_theme") || "auto",
     online: navigator.onLine,
     loading: false,
+    initialLoading: true,
+    nowTick: Date.now(),
+    busyActionKey: null,
     installPrompt: null,
     toasts: [],
 
@@ -48,6 +51,9 @@ window.scuApp = function(initialUser) {
     photoBlobCache: {},
     photoFailedIds: {},
     submitting: false,
+    stopTripTarget: null,
+    endTripTarget: null,
+    photoFocusNotes: false,
 
     startForm: { vehicle_id: "", start_odometer: 0, trip_type: "WORK", origin: "Sede", destination: "", passenger_ids: [], budget_id: "", notes: "", photo: null },
     stopForm: { trip_id: null, current_odometer: 0, next_destination: "", next_trip_type: "WORK", next_passenger_ids: [], budget_id: "", notes: "", photo: null },
@@ -86,6 +92,9 @@ window.scuApp = function(initialUser) {
         e.preventDefault();
         this.installPrompt = e;
       });
+      setInterval(() => {
+        this.nowTick = Date.now();
+      }, 30000);
 
       await this.refreshOutbox();
       await this.loadAll();
@@ -102,6 +111,38 @@ window.scuApp = function(initialUser) {
       this.theme = val;
       localStorage.setItem("scu_theme", val);
       document.documentElement.setAttribute("data-theme", val);
+      this.$nextTick(() => this.renderCharts());
+    },
+
+    closeModal() {
+      if (this.submitting) return;
+      this.modal = null;
+      this.photoFocusNotes = false;
+    },
+
+    handleKeydown(e) {
+      if (!e) return;
+      if (e.key === "Escape") {
+        if (this.modal !== null) {
+          e.preventDefault();
+          this.closeModal();
+        } else if (this.mobileMenuOpen) {
+          e.preventDefault();
+          this.mobileMenuOpen = false;
+        }
+        return;
+      }
+      if (this.modal === "photo" && this.mediaItems.length > 1) {
+        const tag = (document.activeElement && document.activeElement.tagName) || "";
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+        if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          this.stepPhoto(-1);
+        } else if (e.key === "ArrowRight") {
+          e.preventDefault();
+          this.stepPhoto(1);
+        }
+      }
     },
 
     async installPWA() {
@@ -115,8 +156,25 @@ window.scuApp = function(initialUser) {
       const id = Date.now() + Math.random();
       this.toasts.push({ id, message, type });
       setTimeout(() => {
-        this.toasts = this.toasts.filter((t) => t.id !== id);
+        this.dismissToast(id);
       }, 4500);
+    },
+
+    dismissToast(id) {
+      this.toasts = this.toasts.filter((t) => t.id !== id);
+    },
+
+    toastIcon(type) {
+      if (type === "success") return "checkCircle";
+      if (type === "danger" || type === "warning") return "alert";
+      return "info";
+    },
+
+    userInitials(name) {
+      const parts = String(name || "?").trim().split(/\s+/).filter(Boolean);
+      if (parts.length === 0) return "?";
+      if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+      return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
     },
 
     fmtDate(iso) {
@@ -132,11 +190,71 @@ window.scuApp = function(initialUser) {
     },
 
     tripDuration(startedIso) {
+      void this.nowTick;
       if (!startedIso) return "-";
       const diffMin = Math.max(0, Math.floor((Date.now() - new Date(startedIso).getTime()) / 60000));
       const h = Math.floor(diffMin / 60);
       const m = diffMin % 60;
       return h > 0 ? `${h}h ${m}m` : `${m} min`;
+    },
+
+    cycleStatusBadge(st) {
+      const map = {
+        OPEN: { cls: "badge-info", label: "Ciclo in corso" },
+        CONSOLIDATED: { cls: "badge-success", label: "Consolidato" },
+        ANOMALY: { cls: "badge-danger", label: "Anomalia" },
+      };
+      return map[st] || this.statusBadge(st);
+    },
+
+    tripTypeLabel(t) {
+      return { WORK: "Lavoro", PERSONAL: "Personale", UNATTRIBUTED: "Non attribuito" }[t] || t;
+    },
+
+    issueCategoryLabel(c) {
+      return {
+        DAMAGE: "Danno",
+        MECHANICAL: "Meccanica",
+        WARNING_LIGHT: "Spia accesa",
+        TIRES: "Pneumatici",
+        CLEANING: "Pulizia",
+        OTHER: "Altro",
+      }[c] || c;
+    },
+
+    issuePriorityBadge(p) {
+      return {
+        CRITICAL: { cls: "badge-danger", label: "Critica" },
+        HIGH: { cls: "badge-danger", label: "Alta" },
+        MEDIUM: { cls: "badge-warning", label: "Media" },
+        LOW: { cls: "badge-neutral", label: "Bassa" },
+      }[p] || { cls: "badge-neutral", label: p };
+    },
+
+    budgetCategoryLabel(c) {
+      return {
+        PERSONAL_POOL: "Profilo Gruppo",
+        WORK_FUEL: "Carburante Lavoro",
+        MAINTENANCE: "Manutenzione",
+        GENERAL: "Generale",
+      }[c] || c;
+    },
+
+    ledgerTypeLabel(t) {
+      return {
+        FUEL_ADVANCE: "Anticipo rifornimento",
+        PERSONAL_CONSUMPTION: "Consumo personale",
+        WORK_CONSUMPTION: "Consumo lavoro",
+        REIMBURSEMENT: "Rimborso ente",
+        SETTLEMENT_OUT: "Pag. inviato",
+        SETTLEMENT_IN: "Pag. ricevuto",
+        COMMON_FUND_DEPOSIT: "Cassa comune",
+        REVERSAL: "Storno",
+      }[t] || t;
+    },
+
+    roleLabel(r) {
+      return r === "admin" ? "Amministratore" : "Volontario";
     },
 
     statusBadge(st) {
@@ -281,6 +399,7 @@ window.scuApp = function(initialUser) {
         }
       } finally {
         this.loading = false;
+        this.initialLoading = false;
       }
     },
 
@@ -451,9 +570,12 @@ window.scuApp = function(initialUser) {
       if (!el || typeof Chart === "undefined") return;
       if (this.chartInstance) {
         this.chartInstance.destroy();
+        this.chartInstance = null;
       }
       const workKm = this.dashboard.charts?.km_split?.work || 0;
       const persKm = this.dashboard.charts?.km_split?.personal || 0;
+      if (workKm === 0 && persKm === 0) return;
+      const textColor = getComputedStyle(document.documentElement).getPropertyValue("--text-muted").trim() || "#475569";
       this.chartInstance = new Chart(el, {
         type: "doughnut",
         data: {
@@ -463,7 +585,12 @@ window.scuApp = function(initialUser) {
         options: {
           responsive: true,
           maintainAspectRatio: false,
-          plugins: { legend: { position: "bottom" } },
+          plugins: {
+            legend: {
+              position: "bottom",
+              labels: { color: textColor, usePointStyle: true, padding: 14 },
+            },
+          },
         },
       });
     },
@@ -535,6 +662,14 @@ window.scuApp = function(initialUser) {
 
     openStopTripModal(trip) {
       const seg = trip.segments[trip.segments.length - 1];
+      this.stopTripTarget = {
+        id: trip.id,
+        driver_id: trip.driver_id || this.user.id,
+        driver_name: trip.driver_name || this.user.full_name,
+        origin: seg ? seg.origin : "",
+        destination: seg ? seg.destination : "",
+        start_odometer: seg ? Number(seg.start_odometer) : Number(trip.start_odometer),
+      };
       this.stopForm = {
         trip_id: trip.id,
         current_odometer: seg ? seg.start_odometer : trip.start_odometer,
@@ -550,6 +685,13 @@ window.scuApp = function(initialUser) {
 
     openEndTripModal(trip) {
       const seg = trip.segments[trip.segments.length - 1];
+      this.endTripTarget = {
+        id: trip.id,
+        vehicle_label: `${trip.vehicle_name} (${trip.vehicle_plate})`,
+        start_odometer: Number(trip.start_odometer),
+        seg_start_odometer: seg ? Number(seg.start_odometer) : Number(trip.start_odometer),
+        route: seg ? `${seg.origin} → ${seg.destination}` : "",
+      };
       this.endForm = {
         trip_id: trip.id,
         end_odometer: seg ? seg.start_odometer : trip.start_odometer,
@@ -690,6 +832,27 @@ window.scuApp = function(initialUser) {
     removeEditTripSegment(idx) {
       if (this.editTripForm.segments.length <= 1) return;
       this.editTripForm.segments.splice(idx, 1);
+    },
+
+    onEditTripDriverChange() {
+      const drvId = Number(this.editTripForm.driver_id);
+      this.editTripForm.segments.forEach((seg) => {
+        seg.passenger_ids = (seg.passenger_ids || []).filter((id) => Number(id) !== drvId);
+      });
+    },
+
+    onRefuelVehicleChange() {
+      const v = this.dashboard.vehicles.find((x) => Number(x.id) === Number(this.refuelForm.vehicle_id));
+      if (v) {
+        this.refuelForm.odometer = v.current_odometer;
+      }
+    },
+
+    refuelPricePerLiter() {
+      const amt = Number(this.refuelForm.amount_eur);
+      const lit = Number(this.refuelForm.liters);
+      if (!amt || !lit || amt <= 0 || lit <= 0) return null;
+      return (amt / lit).toFixed(3);
     },
 
     openForceCloseModal(trip) {
@@ -908,12 +1071,36 @@ window.scuApp = function(initialUser) {
       this.modal = "photo";
     },
 
-    openMediaModal(item) {
+    openMediaModal(item, focusNotes = false) {
       this.photoModalError = "";
       this.photoModalUrl = this.photoSrc(item.id, item.url);
       this.photoModalMeta = { ...item };
       this.photoReviewNotes = item.review_notes || "";
+      this.photoFocusNotes = focusNotes;
       this.modal = "photo";
+      if (focusNotes) {
+        this.$nextTick(() => {
+          const inp = document.getElementById("photo-review-notes-input");
+          if (inp) inp.focus();
+        });
+      }
+    },
+
+    photoIndex() {
+      if (!this.photoModalMeta || !this.mediaItems.length) return -1;
+      return this.mediaItems.findIndex((m) => Number(m.id) === Number(this.photoModalMeta.id));
+    },
+
+    stepPhoto(delta) {
+      const idx = this.photoIndex();
+      if (idx < 0 || this.mediaItems.length < 2) return;
+      const nextIdx = (idx + delta + this.mediaItems.length) % this.mediaItems.length;
+      this.openMediaModal(this.mediaItems[nextIdx], false);
+    },
+
+    async resetMediaFilters() {
+      this.mediaFilters = { review_status: "", entity_type: "", vehicle_id: "", uploaded_by_id: "" };
+      await this.loadMedia();
     },
 
     photoSrc(mediaId, fallbackUrl = null) {
@@ -972,10 +1159,12 @@ window.scuApp = function(initialUser) {
     },
 
     async deleteMedia(m) {
+      if (this.busyActionKey) return;
       const title = m.context_title || `#${m.id}`;
       if (!confirm(`Eliminare definitivamente "${title}" anche dal disco?\nVerrà scollegato dal viaggio o rifornimento associato.`)) {
         return;
       }
+      this.busyActionKey = `media:${m.id}`;
       try {
         await window.SCUApi.request("DELETE", `/api/media/${m.id}`);
         if (this.modal === "photo" && this.photoModalMeta && Number(this.photoModalMeta.id) === Number(m.id)) {
@@ -985,6 +1174,8 @@ window.scuApp = function(initialUser) {
         await this.loadAll();
       } catch (err) {
         this.toast(err.message, "danger");
+      } finally {
+        this.busyActionKey = null;
       }
     },
 
@@ -1227,41 +1418,53 @@ window.scuApp = function(initialUser) {
     },
 
     async deleteTrip(t) {
+      if (this.busyActionKey) return;
       if (!confirm(`Eliminare definitivamente il Viaggio #${t.id} (${t.start_odometer} -> ${t.end_odometer ?? '...'} km)?\nI movimenti contabili collegati verranno stornati e i chilometri dell'auto ricalcolati.`)) {
         return;
       }
+      this.busyActionKey = `trip:${t.id}`;
       try {
         await window.SCUApi.request("DELETE", `/api/trips/${t.id}`);
         this.toast(`Viaggio #${t.id} eliminato`, "success");
         await this.loadAll();
       } catch (err) {
         this.toast(err.message, "danger");
+      } finally {
+        this.busyActionKey = null;
       }
     },
 
     async deleteRefuel(r) {
+      if (this.busyActionKey) return;
       if (!confirm(`Eliminare il rifornimento #${r.id} (${r.amount_eur} € a ${r.odometer} km)?\nI cicli carburante e i saldi verranno ricalcolati.`)) {
         return;
       }
+      this.busyActionKey = `refuel:${r.id}`;
       try {
         await window.SCUApi.request("DELETE", `/api/refuels/${r.id}`);
         this.toast(`Rifornimento #${r.id} eliminato`, "success");
         await this.loadAll();
       } catch (err) {
         this.toast(err.message, "danger");
+      } finally {
+        this.busyActionKey = null;
       }
     },
 
     async deleteIssue(iss) {
+      if (this.busyActionKey) return;
       if (!confirm(`Eliminare la segnalazione #${iss.id}?`)) {
         return;
       }
+      this.busyActionKey = `issue:${iss.id}`;
       try {
         await window.SCUApi.request("DELETE", `/api/issues/${iss.id}`);
         this.toast("Segnalazione eliminata", "success");
         await this.loadAll();
       } catch (err) {
         this.toast(err.message, "danger");
+      } finally {
+        this.busyActionKey = null;
       }
     },
 
@@ -1410,6 +1613,10 @@ window.scuApp = function(initialUser) {
     },
 
     async submitSettlement() {
+      if (Number(this.settlementForm.from_user_id) === Number(this.settlementForm.to_user_id)) {
+        this.toast("Seleziona due volontari diversi per registrare un pareggiamento", "danger");
+        return;
+      }
       this.submitting = true;
       try {
         await window.SCUApi.request("POST", "/api/accounting/settlements", {
@@ -1476,6 +1683,8 @@ window.scuApp = function(initialUser) {
     },
 
     async toggleUserActive(u) {
+      if (this.busyActionKey) return;
+      this.busyActionKey = `user:${u.id}`;
       try {
         const action = u.is_active ? "deactivate" : "reactivate";
         await window.SCUApi.request("POST", `/api/users/${u.id}/${action}`);
@@ -1483,6 +1692,8 @@ window.scuApp = function(initialUser) {
         await this.loadAll();
       } catch (err) {
         this.toast(err.message, "danger");
+      } finally {
+        this.busyActionKey = null;
       }
     },
 
@@ -1516,25 +1727,33 @@ window.scuApp = function(initialUser) {
     },
 
     async deleteOrArchiveVehicle(v) {
+      if (this.busyActionKey) return;
       if (!confirm(`Rimuovere il veicolo "${v.name}" (${v.plate})?\nSe ha viaggi o rifornimenti registrati verrà archiviato preservando lo storico.`)) {
         return;
       }
+      this.busyActionKey = `veh:${v.id}`;
       try {
         const res = await window.SCUApi.request("DELETE", `/api/vehicles/${v.id}`);
         this.toast(res.mode === "deleted" ? "Veicolo eliminato" : "Veicolo archiviato (storico preservato)", "success");
         await this.loadAll();
       } catch (err) {
         this.toast(err.message, "danger");
+      } finally {
+        this.busyActionKey = null;
       }
     },
 
     async restoreVehicle(v) {
+      if (this.busyActionKey) return;
+      this.busyActionKey = `vehRestore:${v.id}`;
       try {
         await window.SCUApi.request("POST", `/api/vehicles/${v.id}/restore`);
         this.toast("Veicolo ripristinato nella flotta attiva", "success");
         await this.loadAll();
       } catch (err) {
         this.toast(err.message, "danger");
+      } finally {
+        this.busyActionKey = null;
       }
     },
 
@@ -1599,9 +1818,11 @@ window.scuApp = function(initialUser) {
     },
 
     async deleteOrArchiveBudget(b) {
+      if (this.busyActionKey) return;
       if (!confirm(`Rimuovere il profilo gruppo "${b.name}"? Se ha movimenti collegati verrà archiviato.`)) {
         return;
       }
+      this.busyActionKey = `budget:${b.id}`;
       try {
         const res = await window.SCUApi.request("DELETE", `/api/budgets/${b.id}`);
         if (String(this.activeBudgetId) === String(b.id)) {
@@ -1613,6 +1834,8 @@ window.scuApp = function(initialUser) {
         await this.loadAll();
       } catch (err) {
         this.toast(err.message, "danger");
+      } finally {
+        this.busyActionKey = null;
       }
     },
 
@@ -1698,11 +1921,14 @@ window.scuApp = function(initialUser) {
     },
 
     async saveSettings() {
+      this.submitting = true;
       try {
         await window.SCUApi.request("PUT", "/api/admin/settings", { settings: this.settingsData });
         this.toast("Impostazioni salvate", "success");
       } catch (err) {
         this.toast(err.message, "danger");
+      } finally {
+        this.submitting = false;
       }
     },
 

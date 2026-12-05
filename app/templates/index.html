@@ -1,29 +1,32 @@
 {% extends "base.html" %}
 {% block title %}{{ app_name }}{% endblock %}
 {% block body %}
-<div class="app-shell" x-data='scuApp({{ current_user | tojson }})' x-init="init()" x-cloak>
+<div class="app-shell" x-data='scuApp({{ current_user | tojson }})' x-init="init()" @keydown.window="handleKeydown($event)" x-cloak>
 
   <!-- Toast stack -->
-  <div class="toast-stack">
+  <div class="toast-stack" role="status" aria-live="polite">
     <template x-for="t in toasts" :key="t.id">
-      <div class="toast" :class="'alert-' + t.type" x-text="t.message"></div>
+      <div class="toast" :class="'alert-' + t.type">
+        <span :class="'text-' + (t.type === 'danger' ? 'danger' : (t.type === 'warning' ? 'warning' : (t.type === 'success' ? 'success' : 'muted')))" x-html="icon(toastIcon(t.type), 16)"></span>
+        <span class="toast-msg" x-text="t.message"></span>
+        <button type="button" class="toast-close" aria-label="Chiudi notifica" @click="dismissToast(t.id)" x-html="icon('x', 14)"></button>
+      </div>
     </template>
   </div>
 
   <!-- Sidebar Desktop -->
   <aside class="sidebar">
     <div class="brand-banner-wrap">
-      <img src="/static/icons/fleetbook-banner.png" alt="{{ app_name }}" class="brand-banner-img" />
-      <div class="brand-org-line">{{ org_name }}</div>
+      <img src="/static/icons/fleetbook-banner.png?v=6" alt="{{ app_name }}" class="brand-banner-img" />
     </div>
 
     <!-- Selettore Profilo Gruppo (stile Actual Budget) -->
     <div class="budget-switcher-box">
       <div class="budget-switcher-head">
-        <span class="budget-switcher-label">Profilo Gruppo</span>
-        <button type="button" class="btn btn-sm" style="padding:2px 7px; font-size:11px;" x-show="isAdmin" @click="openBudgetModal()" :title="`Crea ${nextGroupDefaultName()}`" x-text="`+ ${nextGroupDefaultName()}`"></button>
+        <label class="budget-switcher-label" for="sidebar-budget-select">Profilo Gruppo</label>
+        <button type="button" class="btn btn-xs" x-show="isAdmin" @click="openBudgetModal()" :title="`Crea ${nextGroupDefaultName()}`" x-text="`+ ${nextGroupDefaultName()}`"></button>
       </div>
-      <select class="select" style="padding:7px 9px; font-size:12px;" x-model="activeBudgetId" @change="selectActiveBudget($event.target.value)">
+      <select id="sidebar-budget-select" class="select" style="padding:7px 9px; font-size:12px;" x-model="activeBudgetId" @change="selectActiveBudget($event.target.value)">
         <option value="">Tutti i gruppi (Flotta)</option>
         <template x-for="b in budgets.filter(x => x.is_active)" :key="b.id">
           <option :value="String(b.id)" x-text="`${b.name}${b.vehicle_id ? ' • ' + b.vehicle_name : ''}`"></option>
@@ -36,13 +39,13 @@
         <div class="mt-2" style="font-size:11px;">
           <div class="flex items-center justify-between gap-2">
             <span class="text-muted" x-text="activeBudget.vehicle_id ? activeBudget.vehicle_name : 'Tutta la flotta'"></span>
-            <strong x-text="`${(activeBudget.member_ids || []).length} membri`"></strong>
+            <strong class="tabular" x-text="`${(activeBudget.member_ids || []).length} membri`"></strong>
           </div>
           <template x-if="Number(activeBudget.effective_budget_eur) > 0">
             <div class="mt-2">
               <div class="flex items-center justify-between">
                 <span class="text-muted">Residuo</span>
-                <strong :class="Number(activeBudget.remaining_eur) < 0 ? 'text-danger' : 'text-success'" x-text="fmtEur(activeBudget.remaining_eur)"></strong>
+                <strong class="tabular" :class="Number(activeBudget.remaining_eur) < 0 ? 'text-danger' : 'text-success'" x-text="fmtEur(activeBudget.remaining_eur)"></strong>
               </div>
               <div class="budget-progress">
                 <div class="budget-progress-bar" :style="`width:${Math.min(100, Math.max(0, Number(activeBudget.usage_pct || 0)))}%;`"></div>
@@ -50,7 +53,7 @@
             </div>
           </template>
           <div class="flex gap-2 mt-2" x-show="isAdmin">
-            <button type="button" class="btn btn-sm" style="flex:1; padding:4px 6px; font-size:11px;" @click="openBudgetModal(activeBudget)">
+            <button type="button" class="btn btn-xs" style="flex:1;" @click="openBudgetModal(activeBudget)">
               <span x-html="icon('edit', 12)"></span><span>Rinomina / Modifica</span>
             </button>
           </div>
@@ -58,51 +61,60 @@
       </template>
     </div>
 
-    <div class="nav-list">
-      <button class="nav-item" :class="{active: tab==='dashboard'}" @click="switchTab('dashboard')">
+    <nav class="nav-list" aria-label="Navigazione principale">
+      <button type="button" class="nav-item" :class="{active: tab==='dashboard'}" :aria-current="tab==='dashboard' ? 'page' : false" @click="switchTab('dashboard')">
         <span x-html="icon('home')"></span><span>Dashboard</span>
       </button>
-      <button class="nav-item" :class="{active: tab==='fleet'}" @click="switchTab('fleet')">
+      <button type="button" class="nav-item" :class="{active: tab==='fleet'}" :aria-current="tab==='fleet' ? 'page' : false" @click="switchTab('fleet')">
         <span x-html="icon('car')"></span><span>Flotta</span>
       </button>
-      <button class="nav-item" :class="{active: tab==='trips'}" @click="switchTab('trips')">
+      <button type="button" class="nav-item" :class="{active: tab==='trips'}" :aria-current="tab==='trips' ? 'page' : false" @click="switchTab('trips')">
         <span x-html="icon('route')"></span><span>Viaggi</span>
       </button>
-      <button class="nav-item" :class="{active: tab==='refuels'}" @click="switchTab('refuels')">
+      <button type="button" class="nav-item" :class="{active: tab==='refuels'}" :aria-current="tab==='refuels' ? 'page' : false" @click="switchTab('refuels')">
         <span x-html="icon('fuel')"></span><span>Rifornimenti</span>
       </button>
-      <button class="nav-item" :class="{active: tab==='photos'}" @click="switchTab('photos')">
+      <button type="button" class="nav-item" :class="{active: tab==='photos'}" :aria-current="tab==='photos' ? 'page' : false" @click="switchTab('photos')">
         <span x-html="icon('camera')"></span><span>Revisione Foto</span>
         <span class="badge badge-warning" style="margin-left:auto;" x-show="mediaCounts.pending > 0" x-text="mediaCounts.pending"></span>
       </button>
-      <button class="nav-item" :class="{active: tab==='accounting'}" @click="switchTab('accounting')">
+      <button type="button" class="nav-item" :class="{active: tab==='accounting'}" :aria-current="tab==='accounting' ? 'page' : false" @click="switchTab('accounting')">
         <span x-html="icon('wallet')"></span><span>Contabilità</span>
       </button>
-      <button class="nav-item" :class="{active: tab==='reports'}" @click="switchTab('reports')">
+      <button type="button" class="nav-item" :class="{active: tab==='reports'}" :aria-current="tab==='reports' ? 'page' : false" @click="switchTab('reports')">
         <span x-html="icon('file')"></span><span>Report</span>
       </button>
-      <button class="nav-item" :class="{active: tab==='issues'}" @click="switchTab('issues')">
+      <button type="button" class="nav-item" :class="{active: tab==='issues'}" :aria-current="tab==='issues' ? 'page' : false" @click="switchTab('issues')">
         <span x-html="icon('wrench')"></span><span>Manutenzione</span>
       </button>
       <template x-if="isAdmin">
         <div>
           <div class="nav-section-label">Amministrazione</div>
-          <button class="nav-item" :class="{active: tab==='admin'}" @click="switchTab('admin')">
+          <button type="button" class="nav-item" :class="{active: tab==='admin'}" :aria-current="tab==='admin' ? 'page' : false" @click="switchTab('admin')">
             <span x-html="icon('users')"></span><span>Utenti &amp; Audit</span>
           </button>
         </div>
       </template>
-      <button class="nav-item" :class="{active: tab==='profile'}" @click="switchTab('profile')">
+      <div class="nav-section-label">Account</div>
+      <button type="button" class="nav-item" :class="{active: tab==='profile'}" :aria-current="tab==='profile' ? 'page' : false" @click="switchTab('profile')">
         <span x-html="icon('settings')"></span><span>Profilo &amp; Offline</span>
       </button>
-    </div>
+    </nav>
 
-    <div style="margin-top:auto; padding-top:14px; border-top:1px solid var(--border); font-size:12px;">
-      <div style="font-weight:600;" x-text="user.full_name"></div>
-      <div class="text-muted" x-text="user.email" style="word-break:break-all;"></div>
-      <div class="mt-2 flex items-center justify-between">
+    <div class="sidebar-footer">
+      <div class="sidebar-user-row">
+        <div class="user-avatar" x-text="userInitials(user.full_name)"></div>
+        <div style="min-width:0; flex:1;">
+          <div style="font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" x-text="user.full_name"></div>
+          <div class="text-muted" style="font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" x-text="user.email"></div>
+        </div>
+      </div>
+      <div class="flex items-center justify-between">
         <span class="badge" :class="isAdmin ? 'badge-info' : 'badge-neutral'" x-text="isAdmin ? 'Amministratore' : 'Volontario'"></span>
-        <span class="badge" :class="online ? 'badge-success' : 'badge-warning'" x-text="online ? 'Online' : 'Offline'"></span>
+        <span class="badge" :class="online ? 'badge-success' : 'badge-danger'">
+          <span class="status-dot" :class="online ? 'status-dot-success' : 'status-dot-danger'"></span>
+          <span x-text="online ? 'Online' : 'Offline'"></span>
+        </span>
       </div>
     </div>
   </aside>
@@ -110,16 +122,20 @@
   <!-- Area Principale -->
   <div class="main-area">
     <header class="topbar">
-      <div class="flex items-center gap-2">
+      <div class="topbar-left">
         <span class="topbar-mobile-brand"><img src="/static/icons/icon-192.png" alt="{{ app_name }}" /></span>
-        <strong style="font-size:15px;" x-text="({dashboard:'Dashboard',fleet:'Flotta Veicoli',trips:'Registro Viaggi',refuels:'Rifornimenti & Cicli',photos:'Galleria & Revisione Foto',accounting:'Contabilità & Saldi',reports:'Report & Esportazioni',issues:'Segnalazioni & Manutenzione',admin:'Amministrazione & Audit',profile:'Profilo, Tema & Offline'})[tab]"></strong>
-        <span class="badge" :class="online ? 'badge-success' : 'badge-danger'" x-text="online ? 'Connesso' : 'Offline'"></span>
+        <strong class="topbar-title" x-text="({dashboard:'Dashboard',fleet:'Flotta Veicoli',trips:'Registro Viaggi',refuels:'Rifornimenti & Cicli',photos:'Revisione Foto',accounting:'Contabilità & Saldi',reports:'Report & PDF',issues:'Manutenzione',admin:'Amministrazione',profile:'Profilo & Offline'})[tab]"></strong>
+        <span class="online-pill-mobile-dot status-dot" :class="online ? 'status-dot-success' : 'status-dot-danger'" x-show="online" title="Connesso"></span>
+        <span class="badge badge-success online-pill-desktop" x-show="online">
+          <span class="status-dot status-dot-success"></span><span>Connesso</span>
+        </span>
+        <span class="badge badge-danger" x-show="!online">Offline</span>
         <template x-if="outbox.filter(i => i.status !== 'SYNCED').length > 0">
-          <button class="btn btn-sm btn-warning" @click="syncNow()" x-text="`Coda: ${outbox.filter(i => i.status !== 'SYNCED').length}`"></button>
+          <button type="button" class="btn btn-xs btn-warning" @click="syncNow()" x-text="`Coda: ${outbox.filter(i => i.status !== 'SYNCED').length}`"></button>
         </template>
       </div>
-      <div class="flex items-center gap-2">
-        <select class="select topbar-budget-select" x-show="budgets.length > 0 || isAdmin" x-model="activeBudgetId" @change="selectActiveBudget($event.target.value)" title="Profilo Gruppo">
+      <div class="topbar-right">
+        <select aria-label="Profilo Gruppo attivo" class="select topbar-budget-select" x-show="budgets.length > 0 || isAdmin" x-model="activeBudgetId" @change="selectActiveBudget($event.target.value)" title="Profilo Gruppo">
           <option value="">Tutti i gruppi</option>
           <template x-for="b in budgets.filter(x => x.is_active)" :key="b.id">
             <option :value="String(b.id)" x-text="b.name"></option>
@@ -128,14 +144,14 @@
             <option value="__NEW__" x-text="`+ ${nextGroupDefaultName()}...`"></option>
           </template>
         </select>
-        <button class="btn btn-sm" @click="switchTab('photos')" title="Galleria e revisione foto">
+        <button type="button" class="btn btn-sm topbar-mobile-only" @click="switchTab('photos')" aria-label="Galleria e revisione foto" title="Galleria e revisione foto">
           <span x-html="icon('camera', 15)"></span>
           <span class="badge badge-warning" style="padding:1px 5px; font-size:10px;" x-show="mediaCounts.pending > 0" x-text="mediaCounts.pending"></span>
         </button>
         <template x-if="installPrompt">
-          <button class="btn btn-sm btn-primary" @click="installPWA()">Installa App</button>
+          <button type="button" class="btn btn-sm btn-primary" @click="installPWA()">Installa</button>
         </template>
-        <button class="btn btn-sm" @click="loadAll()" title="Aggiorna dati">
+        <button type="button" class="btn btn-sm btn-icon" :class="{'is-spinning': loading}" @click="loadAll()" aria-label="Aggiorna dati" title="Aggiorna dati">
           <span x-html="icon('refresh', 15)"></span>
         </button>
       </div>
@@ -151,223 +167,260 @@
               <span class="badge badge-info">Profilo Gruppo</span>
               <strong style="font-size:15px;" x-text="activeBudget.name"></strong>
               <span class="badge badge-neutral" x-text="activeBudget.vehicle_id ? `${activeBudget.vehicle_name}${activeBudget.vehicle_plate ? ' (' + activeBudget.vehicle_plate + ')' : ''}` : 'Tutta la flotta'"></span>
-              <span class="badge badge-success" x-text="`${(activeBudget.member_ids || []).length} volontari`"></span>
+              <span class="badge badge-success tabular" x-text="`${(activeBudget.member_ids || []).length} volontari`"></span>
             </div>
-            <div class="text-muted mt-2" style="font-size:12px;">
+            <div class="text-muted mt-1" style="font-size:12px;">
               <span x-show="activeBudget.member_names && activeBudget.member_names.length > 0">Membri: <strong x-text="activeBudget.member_names.join(', ')"></strong> • </span>
-              Spesa tracciata: <strong x-text="fmtEur(activeBudget.spent_eur)"></strong>
+              Spesa tracciata: <strong class="tabular" x-text="fmtEur(activeBudget.spent_eur)"></strong>
               <template x-if="Number(activeBudget.effective_budget_eur) > 0">
-                <span> • Plafond: <strong x-text="fmtEur(activeBudget.effective_budget_eur)"></strong> • Residuo: <strong :class="Number(activeBudget.remaining_eur) < 0 ? 'text-danger' : 'text-success'" x-text="fmtEur(activeBudget.remaining_eur)"></strong> (<span x-text="activeBudget.usage_pct + '%'"></span>)</span>
+                <span> • Plafond: <strong class="tabular" x-text="fmtEur(activeBudget.effective_budget_eur)"></strong> • Residuo: <strong class="tabular" :class="Number(activeBudget.remaining_eur) < 0 ? 'text-danger' : 'text-success'" x-text="fmtEur(activeBudget.remaining_eur)"></strong> (<span class="tabular" x-text="activeBudget.usage_pct + '%'"></span>)</span>
               </template>
+              <span> • Filtro attivo su Viaggi, Rifornimenti e Report</span>
             </div>
           </div>
           <div class="flex gap-2 wrap">
-            <button class="btn btn-sm" x-show="isAdmin" @click="openBudgetModal(activeBudget)">Rinomina / Modifica</button>
-            <button class="btn btn-sm btn-primary" @click="downloadActiveBudgetStatementPdf()">Estratto Conto PDF</button>
-            <button class="btn btn-sm" @click="selectActiveBudget('')">Tutti i gruppi</button>
+            <button type="button" class="btn btn-sm" x-show="isAdmin" @click="openBudgetModal(activeBudget)">Rinomina / Modifica</button>
+            <button type="button" class="btn btn-sm btn-primary" @click="downloadActiveBudgetStatementPdf()">Estratto Conto PDF</button>
+            <button type="button" class="btn btn-sm" @click="selectActiveBudget('')">Tutti i gruppi</button>
           </div>
         </div>
       </template>
 
       <!-- TAB: DASHBOARD -->
       <section x-show="tab==='dashboard'">
-        <!-- Avvisi critici / operativi -->
-        <template x-if="dashboard.alerts && dashboard.alerts.length > 0">
-          <div class="mb-4" style="display:flex; flex-direction:column; gap:8px;">
-            <template x-for="(al, idx) in dashboard.alerts" :key="idx">
-              <div class="alert" :class="al.severity==='CRITICAL' ? 'alert-danger' : (al.severity==='WARNING' ? 'alert-warning' : 'alert-info')">
-                <span x-html="icon('alert', 18)"></span>
-                <div>
-                  <strong x-text="al.title"></strong>
-                  <div class="text-muted" style="font-size:12px;" x-text="al.detail"></div>
-                </div>
-              </div>
-            </template>
-          </div>
-        </template>
-
-        <!-- Cockpit Viaggi Attivi -->
-        <template x-if="dashboard.active_trips && dashboard.active_trips.length > 0">
-          <div class="card mb-4" style="border-color: var(--primary); background: color-mix(in srgb, var(--primary-soft) 50%, var(--bg-elevated));">
-            <div class="card-header">
-              <div>
-                <h2 class="card-title">Viaggio in Corso</h2>
-                <div class="card-sub">Usa "TAPPA / CAMBIO PASSEGGERI" per dividere il tragitto in segmenti indipendenti</div>
-              </div>
-              <span class="badge badge-info">In movimento</span>
+        <!-- Skeleton iniziale prima del primo fetch -->
+        <template x-if="initialLoading">
+          <div class="stack mb-4">
+            <div class="grid-2">
+              <div class="card stack-sm"><div class="skeleton-line" style="width:45%;"></div><div class="skeleton-line" style="width:70%;"></div><div class="skeleton-line" style="width:35%;"></div></div>
+              <div class="card stack-sm"><div class="skeleton-line" style="width:50%;"></div><div class="skeleton-line" style="width:65%;"></div><div class="skeleton-line" style="width:40%;"></div></div>
             </div>
-            <template x-for="at in dashboard.active_trips" :key="at.id">
-              <div class="card mb-2" style="padding:14px;">
-                <div class="flex items-center justify-between wrap gap-2">
-                  <div>
-                    <strong x-text="`${at.vehicle_name} (${at.vehicle_plate})`"></strong>
-                    <div class="text-muted" style="font-size:12px;">
-                      Guidatore: <span x-text="at.driver_name"></span> • Avviato da <span x-text="tripDuration(at.started_at)"></span>
-                    </div>
-                  </div>
-                  <div class="flex gap-2 wrap" x-show="at.driver_id === user.id || isAdmin">
-                    <button class="btn btn-sm btn-primary" @click="openStopTripModal(at)">TAPPA / CAMBIO PASSEGGERI</button>
-                    <button class="btn btn-sm btn-warning" @click="openEndTripModal(at)">Termina viaggio</button>
-                    <button class="btn btn-sm" @click="openCancelTripModal(at)">Annulla</button>
-                  </div>
-                </div>
-                <template x-for="seg in at.segments.filter(s => s.status==='ACTIVE')" :key="seg.id">
-                  <div class="mt-2 text-muted" style="font-size:12px;">
-                    Segmento #<span x-text="seg.segment_index"></span>:
-                    <strong x-text="seg.origin"></strong> → <strong x-text="seg.destination"></strong>
-                    • <span class="badge badge-neutral" x-text="seg.trip_type==='WORK' ? 'LAVORO' : 'PERSONALE'"></span>
-                    • Km iniziali: <strong x-text="seg.start_odometer"></strong>
-                    <span x-show="seg.passenger_names.length || seg.driver_name"> • A bordo: <span x-text="formatSegmentOccupants(seg)"></span></span>
-                  </div>
-                </template>
-              </div>
-            </template>
+            <div class="kpi-grid">
+              <div class="card stack-sm"><div class="skeleton-line" style="width:60%;"></div><div class="skeleton-line" style="height:24px; width:50%;"></div></div>
+              <div class="card stack-sm"><div class="skeleton-line" style="width:60%;"></div><div class="skeleton-line" style="height:24px; width:50%;"></div></div>
+              <div class="card stack-sm"><div class="skeleton-line" style="width:60%;"></div><div class="skeleton-line" style="height:24px; width:50%;"></div></div>
+              <div class="card stack-sm"><div class="skeleton-line" style="width:60%;"></div><div class="skeleton-line" style="height:24px; width:50%;"></div></div>
+            </div>
           </div>
         </template>
 
-        <!-- Card Veicoli -->
-        <div class="flex items-center justify-between mb-3 wrap gap-2">
-          <h2 style="font-size:16px; margin:0;">Veicoli Condivisi</h2>
-          <div class="flex gap-2 wrap">
-            <template x-if="isAdmin">
-              <button class="btn btn-sm" @click="openVehicleModal()">+ Aggiungi veicolo</button>
-            </template>
-            <button class="btn btn-sm" @click="openRetroTripModal()">+ Viaggio a posteriori</button>
-          </div>
-        </div>
-        <div class="grid-2 mb-4">
-          <template x-for="v in orderedDashboardVehicles()" :key="v.id">
-            <div class="card" :class="activeBudget && Number(activeBudget.vehicle_id) === Number(v.id) ? 'vehicle-card-group' : ''">
-              <div class="card-header">
-                <div>
-                  <div class="flex items-center gap-2 wrap">
-                    <h3 class="card-title" x-text="v.name"></h3>
-                    <span class="badge badge-info" x-show="activeBudget && Number(activeBudget.vehicle_id) === Number(v.id)" x-text="`Auto ${activeBudget.name}`"></span>
-                    <span class="badge badge-neutral" x-show="activeBudget && activeBudget.vehicle_id && Number(activeBudget.vehicle_id) !== Number(v.id)">Altro gruppo</span>
-                  </div>
-                  <div class="card-sub" x-text="`${v.make} ${v.model} • Targa ${v.plate}`"></div>
-                </div>
-                <span class="badge" :class="statusBadge(v.status).cls" x-text="statusBadge(v.status).label"></span>
-              </div>
-              <div class="grid-2" style="gap:10px; font-size:13px;">
-                <div>
-                  <div class="kpi-label">Chilometraggio</div>
-                  <div style="font-weight:700; font-size:18px;" x-text="v.current_odometer.toLocaleString('it-IT') + ' km'"></div>
-                </div>
-                <div>
-                  <div class="kpi-label">Ultimo rifornimento</div>
-                  <div x-text="v.last_refuel ? `${v.last_refuel.amount_eur} € (${v.last_refuel.odometer} km)` : 'Nessuno'"></div>
-                </div>
-              </div>
-              <template x-if="v.active_trip">
-                <div class="alert alert-info mt-3" style="padding:8px 10px;">
+        <div x-show="!initialLoading">
+          <!-- Avvisi critici / operativi -->
+          <template x-if="dashboard.alerts && dashboard.alerts.length > 0">
+            <div class="stack-sm mb-4">
+              <template x-for="(al, idx) in dashboard.alerts" :key="idx">
+                <div class="alert" :class="al.severity==='CRITICAL' ? 'alert-danger' : (al.severity==='WARNING' ? 'alert-warning' : 'alert-info')">
+                  <span x-html="icon('alert', 18)"></span>
                   <div>
-                    In uso da <strong x-text="v.active_trip.driver_name"></strong> • Durata: <span x-text="tripDuration(v.active_trip.started_at)"></span>
+                    <strong x-text="al.title"></strong>
+                    <div class="text-muted" style="font-size:12px;" x-text="al.detail"></div>
                   </div>
                 </div>
               </template>
-              <div class="flex gap-2 wrap mt-4">
-                <button class="btn btn-primary btn-sm" :disabled="v.status !== 'AVAILABLE'" @click="openStartTripModal(v)">Inizia viaggio</button>
-                <button class="btn btn-sm" @click="tripFilters.vehicle_id = String(v.id); switchTab('trips')">Storico</button>
-                <button class="btn btn-sm" @click="openVehicleDetail(v.id)">Dettagli</button>
-                <button class="btn btn-sm" @click="openRefuelModal(v)">Rifornimento</button>
-                <button class="btn btn-sm btn-warning" x-show="isAdmin && v.current_odometer === 0 && !v.last_trip" @click="openVehicleModal(v)">Imposta km iniziali</button>
+            </div>
+          </template>
+
+          <!-- Cockpit Viaggi Attivi -->
+          <template x-if="dashboard.active_trips && dashboard.active_trips.length > 0">
+            <div class="card mb-4" style="border-color: var(--primary); background: color-mix(in srgb, var(--primary-soft) 50%, var(--bg-elevated));">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Viaggio in Corso</h2>
+                  <div class="card-sub">Usa "Tappa / Cambio passeggeri" per dividere il tragitto in segmenti indipendenti</div>
+                </div>
+                <span class="badge badge-info"><span class="status-dot status-dot-info"></span><span>In movimento</span></span>
+              </div>
+              <template x-for="at in dashboard.active_trips" :key="at.id">
+                <div class="card mb-2" style="padding:14px;">
+                  <div class="flex items-center justify-between wrap gap-2">
+                    <div>
+                      <div class="flex items-center gap-2 wrap">
+                        <strong x-text="at.vehicle_name"></strong>
+                        <span class="plate-badge" x-text="at.vehicle_plate"></span>
+                      </div>
+                      <div class="text-muted mt-1" style="font-size:12px;">
+                        Guidatore: <span x-text="at.driver_name"></span> • Avviato da <span x-text="tripDuration(at.started_at)"></span>
+                      </div>
+                    </div>
+                    <div class="flex gap-2 wrap" x-show="at.driver_id === user.id || isAdmin">
+                      <button type="button" class="btn btn-sm btn-primary" @click="openStopTripModal(at)"><span x-html="icon('route', 14)"></span><span>Tappa / Cambio passeggeri</span></button>
+                      <button type="button" class="btn btn-sm btn-warning" @click="openEndTripModal(at)">Termina viaggio</button>
+                      <button type="button" class="btn btn-sm" @click="openCancelTripModal(at)">Annulla</button>
+                    </div>
+                  </div>
+                  <template x-for="seg in at.segments.filter(s => s.status==='ACTIVE')" :key="seg.id">
+                    <div class="mt-2 text-muted" style="font-size:12px;">
+                      Segmento #<span x-text="seg.segment_index"></span>:
+                      <strong x-text="seg.origin"></strong> → <strong x-text="seg.destination"></strong>
+                      • <span class="badge badge-neutral" x-text="tripTypeLabel(seg.trip_type)"></span>
+                      • Km iniziali: <strong class="tabular" x-text="seg.start_odometer"></strong>
+                      <span x-show="seg.passenger_names.length || seg.driver_name"> • A bordo: <span x-text="formatSegmentOccupants(seg)"></span></span>
+                    </div>
+                  </template>
+                </div>
+              </template>
+            </div>
+          </template>
+
+          <!-- Card Veicoli -->
+          <div class="section-header">
+            <h2 class="section-title">Veicoli Condivisi</h2>
+            <div class="flex gap-2 wrap">
+              <template x-if="isAdmin">
+                <button type="button" class="btn btn-sm" @click="openVehicleModal()">+ Aggiungi veicolo</button>
+              </template>
+              <button type="button" class="btn btn-sm" @click="openRetroTripModal()">+ Viaggio a posteriori</button>
+            </div>
+          </div>
+          <template x-if="orderedDashboardVehicles().length === 0">
+            <div class="card empty-state mb-4">Nessun veicolo attivo configurato nella flotta.</div>
+          </template>
+          <div class="grid-2 mb-4" x-show="orderedDashboardVehicles().length > 0">
+            <template x-for="v in orderedDashboardVehicles()" :key="v.id">
+              <div class="card" :class="activeBudget && Number(activeBudget.vehicle_id) === Number(v.id) ? 'vehicle-card-group' : ''">
+                <div class="card-header">
+                  <div>
+                    <div class="flex items-center gap-2 wrap">
+                      <h3 class="card-title" x-text="v.name"></h3>
+                      <span class="plate-badge" x-text="v.plate"></span>
+                      <span class="badge badge-info" x-show="activeBudget && Number(activeBudget.vehicle_id) === Number(v.id)" x-text="`Auto ${activeBudget.name}`"></span>
+                      <span class="badge badge-neutral" x-show="activeBudget && activeBudget.vehicle_id && Number(activeBudget.vehicle_id) !== Number(v.id)">Altro gruppo</span>
+                    </div>
+                    <div class="card-sub" x-text="`${v.make} ${v.model}`"></div>
+                  </div>
+                  <span class="badge" :class="statusBadge(v.status).cls" x-text="statusBadge(v.status).label"></span>
+                </div>
+                <div class="grid-2" style="gap:10px; font-size:13px;">
+                  <div>
+                    <div class="kpi-label">Chilometraggio</div>
+                    <div class="tabular" style="font-weight:700; font-size:18px;" x-text="v.current_odometer.toLocaleString('it-IT') + ' km'"></div>
+                  </div>
+                  <div>
+                    <div class="kpi-label">Ultimo rifornimento</div>
+                    <div class="tabular" x-text="v.last_refuel ? `${v.last_refuel.amount_eur} € (${v.last_refuel.odometer.toLocaleString('it-IT')} km)` : 'Nessuno'"></div>
+                  </div>
+                </div>
+                <template x-if="v.active_trip">
+                  <div class="alert alert-info mt-3" style="padding:8px 10px;">
+                    <div>
+                      In uso da <strong x-text="v.active_trip.driver_name"></strong> • Durata: <span x-text="tripDuration(v.active_trip.started_at)"></span>
+                    </div>
+                  </div>
+                </template>
+                <div class="flex gap-2 wrap mt-4">
+                  <button type="button" class="btn btn-primary btn-sm" :disabled="v.status !== 'AVAILABLE'" @click="openStartTripModal(v)">Inizia viaggio</button>
+                  <button type="button" class="btn btn-sm" @click="tripFilters.vehicle_id = String(v.id); switchTab('trips')">Storico</button>
+                  <button type="button" class="btn btn-sm" @click="openVehicleDetail(v.id)">Dettagli</button>
+                  <button type="button" class="btn btn-sm" @click="openRefuelModal(v)">Rifornimento</button>
+                  <button type="button" class="btn btn-sm btn-warning" x-show="isAdmin && v.current_odometer === 0 && !v.last_trip" @click="openVehicleModal(v)">Imposta km iniziali</button>
+                </div>
+              </div>
+            </template>
+          </div>
+
+          <!-- Riepilogo Personale -->
+          <div class="section-header">
+            <h2 class="section-title">Il Tuo Riepilogo</h2>
+          </div>
+          <div class="kpi-grid mb-4">
+            <div class="card">
+              <div class="kpi-label">Saldo Netto</div>
+              <div class="kpi-value" :class="Number(dashboard.personal_summary.net_balance) >= 0 ? 'text-success' : 'text-danger'" x-text="fmtEur(dashboard.personal_summary.net_balance)"></div>
+              <div class="hint" x-text="Number(dashboard.personal_summary.net_balance) >= 0 ? 'Credito verso il gruppo' : 'Debito da pareggiare'"></div>
+            </div>
+            <div class="card">
+              <div class="kpi-label">Km Personali</div>
+              <div class="kpi-value" x-text="(dashboard.personal_summary.personal_km || 0).toLocaleString('it-IT') + ' km'"></div>
+              <div class="hint tabular" x-text="'Consumo: ' + fmtEur(dashboard.personal_summary.personal_consumed)"></div>
+            </div>
+            <div class="card">
+              <div class="kpi-label">Km Lavorativi</div>
+              <div class="kpi-value" x-text="(dashboard.personal_summary.work_km || 0).toLocaleString('it-IT') + ' km'"></div>
+              <div class="hint">Nessun addebito personale</div>
+            </div>
+            <div class="card">
+              <div class="kpi-label">Anticipi Carburante</div>
+              <div class="kpi-value" x-text="fmtEur(dashboard.personal_summary.fuel_advances)"></div>
+              <div class="hint">Sostenuti alla pompa</div>
+            </div>
+          </div>
+
+          <div class="grid-2 mb-4">
+            <div class="card">
+              <div class="card-header"><h3 class="card-title">Ultimi Movimenti Contabili</h3></div>
+              <template x-if="dashboard.personal_summary.recent_entries.length === 0">
+                <div class="empty-state">Nessun movimento registrato</div>
+              </template>
+              <div class="stack-sm">
+                <template x-for="e in dashboard.personal_summary.recent_entries" :key="e.id">
+                  <div class="flex items-center justify-between gap-2" style="font-size:12px; padding-bottom:6px; border-bottom:1px solid var(--border);">
+                    <div>
+                      <div style="font-weight:600;" x-text="e.description"></div>
+                      <div class="text-muted" x-text="fmtDate(e.entry_date) + (e.is_reversed ? ' (Stornato)' : '')"></div>
+                    </div>
+                    <strong class="tabular nowrap" :class="Number(e.amount_eur) >= 0 ? 'text-success' : 'text-danger'" x-text="fmtEur(e.amount_eur)"></strong>
+                  </div>
+                </template>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-header"><h3 class="card-title">Ripartizione Km Flotta</h3></div>
+              <template x-if="(dashboard.charts?.km_split?.work || 0) === 0 && (dashboard.charts?.km_split?.personal || 0) === 0">
+                <div class="empty-state">Nessun chilometro registrato finora.</div>
+              </template>
+              <div x-show="(dashboard.charts?.km_split?.work || 0) > 0 || (dashboard.charts?.km_split?.personal || 0) > 0" style="height:210px; position:relative;">
+                <canvas id="kmChart"></canvas>
+              </div>
+            </div>
+          </div>
+
+          <!-- Riepilogo Globale Admin -->
+          <template x-if="isAdmin && dashboard.global_summary">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title">Riepilogo Globale Gruppo (Admin)</h3>
+                  <div class="card-sub">Dati ricostruiti dal ledger immutabile</div>
+                </div>
+                <button type="button" class="btn btn-sm" @click="checkForgottenNow()">Controlla viaggi dimenticati</button>
+              </div>
+              <div class="kpi-grid">
+                <div><div class="kpi-label">Anticipi Totali</div><div class="kpi-value tabular" style="font-size:18px;" x-text="fmtEur(dashboard.global_summary.total_fuel_advances)"></div></div>
+                <div><div class="kpi-label">Consumi Personali</div><div class="kpi-value tabular" style="font-size:18px;" x-text="fmtEur(dashboard.global_summary.total_personal_consumed)"></div></div>
+                <div><div class="kpi-label">Consumi Lavoro Ente</div><div class="kpi-value tabular" style="font-size:18px;" x-text="fmtEur(dashboard.global_summary.total_work_consumed)"></div></div>
+                <div><div class="kpi-label">Anomalie / Segnalazioni</div><div class="kpi-value tabular" style="font-size:18px;" x-text="`${dashboard.global_summary.open_anomalies_count} anom. / ${dashboard.global_summary.open_issues_count} segn.`"></div></div>
               </div>
             </div>
           </template>
         </div>
-
-        <!-- Riepilogo Personale -->
-        <h2 style="font-size:16px; margin:0 0 12px;">Il Tuo Riepilogo</h2>
-        <div class="grid-4 mb-4">
-          <div class="card">
-            <div class="kpi-label">Saldo Netto</div>
-            <div class="kpi-value" :class="Number(dashboard.personal_summary.net_balance) >= 0 ? 'text-success' : 'text-danger'" x-text="fmtEur(dashboard.personal_summary.net_balance)"></div>
-            <div class="hint" x-text="Number(dashboard.personal_summary.net_balance) >= 0 ? 'Credito verso il gruppo' : 'Debito da pareggiare'"></div>
-          </div>
-          <div class="card">
-            <div class="kpi-label">Km Personali</div>
-            <div class="kpi-value" x-text="(dashboard.personal_summary.personal_km || 0).toLocaleString('it-IT') + ' km'"></div>
-            <div class="hint" x-text="'Consumo: ' + fmtEur(dashboard.personal_summary.personal_consumed)"></div>
-          </div>
-          <div class="card">
-            <div class="kpi-label">Km Lavorativi</div>
-            <div class="kpi-value" x-text="(dashboard.personal_summary.work_km || 0).toLocaleString('it-IT') + ' km'"></div>
-            <div class="hint">Nessun addebito personale</div>
-          </div>
-          <div class="card">
-            <div class="kpi-label">Anticipi Carburante</div>
-            <div class="kpi-value" x-text="fmtEur(dashboard.personal_summary.fuel_advances)"></div>
-            <div class="hint">Sostenuti alla pompa</div>
-          </div>
-        </div>
-
-        <div class="grid-2 mb-4">
-          <div class="card">
-            <div class="card-header"><h3 class="card-title">Ultimi Movimenti Contabili</h3></div>
-            <template x-if="dashboard.personal_summary.recent_entries.length === 0">
-              <div class="empty-state">Nessun movimento registrato</div>
-            </template>
-            <div style="display:flex; flex-direction:column; gap:8px;">
-              <template x-for="e in dashboard.personal_summary.recent_entries" :key="e.id">
-                <div class="flex items-center justify-between" style="font-size:12px; padding-bottom:6px; border-bottom:1px solid var(--border);">
-                  <div>
-                    <div style="font-weight:600;" x-text="e.description"></div>
-                    <div class="text-muted" x-text="fmtDate(e.entry_date) + (e.is_reversed ? ' (Stornato)' : '')"></div>
-                  </div>
-                  <strong :class="Number(e.amount_eur) >= 0 ? 'text-success' : 'text-danger'" x-text="fmtEur(e.amount_eur)"></strong>
-                </div>
-              </template>
-            </div>
-          </div>
-          <div class="card">
-            <div class="card-header"><h3 class="card-title">Ripartizione Km Flotta</h3></div>
-            <div style="height:210px; position:relative;">
-              <canvas id="kmChart"></canvas>
-            </div>
-          </div>
-        </div>
-
-        <!-- Riepilogo Globale Admin -->
-        <template x-if="isAdmin && dashboard.global_summary">
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h3 class="card-title">Riepilogo Globale Gruppo (Admin)</h3>
-                <div class="card-sub">Dati ricostruiti dal ledger immutabile</div>
-              </div>
-              <button class="btn btn-sm" @click="checkForgottenNow()">Controlla viaggi dimenticati</button>
-            </div>
-            <div class="grid-4">
-              <div><div class="kpi-label">Anticipi Totali</div><strong x-text="fmtEur(dashboard.global_summary.total_fuel_advances)"></strong></div>
-              <div><div class="kpi-label">Consumi Personali</div><strong x-text="fmtEur(dashboard.global_summary.total_personal_consumed)"></strong></div>
-              <div><div class="kpi-label">Consumi Lavoro Ente</div><strong x-text="fmtEur(dashboard.global_summary.total_work_consumed)"></strong></div>
-              <div><div class="kpi-label">Anomalie / Segnalazioni</div><strong x-text="`${dashboard.global_summary.open_anomalies_count} anom. / ${dashboard.global_summary.open_issues_count} segn.`"></strong></div>
-            </div>
-          </div>
-        </template>
       </section>
 
       <!-- TAB: FLOTTA -->
       <section x-show="tab==='fleet'">
-        <div class="flex items-center justify-between mb-3 wrap gap-2">
-          <h2 style="font-size:16px; margin:0;">Gestione Veicoli</h2>
+        <div class="section-header">
+          <h2 class="section-title">Gestione Veicoli</h2>
           <div class="flex items-center gap-2 wrap">
-            <label class="flex items-center gap-2" style="font-size:12px; cursor:pointer;">
+            <label class="flex items-center gap-2" style="font-size:12px; cursor:pointer; padding:6px 4px;">
               <input type="checkbox" x-model="showArchivedVehicles" @change="loadFleet()" />
               <span>Mostra archiviati</span>
             </label>
             <template x-if="isAdmin">
-              <button class="btn btn-primary btn-sm" @click="openVehicleModal()">+ Aggiungi veicolo</button>
+              <button type="button" class="btn btn-primary btn-sm" @click="openVehicleModal()">+ Aggiungi veicolo</button>
             </template>
           </div>
         </div>
-        <div class="grid-2">
+        <template x-if="fleetVehicles.length === 0">
+          <div class="card empty-state">Nessun veicolo trovato con i filtri attuali.</div>
+        </template>
+        <div class="grid-2" x-show="fleetVehicles.length > 0">
           <template x-for="v in fleetVehicles" :key="v.id">
             <div class="card" :style="!v.is_active ? 'opacity:0.7;' : ''">
               <div class="card-header">
                 <div>
-                  <h3 class="card-title" x-text="`${v.name} (${v.plate})`"></h3>
+                  <div class="flex items-center gap-2 wrap">
+                    <h3 class="card-title" x-text="v.name"></h3>
+                    <span class="plate-badge" x-text="v.plate"></span>
+                  </div>
                   <div class="card-sub" x-text="`${v.make} ${v.model}`"></div>
                 </div>
                 <div class="flex gap-2">
@@ -375,23 +428,23 @@
                   <span class="badge" :class="statusBadge(v.status).cls" x-text="statusBadge(v.status).label"></span>
                 </div>
               </div>
-              <div style="font-size:13px; display:flex; flex-direction:column; gap:5px;">
-                <div>Chilometraggio attuale: <strong x-text="v.current_odometer.toLocaleString('it-IT') + ' km'"></strong></div>
+              <div class="stack-sm" style="font-size:13px;">
+                <div>Chilometraggio attuale: <strong class="tabular" x-text="v.current_odometer.toLocaleString('it-IT') + ' km'"></strong></div>
                 <div>Assicurazione: <strong x-text="v.insurance_expiry || 'Non impostata'"></strong></div>
                 <div>Revisione: <strong x-text="v.inspection_expiry || 'Non impostata'"></strong></div>
                 <div class="text-muted" x-show="v.notes" x-text="v.notes"></div>
               </div>
               <div class="flex gap-2 wrap mt-4">
-                <button class="btn btn-sm btn-primary" @click="openVehicleDetail(v.id)">Documenti &amp; Eventi</button>
+                <button type="button" class="btn btn-sm btn-primary" @click="openVehicleDetail(v.id)">Documenti &amp; Eventi</button>
                 <template x-if="isAdmin && v.is_active">
-                  <div class="flex gap-2">
-                    <button class="btn btn-sm btn-warning" x-show="v.current_odometer === 0 && !v.last_trip" @click="openVehicleModal(v)">Imposta km iniziali</button>
-                    <button class="btn btn-sm" @click="openVehicleModal(v)">Modifica</button>
-                    <button class="btn btn-sm btn-danger" @click="deleteOrArchiveVehicle(v)">Rimuovi</button>
+                  <div class="flex gap-2 wrap">
+                    <button type="button" class="btn btn-sm btn-warning" x-show="v.current_odometer === 0 && !v.last_trip" @click="openVehicleModal(v)">Imposta km iniziali</button>
+                    <button type="button" class="btn btn-sm" @click="openVehicleModal(v)">Modifica</button>
+                    <button type="button" class="btn btn-sm btn-danger-soft" :disabled="busyActionKey !== null" @click="deleteOrArchiveVehicle(v)"><span x-html="icon('trash', 13)"></span><span>Rimuovi</span></button>
                   </div>
                 </template>
                 <template x-if="isAdmin && !v.is_active">
-                  <button class="btn btn-sm btn-warning" @click="restoreVehicle(v)">Ripristina</button>
+                  <button type="button" class="btn btn-sm btn-warning" :disabled="busyActionKey !== null" @click="restoreVehicle(v)">Ripristina</button>
                 </template>
               </div>
             </div>
@@ -401,9 +454,9 @@
 
       <!-- TAB: VIAGGI -->
       <section x-show="tab==='trips'">
-        <div class="flex items-center justify-between mb-3 wrap gap-2">
-          <h2 style="font-size:16px; margin:0;">Registro Viaggi</h2>
-          <button class="btn btn-primary btn-sm" @click="openRetroTripModal()">+ Viaggio a posteriori</button>
+        <div class="section-header">
+          <h2 class="section-title">Registro Viaggi</h2>
+          <button type="button" class="btn btn-primary btn-sm" @click="openRetroTripModal()">+ Viaggio a posteriori</button>
         </div>
         <template x-if="isAdmin && anomalies.length > 0">
           <div class="card mb-4" style="border-color: var(--warning);">
@@ -412,22 +465,22 @@
               <span class="badge badge-warning" x-text="anomalies.length + ' aperte'"></span>
             </div>
             <template x-for="a in anomalies" :key="a.id">
-              <div class="flex items-center justify-between wrap gap-2 py-2" style="border-top:1px solid var(--border); padding:8px 0;">
+              <div class="flex items-center justify-between wrap gap-2 py-2" style="border-top:1px solid var(--border);">
                 <div style="font-size:13px;">
-                  <strong x-text="a.vehicle_name"></strong> — Gap di <strong x-text="a.gap_km + ' km'"></strong>
-                  (<span x-text="a.expected_odometer"></span> → <span x-text="a.actual_odometer"></span> km)
+                  <strong x-text="a.vehicle_name"></strong> — Gap di <strong class="tabular" x-text="a.gap_km + ' km'"></strong>
+                  (<span class="tabular" x-text="a.expected_odometer"></span> → <span class="tabular" x-text="a.actual_odometer"></span> km)
                 </div>
-                <button class="btn btn-sm btn-warning" @click="openReconstructModal(a)">Ricostruisci</button>
+                <button type="button" class="btn btn-sm btn-warning" @click="openReconstructModal(a)">Ricostruisci</button>
               </div>
             </template>
           </div>
         </template>
 
         <div class="card mb-4">
-          <div class="form-grid" style="grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));">
+          <div class="filter-grid">
             <div class="field">
-              <label class="label">Veicolo</label>
-              <select class="select" x-model="tripFilters.vehicle_id" @change="loadTrips()">
+              <label class="label" for="trip-filter-veh">Veicolo</label>
+              <select id="trip-filter-veh" class="select" x-model="tripFilters.vehicle_id" @change="loadTrips()">
                 <option value="">Tutti</option>
                 <template x-for="v in dashboard.vehicles" :key="v.id">
                   <option :value="v.id" x-text="v.name"></option>
@@ -435,8 +488,8 @@
               </select>
             </div>
             <div class="field">
-              <label class="label">Stato</label>
-              <select class="select" x-model="tripFilters.status" @change="loadTrips()">
+              <label class="label" for="trip-filter-status">Stato</label>
+              <select id="trip-filter-status" class="select" x-model="tripFilters.status" @change="loadTrips()">
                 <option value="">Tutti</option>
                 <option value="ACTIVE">Attivi</option>
                 <option value="COMPLETED">Conclusi</option>
@@ -445,8 +498,8 @@
               </select>
             </div>
             <div class="field">
-              <label class="label">Tipologia</label>
-              <select class="select" x-model="tripFilters.trip_type" @change="loadTrips()">
+              <label class="label" for="trip-filter-type">Tipologia</label>
+              <select id="trip-filter-type" class="select" x-model="tripFilters.trip_type" @change="loadTrips()">
                 <option value="">Tutte</option>
                 <option value="WORK">Lavoro</option>
                 <option value="PERSONAL">Personale</option>
@@ -460,13 +513,14 @@
           <div class="card empty-state">Nessun viaggio registrato con i filtri selezionati.</div>
         </template>
 
-        <div style="display:flex; flex-direction:column; gap:12px;">
+        <div class="stack">
           <template x-for="t in trips" :key="t.id">
             <div class="card">
               <div class="card-header">
                 <div>
                   <div class="flex items-center gap-2 wrap">
-                    <strong x-text="`Viaggio #${t.id} — ${t.vehicle_name} (${t.vehicle_plate})`"></strong>
+                    <strong x-text="`Viaggio #${t.id} — ${t.vehicle_name}`"></strong>
+                    <span class="plate-badge" x-text="t.vehicle_plate"></span>
                     <span class="badge" :class="statusBadge(t.status).cls" x-text="statusBadge(t.status).label"></span>
                     <template x-if="t.is_placeholder">
                       <span class="badge badge-warning">Gap non attribuito</span>
@@ -475,19 +529,19 @@
                   <div class="card-sub">
                     Guidatore: <strong x-text="t.driver_name"></strong> • Inizio: <span x-text="fmtDate(t.started_at)"></span>
                     <span x-show="t.ended_at"> • Fine: <span x-text="fmtDate(t.ended_at)"></span></span>
-                    • Km: <strong x-text="t.start_odometer"></strong> → <strong x-text="t.end_odometer ?? '...'"></strong>
-                    <span x-show="t.total_km !== null" x-text="` (${t.total_km} km)`"></span>
+                    • Km: <strong class="tabular" x-text="t.start_odometer"></strong> → <strong class="tabular" x-text="t.end_odometer ?? '...'"></strong>
+                    <span class="tabular" x-show="t.total_km !== null" x-text="` (${t.total_km} km)`"></span>
                   </div>
                 </div>
                 <div class="flex gap-2 wrap">
-                  <button class="btn btn-sm" x-show="t.start_photo_id" @click="viewPhoto(t.start_photo_id)">Foto inizio</button>
-                  <button class="btn btn-sm" x-show="t.end_photo_id" @click="viewPhoto(t.end_photo_id)">Foto fine</button>
-                  <button class="btn btn-sm btn-primary" x-show="t.status==='ACTIVE' && (t.driver_id===user.id || isAdmin)" @click="openStopTripModal(t)">TAPPA / CAMBIO</button>
-                  <button class="btn btn-sm btn-warning" x-show="t.status==='ACTIVE' && (t.driver_id===user.id || isAdmin)" @click="openEndTripModal(t)">Termina</button>
-                  <button class="btn btn-sm btn-danger" x-show="t.status==='ACTIVE' && isAdmin" @click="openForceCloseModal(t)">Chiusura Admin</button>
-                  <button class="btn btn-sm" x-show="t.status!=='ACTIVE' && t.status!=='CANCELLED' && !t.is_placeholder && (t.driver_id===user.id || isAdmin)" @click="openEditTripModal(t)">Modifica</button>
-                  <button class="btn btn-sm" x-show="t.status!=='CANCELLED' && (t.driver_id===user.id || isAdmin)" @click="openCancelTripModal(t)">Annulla</button>
-                  <button class="btn btn-sm btn-danger" x-show="t.driver_id===user.id || isAdmin" @click="deleteTrip(t)">Elimina</button>
+                  <button type="button" class="btn btn-sm" x-show="t.start_photo_id" @click="viewPhoto(t.start_photo_id)">Foto inizio</button>
+                  <button type="button" class="btn btn-sm" x-show="t.end_photo_id" @click="viewPhoto(t.end_photo_id)">Foto fine</button>
+                  <button type="button" class="btn btn-sm btn-primary" x-show="t.status==='ACTIVE' && (t.driver_id===user.id || isAdmin)" @click="openStopTripModal(t)">Tappa / Cambio</button>
+                  <button type="button" class="btn btn-sm btn-warning" x-show="t.status==='ACTIVE' && (t.driver_id===user.id || isAdmin)" @click="openEndTripModal(t)">Termina</button>
+                  <button type="button" class="btn btn-sm btn-danger" x-show="t.status==='ACTIVE' && isAdmin" @click="openForceCloseModal(t)">Chiusura Admin</button>
+                  <button type="button" class="btn btn-sm" x-show="t.status!=='ACTIVE' && t.status!=='CANCELLED' && !t.is_placeholder && (t.driver_id===user.id || isAdmin)" @click="openEditTripModal(t)"><span x-html="icon('edit', 13)"></span><span>Modifica</span></button>
+                  <button type="button" class="btn btn-sm" x-show="t.status!=='CANCELLED' && (t.driver_id===user.id || isAdmin)" @click="openCancelTripModal(t)">Annulla</button>
+                  <button type="button" class="btn btn-sm btn-danger-soft" :disabled="busyActionKey !== null" x-show="t.driver_id===user.id || isAdmin" @click="deleteTrip(t)"><span x-html="icon('trash', 13)"></span><span>Elimina</span></button>
                 </div>
               </div>
 
@@ -509,17 +563,17 @@
                   <tbody>
                     <template x-for="seg in t.segments" :key="seg.id">
                       <tr>
-                        <td x-text="'#' + seg.segment_index"></td>
-                        <td><span class="badge" :class="seg.trip_type==='WORK' ? 'badge-info' : (seg.trip_type==='PERSONAL' ? 'badge-success' : 'badge-warning')" x-text="seg.trip_type"></span></td>
+                        <td class="tabular" x-text="'#' + seg.segment_index"></td>
+                        <td><span class="badge" :class="seg.trip_type==='WORK' ? 'badge-info' : (seg.trip_type==='PERSONAL' ? 'badge-success' : 'badge-warning')" x-text="tripTypeLabel(seg.trip_type)"></span></td>
                         <td x-text="`${seg.origin} → ${seg.destination}`"></td>
                         <td x-text="formatSegmentOccupants(seg)"></td>
                         <td class="num" x-text="seg.distance_km !== null ? seg.distance_km + ' km' : '-'"></td>
                         <td><span class="badge" :class="statusBadge(seg.cost_status).cls" x-text="statusBadge(seg.cost_status).label"></span></td>
                         <td class="num" x-text="seg.total_cost !== null ? fmtEur(seg.total_cost) : (seg.estimated_cost !== null ? '~' + fmtEur(seg.estimated_cost) : '-')"></td>
                         <td>
-                          <div class="flex gap-2">
-                            <button class="btn btn-sm" x-show="seg.start_photo_id" @click="viewPhoto(seg.start_photo_id, `Viaggio #${t.id} Seg. #${seg.segment_index} Inizio`)">Inizio</button>
-                            <button class="btn btn-sm" x-show="seg.end_photo_id" @click="viewPhoto(seg.end_photo_id, `Viaggio #${t.id} Seg. #${seg.segment_index} Tappa/Fine`)">Tappa/Fine</button>
+                          <div class="table-actions">
+                            <button type="button" class="btn btn-sm" x-show="seg.start_photo_id" @click="viewPhoto(seg.start_photo_id, `Viaggio #${t.id} Seg. #${seg.segment_index} Inizio`)">Inizio</button>
+                            <button type="button" class="btn btn-sm" x-show="seg.end_photo_id" @click="viewPhoto(seg.end_photo_id, `Viaggio #${t.id} Seg. #${seg.segment_index} Tappa/Fine`)">Tappa/Fine</button>
                             <span class="text-muted" x-show="!seg.start_photo_id && !seg.end_photo_id">-</span>
                           </div>
                         </td>
@@ -540,16 +594,16 @@
 
       <!-- TAB: RIFORNIMENTI -->
       <section x-show="tab==='refuels'">
-        <div class="flex items-center justify-between mb-3 wrap gap-2">
-          <h2 style="font-size:16px; margin:0;">Rifornimenti e Cicli Full-to-Full</h2>
-          <button class="btn btn-primary btn-sm" @click="openRefuelModal()">+ Registra Rifornimento</button>
+        <div class="section-header">
+          <h2 class="section-title">Rifornimenti e Cicli Full-to-Full</h2>
+          <button type="button" class="btn btn-primary btn-sm" @click="openRefuelModal()">+ Registra Rifornimento</button>
         </div>
 
         <div class="card mb-4">
           <div class="card-header">
             <div>
               <h3 class="card-title">Cicli Full-to-Full</h3>
-              <div class="card-sub">Il costo reale/km viene consolidato solo tra due pieni completi consecutivi</div>
+              <div class="card-sub">Il costo reale/km viene consolidato tra due pieni completi consecutivi; i rabbocchi parziali confluiscono al pieno successivo</div>
             </div>
           </div>
           <div class="table-wrap">
@@ -566,17 +620,20 @@
                 </tr>
               </thead>
               <tbody>
+                <template x-if="cycles.length === 0">
+                  <tr><td colspan="7" class="empty-state">Nessun ciclo carburante registrato. Registra un pieno completo (FULL) per aprire il primo ciclo.</td></tr>
+                </template>
                 <template x-for="c in cycles" :key="c.id">
                   <tr>
                     <td x-text="c.vehicle_name"></td>
-                    <td x-text="`${c.start_odometer} → ${c.end_odometer ?? 'in corso'}`"></td>
+                    <td class="tabular nowrap" x-text="`${c.start_odometer} → ${c.end_odometer ?? 'in corso'}`"></td>
                     <td class="num" x-text="c.total_km !== null ? c.total_km + ' km' : '-'"></td>
                     <td class="num" x-text="fmtEur(c.total_amount_eur)"></td>
                     <td class="num" x-text="Number(c.total_liters).toFixed(2) + ' L'"></td>
                     <td class="num" x-text="c.cost_per_km !== null ? Number(c.cost_per_km).toFixed(4) + ' €/km' : '-'"></td>
                     <td>
-                      <span class="badge" :class="statusBadge(c.status).cls" x-text="statusBadge(c.status).label"></span>
-                      <div class="text-danger" style="font-size:11px;" x-show="c.anomaly_reason" x-text="c.anomaly_reason"></div>
+                      <span class="badge" :class="cycleStatusBadge(c.status).cls" x-text="cycleStatusBadge(c.status).label"></span>
+                      <div class="text-danger mt-1" style="font-size:11px;" x-show="c.anomaly_reason" x-text="c.anomaly_reason"></div>
                     </td>
                   </tr>
                 </template>
@@ -603,9 +660,12 @@
                 </tr>
               </thead>
               <tbody>
+                <template x-if="refuels.length === 0">
+                  <tr><td colspan="9" class="empty-state">Nessun rifornimento registrato con i filtri attuali.</td></tr>
+                </template>
                 <template x-for="r in refuels" :key="r.id">
                   <tr>
-                    <td x-text="fmtDate(r.refuel_date)"></td>
+                    <td class="nowrap" x-text="fmtDate(r.refuel_date)"></td>
                     <td x-text="r.vehicle_name"></td>
                     <td x-text="r.payer_name"></td>
                     <td class="num" x-text="r.odometer.toLocaleString('it-IT')"></td>
@@ -613,10 +673,12 @@
                     <td class="num" x-text="fmtEur(r.amount_eur)"></td>
                     <td class="num" x-text="Number(r.price_per_liter).toFixed(3)"></td>
                     <td><span class="badge" :class="r.refuel_type==='FULL' ? 'badge-info' : 'badge-neutral'" x-text="r.refuel_type==='FULL' ? 'Pieno' : 'Parziale'"></span></td>
-                    <td class="flex gap-2">
-                      <button class="btn btn-sm" x-show="r.receipt_photo_id" @click="viewPhoto(r.receipt_photo_id)">Foto</button>
-                      <button class="btn btn-sm btn-warning" x-show="isAdmin" @click="openRectifyModal(r)">Rettifica</button>
-                      <button class="btn btn-sm btn-danger" x-show="isAdmin || Number(r.recorded_by_id) === Number(user.id)" @click="deleteRefuel(r)">Elimina</button>
+                    <td>
+                      <div class="table-actions">
+                        <button type="button" class="btn btn-sm" x-show="r.receipt_photo_id" @click="viewPhoto(r.receipt_photo_id)">Foto</button>
+                        <button type="button" class="btn btn-sm btn-warning" x-show="isAdmin" @click="openRectifyModal(r)">Rettifica</button>
+                        <button type="button" class="btn btn-sm btn-danger-soft" :disabled="busyActionKey !== null" x-show="isAdmin || Number(r.recorded_by_id) === Number(user.id)" @click="deleteRefuel(r)"><span x-html="icon('trash', 13)"></span><span>Elimina</span></button>
+                      </div>
                     </td>
                   </tr>
                 </template>
@@ -628,15 +690,15 @@
 
       <!-- TAB: CONTABILITA -->
       <section x-show="tab==='accounting'">
-        <div class="flex items-center justify-between mb-3 wrap gap-2">
-          <h2 style="font-size:16px; margin:0;">Contabilità &amp; Saldi Volontari</h2>
+        <div class="section-header">
+          <h2 class="section-title">Contabilità &amp; Saldi Volontari</h2>
           <div class="flex gap-2 wrap">
-            <a class="btn btn-sm" :href="`/api/reports/statement/pdf?user_id=${user.id}`" target="_blank">Il mio Estratto Conto PDF</a>
-            <button class="btn btn-primary btn-sm" @click="openSettlementModal()">Registra Pareggiamento</button>
+            <a class="btn btn-sm" :href="`/api/reports/statement/pdf?user_id=${user.id}`" target="_blank"><span x-html="icon('download', 14)"></span><span>Il mio Estratto Conto PDF</span></a>
+            <button type="button" class="btn btn-primary btn-sm" @click="openSettlementModal()">Registra Pareggiamento</button>
             <template x-if="isAdmin">
-              <div class="flex gap-2">
-                <button class="btn btn-sm" @click="openAdjustmentModal('reimbursement')">+ Rimborso</button>
-                <button class="btn btn-sm" @click="openAdjustmentModal('common_fund')">+ Cassa Comune</button>
+              <div class="flex gap-2 wrap">
+                <button type="button" class="btn btn-sm" @click="openAdjustmentModal('reimbursement')">+ Rimborso</button>
+                <button type="button" class="btn btn-sm" @click="openAdjustmentModal('common_fund')">+ Cassa Comune</button>
               </div>
             </template>
           </div>
@@ -659,6 +721,9 @@
                 </tr>
               </thead>
               <tbody>
+                <template x-if="!groupSummary.users || groupSummary.users.length === 0">
+                  <tr><td colspan="8" class="empty-state">Nessun volontario trovato nel riepilogo contabile.</td></tr>
+                </template>
                 <template x-for="u in groupSummary.users" :key="u.user_id">
                   <tr>
                     <td>
@@ -682,20 +747,20 @@
         </div>
 
         <!-- Sezione Profili Gruppo & Budgets -->
-        <div class="flex items-center justify-between mb-3 wrap gap-2">
-          <h3 style="font-size:15px; margin:0;">Profili Gruppo &amp; Budget Condivisi</h3>
+        <div class="section-header mt-2">
+          <h3 class="card-title" style="font-size:16px;">Profili Gruppo &amp; Budget Condivisi</h3>
           <div class="flex items-center gap-2 wrap">
-            <select class="select" style="width:auto; padding:5px 10px; font-size:12px;" x-model="budgetGroupFilter" x-show="budgetGroupsList().length > 0">
-              <option value="">Tutti i gruppi</option>
+            <select aria-label="Filtra profili per gruppo" class="select" style="width:auto; padding:5px 10px; font-size:12px;" x-model="budgetGroupFilter" x-show="budgetGroupsList().length > 0">
+              <option value="">Tutte le etichette</option>
               <template x-for="g in budgetGroupsList()" :key="g"><option :value="g" x-text="g"></option></template>
               <option value="__NONE__">Senza gruppo</option>
             </select>
-            <label class="flex items-center gap-2" style="font-size:12px; cursor:pointer;">
+            <label class="flex items-center gap-2" style="font-size:12px; cursor:pointer; padding:4px;">
               <input type="checkbox" x-model="showInactiveBudgets" @change="loadAccounting()" />
               <span>Mostra archiviati</span>
             </label>
             <template x-if="isAdmin">
-              <button class="btn btn-primary btn-sm" @click="openBudgetModal()" x-text="`+ ${nextGroupDefaultName()}`"></button>
+              <button type="button" class="btn btn-primary btn-sm" @click="openBudgetModal()" x-text="`+ ${nextGroupDefaultName()}`"></button>
             </template>
           </div>
         </div>
@@ -709,9 +774,9 @@
                 <div>
                   <div class="flex items-center gap-2 wrap">
                     <h4 class="card-title" x-text="b.name"></h4>
-                    <span class="badge badge-info" x-show="b.group_name" x-text="b.group_name"></span>
-                    <span class="badge badge-neutral" x-text="b.category"></span>
-                    <span class="badge" :class="b.status_flag==='EXCEEDED' ? 'badge-danger' : (b.status_flag==='WARNING' ? 'badge-warning' : 'badge-success')" x-text="b.usage_pct + '%'"></span>
+                    <span class="badge badge-info" x-show="b.group_name && b.group_name !== b.name" x-text="b.group_name"></span>
+                    <span class="badge badge-neutral" x-text="budgetCategoryLabel(b.category)"></span>
+                    <span class="badge tabular" x-show="Number(b.effective_budget_eur) > 0" :class="b.status_flag==='EXCEEDED' ? 'badge-danger' : (b.status_flag==='WARNING' ? 'badge-warning' : 'badge-success')" x-text="b.usage_pct + '%'"></span>
                   </div>
                   <div class="card-sub">
                     <span x-text="b.vehicle_name"></span>
@@ -726,20 +791,20 @@
               </div>
               <template x-if="Number(b.effective_budget_eur) > 0">
                 <div>
-                  <div style="height:8px; background:var(--bg-subtle); border-radius:999px; overflow:hidden; margin-bottom:10px;">
-                    <div :style="`height:100%; width:${Math.min(100, b.usage_pct)}%; background:${b.status_flag==='EXCEEDED' ? 'var(--danger)' : (b.status_flag==='WARNING' ? 'var(--warning)' : 'var(--success)')};`"></div>
+                  <div class="budget-progress mb-3">
+                    <div class="budget-progress-bar" :style="`width:${Math.min(100, b.usage_pct)}%; background:${b.status_flag==='EXCEEDED' ? 'var(--danger)' : (b.status_flag==='WARNING' ? 'var(--warning)' : 'var(--success)')};`"></div>
                   </div>
                   <div class="grid-3" style="font-size:12px; gap:8px;">
-                    <div><div class="kpi-label">Plafond</div><strong x-text="fmtEur(b.effective_budget_eur)"></strong></div>
-                    <div><div class="kpi-label">Speso</div><strong x-text="fmtEur(b.spent_eur)"></strong></div>
-                    <div><div class="kpi-label">Residuo</div><strong :class="Number(b.remaining_eur) < 0 ? 'text-danger' : 'text-success'" x-text="fmtEur(b.remaining_eur)"></strong></div>
+                    <div><div class="kpi-label">Plafond</div><strong class="tabular" x-text="fmtEur(b.effective_budget_eur)"></strong></div>
+                    <div><div class="kpi-label">Speso</div><strong class="tabular" x-text="fmtEur(b.spent_eur)"></strong></div>
+                    <div><div class="kpi-label">Residuo</div><strong class="tabular" :class="Number(b.remaining_eur) < 0 ? 'text-danger' : 'text-success'" x-text="fmtEur(b.remaining_eur)"></strong></div>
                   </div>
                 </div>
               </template>
               <template x-if="Number(b.effective_budget_eur) <= 0">
                 <div class="flex items-center justify-between" style="font-size:12px; padding:6px 0;">
                   <span class="text-muted">Spesa tracciata del gruppo</span>
-                  <strong x-text="fmtEur(b.spent_eur)"></strong>
+                  <strong class="tabular" x-text="fmtEur(b.spent_eur)"></strong>
                 </div>
               </template>
               <template x-if="b.recent_transactions && b.recent_transactions.length > 0">
@@ -747,7 +812,7 @@
                   <template x-for="tx in b.recent_transactions.slice(0, 3)" :key="tx.id">
                     <div class="flex items-center justify-between" style="padding:2px 0;">
                       <span x-text="`${tx.description} (${tx.tx_type==='TOP_UP' ? 'Ricarica' : 'Spesa'})`"></span>
-                      <strong :class="tx.tx_type==='TOP_UP' ? 'text-success' : 'text-danger'" x-text="(tx.tx_type==='TOP_UP' ? '+' : '-') + fmtEur(tx.amount_eur)"></strong>
+                      <strong class="tabular" :class="tx.tx_type==='TOP_UP' ? 'text-success' : 'text-danger'" x-text="(tx.tx_type==='TOP_UP' ? '+' : '-') + fmtEur(tx.amount_eur)"></strong>
                     </div>
                   </template>
                 </div>
@@ -756,9 +821,9 @@
                 <a class="btn btn-sm" :href="`/api/reports/statement/pdf?budget_id=${b.id}`" target="_blank">Estratto Conto PDF</a>
                 <template x-if="isAdmin">
                   <div class="flex gap-2 wrap">
-                    <button class="btn btn-sm btn-primary" x-show="b.is_active" @click="openBudgetTxModal(b)">+ Spesa / Ricarica</button>
-                    <button class="btn btn-sm" @click="openBudgetModal(b)">Modifica</button>
-                    <button class="btn btn-sm btn-danger" x-show="b.is_active" @click="deleteOrArchiveBudget(b)">Rimuovi</button>
+                    <button type="button" class="btn btn-sm btn-primary" x-show="b.is_active" @click="openBudgetTxModal(b)">+ Spesa / Ricarica</button>
+                    <button type="button" class="btn btn-sm" @click="openBudgetModal(b)">Modifica</button>
+                    <button type="button" class="btn btn-sm btn-danger-soft" :disabled="busyActionKey !== null" x-show="b.is_active" @click="deleteOrArchiveBudget(b)"><span x-html="icon('trash', 13)"></span><span>Rimuovi</span></button>
                   </div>
                 </template>
               </div>
@@ -773,9 +838,12 @@
               <table>
                 <thead><tr><th>Data</th><th>Da</th><th>A</th><th class="num">Importo</th></tr></thead>
                 <tbody>
+                  <template x-if="settlements.length === 0">
+                    <tr><td colspan="4" class="empty-state">Nessun pareggiamento registrato.</td></tr>
+                  </template>
                   <template x-for="s in settlements" :key="s.id">
                     <tr>
-                      <td x-text="fmtDate(s.settlement_date)"></td>
+                      <td class="nowrap" x-text="fmtDate(s.settlement_date)"></td>
                       <td x-text="s.from_user_name"></td>
                       <td x-text="s.to_user_name"></td>
                       <td class="num" x-text="fmtEur(s.amount_eur)"></td>
@@ -788,17 +856,20 @@
 
           <div class="card">
             <div class="card-header"><h3 class="card-title">Ledger Movimenti Immutabile</h3></div>
-            <div class="table-wrap" style="max-height:360px; overflow-y:auto;">
+            <div class="table-wrap table-scroll-y">
               <table>
                 <thead><tr><th>Data</th><th>Utente</th><th>Descrizione</th><th class="num">Importo</th></tr></thead>
                 <tbody>
+                  <template x-if="ledger.length === 0">
+                    <tr><td colspan="4" class="empty-state">Nessun movimento contabile registrato.</td></tr>
+                  </template>
                   <template x-for="e in ledger" :key="e.id">
                     <tr>
-                      <td x-text="fmtDate(e.entry_date)"></td>
+                      <td class="nowrap" x-text="fmtDate(e.entry_date)"></td>
                       <td x-text="e.user_name"></td>
                       <td>
                         <div x-text="e.description"></div>
-                        <span class="badge badge-neutral" x-text="e.entry_type"></span>
+                        <span class="badge badge-neutral mt-1" x-text="ledgerTypeLabel(e.entry_type)"></span>
                       </td>
                       <td class="num" :class="Number(e.amount_eur) >= 0 ? 'text-success' : 'text-danger'" x-text="fmtEur(e.amount_eur)"></td>
                     </tr>
@@ -812,30 +883,35 @@
 
       <!-- TAB: MANUTENZIONE -->
       <section x-show="tab==='issues'">
-        <div class="flex items-center justify-between mb-3 wrap gap-2">
-          <h2 style="font-size:16px; margin:0;">Segnalazioni &amp; Manutenzione</h2>
-          <button class="btn btn-primary btn-sm" @click="openIssueModal()">+ Nuova Segnalazione</button>
+        <div class="section-header">
+          <h2 class="section-title">Segnalazioni &amp; Manutenzione</h2>
+          <button type="button" class="btn btn-primary btn-sm" @click="openIssueModal()">+ Nuova Segnalazione</button>
         </div>
         <div class="card">
           <div class="table-wrap">
             <table>
               <thead><tr><th>Data</th><th>Veicolo</th><th>Categoria</th><th>Priorità</th><th>Descrizione</th><th>Stato</th><th>Azioni</th></tr></thead>
               <tbody>
+                <template x-if="issues.length === 0">
+                  <tr><td colspan="7" class="empty-state">Nessuna segnalazione o guasto registrato.</td></tr>
+                </template>
                 <template x-for="iss in issues" :key="iss.id">
                   <tr>
-                    <td x-text="fmtDate(iss.created_at)"></td>
+                    <td class="nowrap" x-text="fmtDate(iss.created_at)"></td>
                     <td x-text="iss.vehicle_name"></td>
-                    <td x-text="iss.category"></td>
-                    <td><span class="badge" :class="iss.priority==='CRITICAL' || iss.priority==='HIGH' ? 'badge-danger' : 'badge-neutral'" x-text="iss.priority"></span></td>
+                    <td x-text="issueCategoryLabel(iss.category)"></td>
+                    <td><span class="badge" :class="issuePriorityBadge(iss.priority).cls" x-text="issuePriorityBadge(iss.priority).label"></span></td>
                     <td>
                       <div x-text="iss.description"></div>
-                      <div class="text-muted" style="font-size:11px;" x-show="iss.admin_notes" x-text="'Admin: ' + iss.admin_notes"></div>
+                      <div class="text-muted mt-1" style="font-size:11px;" x-show="iss.admin_notes" x-text="'Admin: ' + iss.admin_notes"></div>
                     </td>
                     <td><span class="badge" :class="statusBadge(iss.status).cls" x-text="statusBadge(iss.status).label"></span></td>
-                    <td class="flex gap-2">
-                      <button class="btn btn-sm" x-show="iss.photo_id" @click="viewPhoto(iss.photo_id)">Foto</button>
-                      <button class="btn btn-sm btn-primary" x-show="isAdmin" @click="openIssueEditModal(iss)">Gestisci</button>
-                      <button class="btn btn-sm btn-danger" x-show="isAdmin || Number(iss.reported_by_id) === Number(user.id)" @click="deleteIssue(iss)">Elimina</button>
+                    <td>
+                      <div class="table-actions">
+                        <button type="button" class="btn btn-sm" x-show="iss.photo_id" @click="viewPhoto(iss.photo_id)">Foto</button>
+                        <button type="button" class="btn btn-sm btn-primary" x-show="isAdmin" @click="openIssueEditModal(iss)">Gestisci</button>
+                        <button type="button" class="btn btn-sm btn-danger-soft" :disabled="busyActionKey !== null" x-show="isAdmin || Number(iss.reported_by_id) === Number(user.id)" @click="deleteIssue(iss)"><span x-html="icon('trash', 13)"></span><span>Elimina</span></button>
+                      </div>
                     </td>
                   </tr>
                 </template>
@@ -847,26 +923,41 @@
 
       <!-- TAB: REVISIONE FOTO -->
       <section x-show="tab==='photos'">
-        <div class="flex items-center justify-between mb-3 wrap gap-2">
+        <div class="section-header">
           <div>
-            <h2 style="font-size:16px; margin:0;">Galleria &amp; Revisione Foto</h2>
-            <div class="card-sub">Controlla i cruscotti (inizio, tappe intermedie, fine), gli scontrini carburante e le segnalazioni</div>
+            <h2 class="section-title">Galleria &amp; Revisione Foto</h2>
+            <div class="section-sub">Controlla cruscotti (inizio, tappe, fine), scontrini carburante e segnalazioni</div>
           </div>
-          <button class="btn btn-sm" @click="loadMedia()">Aggiorna</button>
+          <div class="flex gap-2 wrap">
+            <button type="button" class="btn btn-sm" x-show="mediaFilters.review_status || mediaFilters.entity_type || mediaFilters.vehicle_id || mediaFilters.uploaded_by_id" @click="resetMediaFilters()">Reset filtri</button>
+            <button type="button" class="btn btn-sm" @click="loadMedia()">Aggiorna</button>
+          </div>
         </div>
 
-        <div class="grid-4 mb-4">
-          <div class="card"><div class="kpi-label">Totale Allegati</div><div class="kpi-value" x-text="mediaCounts.total"></div></div>
-          <div class="card"><div class="kpi-label">Da Verificare</div><div class="kpi-value text-warning" x-text="mediaCounts.pending"></div></div>
-          <div class="card"><div class="kpi-label">Verificate</div><div class="kpi-value text-success" x-text="mediaCounts.verified"></div></div>
-          <div class="card"><div class="kpi-label">Segnalate / Anomale</div><div class="kpi-value text-danger" x-text="mediaCounts.flagged"></div></div>
+        <div class="kpi-grid mb-4">
+          <button type="button" class="card card-clickable" style="text-align:left;" :class="{active: mediaFilters.review_status===''}" @click="mediaFilters.review_status=''; loadMedia()">
+            <div class="kpi-label">Totale Allegati</div>
+            <div class="kpi-value" x-text="mediaCounts.total"></div>
+          </button>
+          <button type="button" class="card card-clickable" style="text-align:left;" :class="{active: mediaFilters.review_status==='PENDING'}" @click="mediaFilters.review_status='PENDING'; loadMedia()">
+            <div class="kpi-label">Da Verificare</div>
+            <div class="kpi-value text-warning" x-text="mediaCounts.pending"></div>
+          </button>
+          <button type="button" class="card card-clickable" style="text-align:left;" :class="{active: mediaFilters.review_status==='VERIFIED'}" @click="mediaFilters.review_status='VERIFIED'; loadMedia()">
+            <div class="kpi-label">Verificate</div>
+            <div class="kpi-value text-success" x-text="mediaCounts.verified"></div>
+          </button>
+          <button type="button" class="card card-clickable" style="text-align:left;" :class="{active: mediaFilters.review_status==='FLAGGED'}" @click="mediaFilters.review_status='FLAGGED'; loadMedia()">
+            <div class="kpi-label">Segnalate / Anomale</div>
+            <div class="kpi-value text-danger" x-text="mediaCounts.flagged"></div>
+          </button>
         </div>
 
         <div class="card mb-4">
-          <div class="form-grid" style="grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));">
+          <div class="filter-grid">
             <div class="field">
-              <label class="label">Stato revisione</label>
-              <select class="select" x-model="mediaFilters.review_status" @change="loadMedia()">
+              <label class="label" for="media-filter-status">Stato revisione</label>
+              <select id="media-filter-status" class="select" x-model="mediaFilters.review_status" @change="loadMedia()">
                 <option value="">Tutti</option>
                 <option value="PENDING">Da verificare</option>
                 <option value="VERIFIED">Verificate</option>
@@ -874,8 +965,8 @@
               </select>
             </div>
             <div class="field">
-              <label class="label">Categoria</label>
-              <select class="select" x-model="mediaFilters.entity_type" @change="loadMedia()">
+              <label class="label" for="media-filter-cat">Categoria</label>
+              <select id="media-filter-cat" class="select" x-model="mediaFilters.entity_type" @change="loadMedia()">
                 <option value="">Tutte</option>
                 <option value="trip_start">Cruscotto Inizio</option>
                 <option value="trip_stop">Cruscotto Tappa</option>
@@ -886,8 +977,8 @@
               </select>
             </div>
             <div class="field">
-              <label class="label">Veicolo</label>
-              <select class="select" x-model="mediaFilters.vehicle_id" @change="loadMedia()">
+              <label class="label" for="media-filter-veh">Veicolo</label>
+              <select id="media-filter-veh" class="select" x-model="mediaFilters.vehicle_id" @change="loadMedia()">
                 <option value="">Tutti</option>
                 <template x-for="v in dashboard.vehicles" :key="v.id">
                   <option :value="v.id" x-text="v.name"></option>
@@ -895,8 +986,8 @@
               </select>
             </div>
             <div class="field">
-              <label class="label">Caricata da</label>
-              <select class="select" x-model="mediaFilters.uploaded_by_id" @change="loadMedia()">
+              <label class="label" for="media-filter-user">Caricata da</label>
+              <select id="media-filter-user" class="select" x-model="mediaFilters.uploaded_by_id" @change="loadMedia()">
                 <option value="">Tutti</option>
                 <template x-for="u in activeUsers" :key="u.id">
                   <option :value="u.id" x-text="u.full_name"></option>
@@ -913,7 +1004,7 @@
         <div class="photo-grid">
           <template x-for="m in mediaItems" :key="m.id">
             <div class="photo-card">
-              <div class="photo-thumb-wrap" @click="openMediaModal(m)">
+              <button type="button" class="photo-thumb-wrap" :aria-label="`Apri foto: ${m.context_title}`" @click="openMediaModal(m)">
                 <template x-if="m.is_image && !photoFailedIds[m.id]">
                   <img :src="photoSrc(m.id, m.url)" :alt="m.context_title" loading="lazy" @error="handlePhotoImgError($event, m.id, false)" />
                 </template>
@@ -924,13 +1015,13 @@
                   </div>
                 </template>
                 <template x-if="!m.is_image">
-                  <div class="flex items-center justify-between" style="height:100%; justify-content:center; flex-direction:column; gap:6px; padding:12px;">
+                  <div class="flex items-center" style="height:100%; justify-content:center; flex-direction:column; gap:6px; padding:12px;">
                     <span x-html="icon('file', 34)"></span>
                     <span style="font-size:12px; font-weight:600;" x-text="m.mime_type"></span>
                   </div>
                 </template>
-                <span class="badge photo-thumb-badge" :class="statusBadge(m.review_status).cls" x-text="statusBadge(m.review_status).label"></span>
-              </div>
+                <span class="badge photo-thumb-badge" x-text="statusBadge(m.review_status).label"></span>
+              </button>
               <div class="photo-card-body">
                 <div class="flex items-center justify-between gap-2 wrap">
                   <span class="badge badge-info" x-text="m.category_label"></span>
@@ -946,10 +1037,10 @@
                   <span x-text="m.review_notes"></span>
                 </div>
                 <div class="flex gap-2 wrap" style="margin-top:auto; padding-top:6px;">
-                  <button class="btn btn-sm" @click="openMediaModal(m)">Apri</button>
-                  <button class="btn btn-sm btn-primary" x-show="isAdmin && m.review_status !== 'VERIFIED'" @click="reviewMedia(m.id, 'VERIFIED', m.review_notes || '')">Verifica</button>
-                  <button class="btn btn-sm btn-warning" x-show="isAdmin && m.review_status !== 'FLAGGED'" @click="openMediaModal(m)">Segnala</button>
-                  <button class="btn btn-sm btn-danger" x-show="isAdmin || Number(m.uploaded_by_id) === Number(user.id)" @click="deleteMedia(m)">Elimina</button>
+                  <button type="button" class="btn btn-sm" @click="openMediaModal(m)">Apri</button>
+                  <button type="button" class="btn btn-sm btn-primary" x-show="isAdmin && m.review_status !== 'VERIFIED'" @click="reviewMedia(m.id, 'VERIFIED', m.review_notes || '')">Verifica</button>
+                  <button type="button" class="btn btn-sm btn-warning" x-show="isAdmin && m.review_status !== 'FLAGGED'" @click="openMediaModal(m, true)">Segnala</button>
+                  <button type="button" class="btn btn-sm btn-danger-soft" :disabled="busyActionKey !== null" x-show="isAdmin || Number(m.uploaded_by_id) === Number(user.id)" @click="deleteMedia(m)"><span x-html="icon('trash', 13)"></span><span>Elimina</span></button>
                 </div>
               </div>
             </div>
@@ -959,22 +1050,29 @@
 
       <!-- TAB: REPORT -->
       <section x-show="tab==='reports'">
-        <div class="card mb-4">
-          <div class="card-header">
-            <div>
-              <h3 class="card-title">Reportistica &amp; Esportazione CSV / PDF</h3>
-              <div class="card-sub">I report PDF includono intestazione progetto e nota di riepilogo interno</div>
-            </div>
-            <div class="flex gap-2 wrap">
-              <a class="btn btn-sm" :href="downloadReportUrl('csv')" target="_blank">Esporta CSV</a>
-              <a class="btn btn-sm btn-primary" :href="downloadReportUrl('pdf')" target="_blank">Esporta PDF</a>
-            </div>
+        <div class="section-header">
+          <div>
+            <h2 class="section-title">Report &amp; Esportazioni</h2>
+            <div class="section-sub">I report PDF includono l'intestazione configurata dal pannello amministratore</div>
           </div>
+          <div class="flex gap-2 wrap">
+            <a class="btn btn-sm" :class="{'disabled': !online}" :href="online ? downloadReportUrl('csv') : '#'" :target="online ? '_blank' : '_self'" @click="if(!online){ $event.preventDefault(); toast('Esportazione non disponibile offline', 'warning'); }"><span x-html="icon('download', 14)"></span><span>Esporta CSV</span></a>
+            <a class="btn btn-sm btn-primary" :href="online ? downloadReportUrl('pdf') : '#'" :target="online ? '_blank' : '_self'" @click="if(!online){ $event.preventDefault(); toast('Esportazione non disponibile offline', 'warning'); }"><span x-html="icon('download', 14)"></span><span>Esporta PDF</span></a>
+          </div>
+        </div>
 
-          <div class="form-grid" style="grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));">
+        <template x-if="!online">
+          <div class="alert alert-warning mb-4">
+            <span x-html="icon('alert', 16)"></span>
+            <span>Sei offline: l'anteprima report e le esportazioni CSV/PDF richiedono la connessione al server.</span>
+          </div>
+        </template>
+
+        <div class="card mb-4">
+          <div class="filter-grid">
             <div class="field">
-              <label class="label">Tipo Report</label>
-              <select class="select" x-model="reportFilters.kind" @change="loadReportPreview()">
+              <label class="label" for="rep-kind">Tipo Report</label>
+              <select id="rep-kind" class="select" x-model="reportFilters.kind" @change="loadReportPreview()">
                 <option value="trips">Report Viaggi</option>
                 <option value="fuel">Report Carburante</option>
                 <option value="accounting">Report Economico</option>
@@ -983,37 +1081,37 @@
               </select>
             </div>
             <div class="field" x-show="reportFilters.kind==='statement' && isAdmin">
-              <label class="label">Volontario (Estratto Conto)</label>
-              <select class="select" x-model="reportFilters.user_id" @change="reportFilters.budget_id=''; loadReportPreview()">
+              <label class="label" for="rep-user">Volontario (Estratto Conto)</label>
+              <select id="rep-user" class="select" x-model="reportFilters.user_id" @change="reportFilters.budget_id=''; loadReportPreview()">
                 <option value="">Tutti (Generale) / Seleziona...</option>
                 <template x-for="u in activeUsers" :key="u.id"><option :value="u.id" x-text="u.full_name"></option></template>
               </select>
             </div>
             <div class="field" x-show="reportFilters.kind==='statement' || reportFilters.kind==='trips' || reportFilters.kind==='fuel'">
-              <label class="label">Budget / Gruppo</label>
-              <select class="select" x-model="reportFilters.budget_id" @change="if(reportFilters.budget_id) reportFilters.user_id=''; loadReportPreview()">
+              <label class="label" for="rep-budget">Profilo / Gruppo</label>
+              <select id="rep-budget" class="select" x-model="reportFilters.budget_id" @change="if(reportFilters.budget_id) reportFilters.user_id=''; loadReportPreview()">
                 <option value="">Nessuno (tutti)</option>
-                <template x-for="b in budgets" :key="b.id"><option :value="b.id" x-text="b.group_name ? `${b.name} (${b.group_name})` : b.name"></option></template>
+                <template x-for="b in budgets" :key="b.id"><option :value="b.id" x-text="b.group_name && b.group_name !== b.name ? `${b.name} (${b.group_name})` : b.name"></option></template>
               </select>
             </div>
             <div class="field" x-show="reportFilters.kind==='trips' || reportFilters.kind==='fuel'">
-              <label class="label">Veicolo</label>
-              <select class="select" x-model="reportFilters.vehicle_id" @change="loadReportPreview()">
+              <label class="label" for="rep-veh">Veicolo</label>
+              <select id="rep-veh" class="select" x-model="reportFilters.vehicle_id" @change="loadReportPreview()">
                 <option value="">Tutti</option>
                 <template x-for="v in dashboard.vehicles" :key="v.id"><option :value="v.id" x-text="v.name"></option></template>
               </select>
             </div>
             <div class="field">
-              <label class="label">Da Data</label>
-              <input class="input" type="date" x-model="reportFilters.date_from" @change="loadReportPreview()" />
+              <label class="label" for="rep-from">Da Data</label>
+              <input id="rep-from" class="input" type="date" x-model="reportFilters.date_from" @change="loadReportPreview()" />
             </div>
             <div class="field">
-              <label class="label">A Data</label>
-              <input class="input" type="date" x-model="reportFilters.date_to" @change="loadReportPreview()" />
+              <label class="label" for="rep-to">A Data</label>
+              <input id="rep-to" class="input" type="date" x-model="reportFilters.date_to" @change="loadReportPreview()" />
             </div>
             <div class="field" x-show="reportFilters.kind==='trips'">
-              <label class="label">Destinazione</label>
-              <input class="input" type="text" x-model="reportFilters.destination" placeholder="Cerca..." @input.debounce.400ms="loadReportPreview()" />
+              <label class="label" for="rep-dest">Destinazione</label>
+              <input id="rep-dest" class="input" type="text" x-model="reportFilters.destination" placeholder="Cerca..." @input.debounce.400ms="loadReportPreview()" />
             </div>
           </div>
         </div>
@@ -1023,7 +1121,7 @@
             <div>
               <h3 class="card-title" x-text="`Anteprima (${reportPreview.count} righe)`"></h3>
               <template x-if="reportFilters.kind==='statement' && reportPreview.statement">
-                <div class="card-sub" x-text="`Saldo iniziale: ${reportPreview.statement.opening_balance} € • Entrate: +${reportPreview.statement.total_in} € • Uscite: -${reportPreview.statement.total_out} € • Saldo finale: ${reportPreview.statement.closing_balance} €`"></div>
+                <div class="card-sub tabular" x-text="`Saldo iniziale: ${reportPreview.statement.opening_balance} € • Entrate: +${reportPreview.statement.total_in} € • Uscite: -${reportPreview.statement.total_out} € • Saldo finale: ${reportPreview.statement.closing_balance} €`"></div>
               </template>
             </div>
           </div>
@@ -1057,24 +1155,29 @@
 
       <!-- TAB: ADMIN -->
       <section x-show="tab==='admin' && isAdmin">
-        <div class="flex items-center justify-between mb-3 wrap gap-2">
-          <h2 style="font-size:16px; margin:0;">Gestione Utenti</h2>
-          <button class="btn btn-primary btn-sm" @click="openUserModal()">+ Nuovo Utente</button>
+        <div class="section-header">
+          <h2 class="section-title">Gestione Utenti &amp; Amministrazione</h2>
+          <button type="button" class="btn btn-primary btn-sm" @click="openUserModal()">+ Nuovo Utente</button>
         </div>
         <div class="card mb-4">
           <div class="table-wrap">
             <table>
               <thead><tr><th>Nome</th><th>Email</th><th>Ruolo</th><th>Stato</th><th>Azioni</th></tr></thead>
               <tbody>
+                <template x-if="allUsers.length === 0">
+                  <tr><td colspan="5" class="empty-state">Nessun utente trovato.</td></tr>
+                </template>
                 <template x-for="u in allUsers" :key="u.id">
                   <tr>
                     <td x-text="u.full_name"></td>
                     <td x-text="u.email"></td>
-                    <td><span class="badge" :class="u.role==='admin' ? 'badge-info' : 'badge-neutral'" x-text="u.role"></span></td>
+                    <td><span class="badge" :class="u.role==='admin' ? 'badge-info' : 'badge-neutral'" x-text="roleLabel(u.role)"></span></td>
                     <td><span class="badge" :class="u.is_active ? 'badge-success' : 'badge-danger'" x-text="u.is_active ? 'Attivo' : 'Disattivato'"></span></td>
-                    <td class="flex gap-2">
-                      <button class="btn btn-sm" @click="openUserModal(u)">Modifica</button>
-                      <button class="btn btn-sm" x-show="u.id !== user.id" @click="toggleUserActive(u)" x-text="u.is_active ? 'Disattiva' : 'Riattiva'"></button>
+                    <td>
+                      <div class="table-actions">
+                        <button type="button" class="btn btn-sm" @click="openUserModal(u)">Modifica</button>
+                        <button type="button" class="btn btn-sm" :disabled="busyActionKey !== null" x-show="u.id !== user.id" @click="toggleUserActive(u)" x-text="u.is_active ? 'Disattiva' : 'Riattiva'"></button>
+                      </div>
                     </td>
                   </tr>
                 </template>
@@ -1084,20 +1187,20 @@
         </div>
 
         <!-- Sezione Profili Gruppo & Budgets -->
-        <div class="flex items-center justify-between mb-3 wrap gap-2">
-          <h3 style="font-size:15px; margin:0;">Profili Gruppo &amp; Budget Condivisi</h3>
+        <div class="section-header mt-2">
+          <h3 class="card-title" style="font-size:16px;">Profili Gruppo &amp; Budget Condivisi</h3>
           <div class="flex items-center gap-2 wrap">
-            <select class="select" style="width:auto; padding:5px 10px; font-size:12px;" x-model="budgetGroupFilter" x-show="budgetGroupsList().length > 0">
-              <option value="">Tutti i gruppi</option>
+            <select aria-label="Filtra profili per gruppo" class="select" style="width:auto; padding:5px 10px; font-size:12px;" x-model="budgetGroupFilter" x-show="budgetGroupsList().length > 0">
+              <option value="">Tutte le etichette</option>
               <template x-for="g in budgetGroupsList()" :key="g"><option :value="g" x-text="g"></option></template>
               <option value="__NONE__">Senza gruppo</option>
             </select>
-            <label class="flex items-center gap-2" style="font-size:12px; cursor:pointer;">
+            <label class="flex items-center gap-2" style="font-size:12px; cursor:pointer; padding:4px;">
               <input type="checkbox" x-model="showInactiveBudgets" @change="loadAccounting()" />
               <span>Mostra archiviati</span>
             </label>
             <template x-if="isAdmin">
-              <button class="btn btn-primary btn-sm" @click="openBudgetModal()" x-text="`+ ${nextGroupDefaultName()}`"></button>
+              <button type="button" class="btn btn-primary btn-sm" @click="openBudgetModal()" x-text="`+ ${nextGroupDefaultName()}`"></button>
             </template>
           </div>
         </div>
@@ -1111,9 +1214,9 @@
                 <div>
                   <div class="flex items-center gap-2 wrap">
                     <h4 class="card-title" x-text="b.name"></h4>
-                    <span class="badge badge-info" x-show="b.group_name" x-text="b.group_name"></span>
-                    <span class="badge badge-neutral" x-text="b.category"></span>
-                    <span class="badge" :class="b.status_flag==='EXCEEDED' ? 'badge-danger' : (b.status_flag==='WARNING' ? 'badge-warning' : 'badge-success')" x-text="b.usage_pct + '%'"></span>
+                    <span class="badge badge-info" x-show="b.group_name && b.group_name !== b.name" x-text="b.group_name"></span>
+                    <span class="badge badge-neutral" x-text="budgetCategoryLabel(b.category)"></span>
+                    <span class="badge tabular" x-show="Number(b.effective_budget_eur) > 0" :class="b.status_flag==='EXCEEDED' ? 'badge-danger' : (b.status_flag==='WARNING' ? 'badge-warning' : 'badge-success')" x-text="b.usage_pct + '%'"></span>
                   </div>
                   <div class="card-sub">
                     <span x-text="b.vehicle_name"></span>
@@ -1128,20 +1231,20 @@
               </div>
               <template x-if="Number(b.effective_budget_eur) > 0">
                 <div>
-                  <div style="height:8px; background:var(--bg-subtle); border-radius:999px; overflow:hidden; margin-bottom:10px;">
-                    <div :style="`height:100%; width:${Math.min(100, b.usage_pct)}%; background:${b.status_flag==='EXCEEDED' ? 'var(--danger)' : (b.status_flag==='WARNING' ? 'var(--warning)' : 'var(--success)')};`"></div>
+                  <div class="budget-progress mb-3">
+                    <div class="budget-progress-bar" :style="`width:${Math.min(100, b.usage_pct)}%; background:${b.status_flag==='EXCEEDED' ? 'var(--danger)' : (b.status_flag==='WARNING' ? 'var(--warning)' : 'var(--success)')};`"></div>
                   </div>
                   <div class="grid-3" style="font-size:12px; gap:8px;">
-                    <div><div class="kpi-label">Plafond</div><strong x-text="fmtEur(b.effective_budget_eur)"></strong></div>
-                    <div><div class="kpi-label">Speso</div><strong x-text="fmtEur(b.spent_eur)"></strong></div>
-                    <div><div class="kpi-label">Residuo</div><strong :class="Number(b.remaining_eur) < 0 ? 'text-danger' : 'text-success'" x-text="fmtEur(b.remaining_eur)"></strong></div>
+                    <div><div class="kpi-label">Plafond</div><strong class="tabular" x-text="fmtEur(b.effective_budget_eur)"></strong></div>
+                    <div><div class="kpi-label">Speso</div><strong class="tabular" x-text="fmtEur(b.spent_eur)"></strong></div>
+                    <div><div class="kpi-label">Residuo</div><strong class="tabular" :class="Number(b.remaining_eur) < 0 ? 'text-danger' : 'text-success'" x-text="fmtEur(b.remaining_eur)"></strong></div>
                   </div>
                 </div>
               </template>
               <template x-if="Number(b.effective_budget_eur) <= 0">
                 <div class="flex items-center justify-between" style="font-size:12px; padding:6px 0;">
                   <span class="text-muted">Spesa tracciata del gruppo</span>
-                  <strong x-text="fmtEur(b.spent_eur)"></strong>
+                  <strong class="tabular" x-text="fmtEur(b.spent_eur)"></strong>
                 </div>
               </template>
               <template x-if="b.recent_transactions && b.recent_transactions.length > 0">
@@ -1149,7 +1252,7 @@
                   <template x-for="tx in b.recent_transactions.slice(0, 3)" :key="tx.id">
                     <div class="flex items-center justify-between" style="padding:2px 0;">
                       <span x-text="`${tx.description} (${tx.tx_type==='TOP_UP' ? 'Ricarica' : 'Spesa'})`"></span>
-                      <strong :class="tx.tx_type==='TOP_UP' ? 'text-success' : 'text-danger'" x-text="(tx.tx_type==='TOP_UP' ? '+' : '-') + fmtEur(tx.amount_eur)"></strong>
+                      <strong class="tabular" :class="tx.tx_type==='TOP_UP' ? 'text-success' : 'text-danger'" x-text="(tx.tx_type==='TOP_UP' ? '+' : '-') + fmtEur(tx.amount_eur)"></strong>
                     </div>
                   </template>
                 </div>
@@ -1158,9 +1261,9 @@
                 <a class="btn btn-sm" :href="`/api/reports/statement/pdf?budget_id=${b.id}`" target="_blank">Estratto Conto PDF</a>
                 <template x-if="isAdmin">
                   <div class="flex gap-2 wrap">
-                    <button class="btn btn-sm btn-primary" x-show="b.is_active" @click="openBudgetTxModal(b)">+ Spesa / Ricarica</button>
-                    <button class="btn btn-sm" @click="openBudgetModal(b)">Modifica</button>
-                    <button class="btn btn-sm btn-danger" x-show="b.is_active" @click="deleteOrArchiveBudget(b)">Rimuovi</button>
+                    <button type="button" class="btn btn-sm btn-primary" x-show="b.is_active" @click="openBudgetTxModal(b)">+ Spesa / Ricarica</button>
+                    <button type="button" class="btn btn-sm" @click="openBudgetModal(b)">Modifica</button>
+                    <button type="button" class="btn btn-sm btn-danger-soft" :disabled="busyActionKey !== null" x-show="b.is_active" @click="deleteOrArchiveBudget(b)"><span x-html="icon('trash', 13)"></span><span>Rimuovi</span></button>
                   </div>
                 </template>
               </div>
@@ -1170,41 +1273,49 @@
 
         <div class="grid-2">
           <div class="card">
-            <div class="card-header"><h3 class="card-title">Impostazioni Intestazione &amp; Avvisi</h3></div>
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">Intestazione Report PDF &amp; Avvisi</h3>
+                <div class="card-sub">I testi qui configurati compaiono nei report PDF esportati</div>
+              </div>
+            </div>
             <div class="form-grid">
               <div class="field field-full">
-                <label class="label">Nome Organizzazione</label>
-                <input class="input" type="text" x-model="settingsData.org_name" />
+                <label class="label" for="set-org">Nome Organizzazione (PDF)</label>
+                <input id="set-org" class="input" type="text" x-model="settingsData.org_name" />
               </div>
               <div class="field field-full">
-                <label class="label">Nome Progetto</label>
-                <input class="input" type="text" x-model="settingsData.project_name" />
+                <label class="label" for="set-proj">Nome Progetto (PDF)</label>
+                <input id="set-proj" class="input" type="text" x-model="settingsData.project_name" />
               </div>
               <div class="field field-full">
-                <label class="label">Soglia Avviso Viaggio Dimenticato (ore)</label>
-                <input class="input" type="number" min="1" x-model="settingsData.forgotten_trip_hours" />
+                <label class="label" for="set-hours">Soglia Avviso Viaggio Dimenticato (ore)</label>
+                <input id="set-hours" class="input" type="number" min="1" x-model="settingsData.forgotten_trip_hours" />
               </div>
               <div class="field field-full">
-                <button class="btn btn-primary btn-sm" @click="saveSettings()">Salva impostazioni</button>
+                <button type="button" class="btn btn-primary btn-sm" :disabled="submitting" @click="saveSettings()" x-text="submitting ? 'Salvataggio...' : 'Salva impostazioni'"></button>
               </div>
             </div>
           </div>
 
           <div class="card">
             <div class="card-header"><h3 class="card-title">Audit Log Operazioni</h3></div>
-            <div class="table-wrap" style="max-height:320px; overflow-y:auto;">
+            <div class="table-wrap table-scroll-y">
               <table>
                 <thead><tr><th>Data</th><th>Utente</th><th>Azione</th><th>Entità</th></tr></thead>
                 <tbody>
+                  <template x-if="auditLogs.length === 0">
+                    <tr><td colspan="4" class="empty-state">Nessun evento di audit registrato.</td></tr>
+                  </template>
                   <template x-for="al in auditLogs" :key="al.id">
                     <tr>
-                      <td x-text="fmtDate(al.created_at)"></td>
+                      <td class="nowrap" x-text="fmtDate(al.created_at)"></td>
                       <td x-text="al.user_name"></td>
                       <td>
                         <div x-text="al.action"></div>
-                        <div class="text-muted" style="font-size:11px;" x-show="al.reason" x-text="al.reason"></div>
+                        <div class="text-muted mt-1" style="font-size:11px;" x-show="al.reason" x-text="al.reason"></div>
                       </td>
-                      <td x-text="`${al.entity_type}#${al.entity_id ?? '-'}`"></td>
+                      <td class="tabular nowrap" x-text="`${al.entity_type}#${al.entity_id ?? '-'}`"></td>
                     </tr>
                   </template>
                 </tbody>
@@ -1216,22 +1327,27 @@
 
       <!-- TAB: PROFILO & OFFLINE -->
       <section x-show="tab==='profile'">
+        <div class="section-header">
+          <h2 class="section-title">Profilo, Tema &amp; Sincronizzazione Offline</h2>
+        </div>
         <div class="grid-2 mb-4">
           <div class="card">
-            <div class="card-header"><h3 class="card-title">Profilo &amp; Tema</h3></div>
-            <p><strong>Nome:</strong> <span x-text="user.full_name"></span></p>
-            <p><strong>Email:</strong> <span x-text="user.email"></span></p>
-            <p><strong>Ruolo:</strong> <span x-text="isAdmin ? 'Amministratore' : 'Volontario'"></span></p>
-            <div class="field mt-3">
+            <div class="card-header"><h3 class="card-title">Profilo &amp; Preferenze</h3></div>
+            <div class="kv-list">
+              <div class="kv-row"><span class="kv-label">Nome</span><span class="kv-val" x-text="user.full_name"></span></div>
+              <div class="kv-row"><span class="kv-label">Email</span><span class="kv-val" x-text="user.email"></span></div>
+              <div class="kv-row"><span class="kv-label">Ruolo</span><span class="kv-val" x-text="isAdmin ? 'Amministratore' : 'Volontario'"></span></div>
+            </div>
+            <div class="field mt-4">
               <label class="label">Tema Interfaccia</label>
-              <select class="select" :value="theme" @change="setTheme($event.target.value)">
-                <option value="auto">Automatico (sistema)</option>
-                <option value="light">Tema Chiaro</option>
-                <option value="dark">Tema Scuro</option>
-              </select>
+              <div class="segmented-control" role="group" aria-label="Selezione tema interfaccia">
+                <button type="button" class="segmented-btn" :class="{active: theme==='auto'}" @click="setTheme('auto')"><span x-html="icon('monitor', 14)"></span><span>Auto</span></button>
+                <button type="button" class="segmented-btn" :class="{active: theme==='light'}" @click="setTheme('light')"><span x-html="icon('sun', 14)"></span><span>Chiaro</span></button>
+                <button type="button" class="segmented-btn" :class="{active: theme==='dark'}" @click="setTheme('dark')"><span x-html="icon('moon', 14)"></span><span>Scuro</span></button>
+              </div>
             </div>
             <template x-if="isAdmin">
-              <button class="btn btn-sm mt-3" @click="switchTab('admin')">Apri Pannello Utenti &amp; Audit</button>
+              <button type="button" class="btn btn-sm mt-4" @click="switchTab('admin')">Apri Pannello Utenti &amp; Audit</button>
             </template>
           </div>
 
@@ -1241,12 +1357,12 @@
                 <h3 class="card-title">Coda Sincronizzazione Offline</h3>
                 <div class="card-sub">Le modifiche allo stato dei veicoli diventano definitive solo dopo conferma del server</div>
               </div>
-              <button class="btn btn-sm btn-primary" :disabled="!online" @click="syncNow()">Sincronizza ora</button>
+              <button type="button" class="btn btn-sm btn-primary" :disabled="!online" @click="syncNow()">Sincronizza ora</button>
             </div>
             <template x-if="outbox.length === 0">
               <div class="empty-state">Nessuna operazione salvata localmente.</div>
             </template>
-            <div style="display:flex; flex-direction:column; gap:8px;">
+            <div class="stack-sm">
               <template x-for="item in outbox" :key="item.id">
                 <div class="alert" :class="item.status==='SYNCED' ? 'alert-success' : (item.status==='SYNC_ERROR' ? 'alert-danger' : 'alert-warning')">
                   <div style="flex:1;">
@@ -1256,7 +1372,7 @@
                       <span x-show="item.errorMessage" x-text="' — ' + item.errorMessage"></span>
                     </div>
                   </div>
-                  <button class="btn btn-sm" @click="removeOutboxItem(item.id)">Rimuovi</button>
+                  <button type="button" class="btn btn-sm" @click="removeOutboxItem(item.id)">Rimuovi</button>
                 </div>
               </template>
             </div>
@@ -1268,38 +1384,42 @@
   </div>
 
   <!-- Bottom Navigation Mobile -->
-  <nav class="bottom-nav">
-    <button class="bottom-nav-btn" :class="{active: tab==='dashboard'}" @click="switchTab('dashboard')">
-      <span x-html="icon('home', 19)"></span><span>Home</span>
+  <nav class="bottom-nav" aria-label="Navigazione mobile">
+    <button type="button" class="bottom-nav-btn" :class="{active: tab==='dashboard'}" @click="switchTab('dashboard')">
+      <span class="bottom-nav-icon" x-html="icon('home', 19)"></span><span>Home</span>
     </button>
-    <button class="bottom-nav-btn" :class="{active: tab==='trips'}" @click="switchTab('trips')">
-      <span x-html="icon('route', 19)"></span><span>Viaggi</span>
+    <button type="button" class="bottom-nav-btn" :class="{active: tab==='trips'}" @click="switchTab('trips')">
+      <span class="bottom-nav-icon" x-html="icon('route', 19)"></span><span>Viaggi</span>
     </button>
-    <button class="bottom-nav-btn" :class="{active: tab==='refuels'}" @click="switchTab('refuels')">
-      <span x-html="icon('fuel', 19)"></span><span>Riforn.</span>
+    <button type="button" class="bottom-nav-btn" :class="{active: tab==='refuels'}" @click="switchTab('refuels')">
+      <span class="bottom-nav-icon" x-html="icon('fuel', 19)"></span><span>Riforn.</span>
     </button>
-    <button class="bottom-nav-btn" :class="{active: tab==='accounting'}" @click="switchTab('accounting')">
-      <span x-html="icon('wallet', 19)"></span><span>Saldi</span>
+    <button type="button" class="bottom-nav-btn" :class="{active: tab==='accounting'}" @click="switchTab('accounting')">
+      <span class="bottom-nav-icon" x-html="icon('wallet', 19)"></span><span>Saldi</span>
     </button>
-    <button class="bottom-nav-btn" :class="{active: mobileMenuOpen || ['fleet','photos','reports','issues','admin','profile'].includes(tab)}" @click="mobileMenuOpen = !mobileMenuOpen">
-      <span x-html="icon('more', 19)"></span><span>Altro</span>
+    <button type="button" class="bottom-nav-btn" :class="{active: mobileMenuOpen || ['fleet','photos','reports','issues','admin','profile'].includes(tab)}" :aria-expanded="mobileMenuOpen" @click="mobileMenuOpen = !mobileMenuOpen">
+      <span class="bottom-nav-icon">
+        <span x-html="icon('more', 19)"></span>
+        <span class="nav-dot" x-show="mediaCounts.pending > 0" aria-hidden="true"></span>
+      </span>
+      <span>Altro</span>
     </button>
   </nav>
 
   <!-- Menu Mobile a comparsa ("••• Altro") -->
   <template x-if="mobileMenuOpen">
     <div class="mobile-more-backdrop" @click.self="mobileMenuOpen = false">
-      <div class="mobile-more-sheet">
+      <div class="mobile-more-sheet" role="dialog" aria-modal="true" aria-label="Tutte le sezioni">
         <div class="flex items-center justify-between mb-3">
           <strong style="font-size:15px;">Tutte le sezioni</strong>
-          <button type="button" class="btn btn-sm" @click="mobileMenuOpen = false">Chiudi</button>
+          <button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi menu" @click="mobileMenuOpen = false" x-html="icon('x', 18)"></button>
         </div>
         <div class="field mb-3">
           <div class="flex items-center justify-between mb-1">
-            <label class="label" style="margin:0;">Profilo Gruppo</label>
-            <button type="button" class="btn btn-sm" style="padding:2px 8px; font-size:11px;" x-show="isAdmin" @click="mobileMenuOpen=false; openBudgetModal()" x-text="`+ ${nextGroupDefaultName()}`"></button>
+            <label class="label" for="mobile-sheet-budget" style="margin:0;">Profilo Gruppo</label>
+            <button type="button" class="btn btn-xs" x-show="isAdmin" @click="mobileMenuOpen=false; openBudgetModal()" x-text="`+ ${nextGroupDefaultName()}`"></button>
           </div>
-          <select class="select" x-model="activeBudgetId" @change="selectActiveBudget($event.target.value); mobileMenuOpen = false">
+          <select id="mobile-sheet-budget" class="select" x-model="activeBudgetId" @change="selectActiveBudget($event.target.value); mobileMenuOpen = false">
             <option value="">Tutti i gruppi (Flotta)</option>
             <template x-for="b in budgets.filter(x => x.is_active)" :key="b.id">
               <option :value="String(b.id)" x-text="`${b.name}${b.vehicle_id ? ' • ' + b.vehicle_name : ''}`"></option>
@@ -1337,13 +1457,13 @@
 
   <!-- MODALI OPERATIVI -->
   <template x-if="modal !== null">
-    <div class="modal-backdrop" @click.self="modal = null">
-      <div class="modal-panel">
+    <div class="modal-backdrop" @click.self="closeModal()">
+      <div class="modal-panel" role="dialog" aria-modal="true">
 
         <!-- Modale Inizio Viaggio -->
         <template x-if="modal==='startTrip'">
           <form @submit.prevent="submitStartTrip()">
-            <div class="card-header"><h3 class="card-title">Inizia Nuovo Viaggio</h3><button type="button" class="btn btn-sm" @click="modal=null">Chiudi</button></div>
+            <div class="card-header"><h3 class="card-title">Inizia Nuovo Viaggio</h3><button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button></div>
             <div class="form-grid">
               <div class="field">
                 <label class="label">Chilometraggio attuale cruscotto</label>
@@ -1369,7 +1489,7 @@
                 <div class="hint mb-2">Guidatore: <strong x-text="user.full_name"></strong> (incluso automaticamente). Seleziona eventuali passeggeri (anche di altri gruppi):</div>
                 <div class="flex gap-2 wrap">
                   <template x-for="u in sortedPassengersFor(user.id)" :key="u.id">
-                    <span class="pax-chip" :class="{selected: startForm.passenger_ids.includes(u.id)}" @click="togglePax(startForm.passenger_ids, u.id)" x-text="u.full_name + (!isMemberOfActiveGroup(u.id) ? ' (altro gruppo)' : '')"></span>
+                    <button type="button" class="pax-chip" :class="{selected: startForm.passenger_ids.includes(u.id)}" :aria-pressed="startForm.passenger_ids.includes(u.id)" @click="togglePax(startForm.passenger_ids, u.id)" x-text="u.full_name + (!isMemberOfActiveGroup(u.id) ? ' (altro gruppo)' : '')"></button>
                   </template>
                 </div>
                 <div class="hint mt-1" x-show="activeUsers.filter(x => x.id !== user.id).length === 0">Nessun altro volontario attivo registrato.</div>
@@ -1404,11 +1524,20 @@
         <!-- Modale Tappa / Cambio Passeggeri -->
         <template x-if="modal==='stopTrip'">
           <form @submit.prevent="submitStopTrip()">
-            <div class="card-header"><h3 class="card-title">TAPPA / CAMBIO PASSEGGERI</h3><button type="button" class="btn btn-sm" @click="modal=null">Chiudi</button></div>
+            <div class="card-header"><h3 class="card-title">Tappa / Cambio passeggeri</h3><button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button></div>
             <div class="form-grid">
+              <template x-if="stopTripTarget">
+                <div class="field field-full alert alert-info" style="padding:8px 12px; font-size:12px;">
+                  <div>
+                    Tratta attuale: <strong x-text="`${stopTripTarget.origin} → ${stopTripTarget.destination}`"></strong> •
+                    Km partenza: <strong class="tabular" x-text="stopTripTarget.start_odometer"></strong>
+                    <span class="tabular" x-show="Number(stopForm.current_odometer) >= stopTripTarget.start_odometer"> • Percorsi finora: <strong x-text="(Number(stopForm.current_odometer) - stopTripTarget.start_odometer) + ' km'"></strong></span>
+                  </div>
+                </div>
+              </template>
               <div class="field">
                 <label class="label">Chilometri alla tappa</label>
-                <input class="input" type="number" min="0" required x-model="stopForm.current_odometer" />
+                <input class="input" type="number" :min="stopTripTarget ? stopTripTarget.start_odometer : 0" required x-model="stopForm.current_odometer" />
               </div>
               <div class="field">
                 <label class="label">Tipologia segmento successivo</label>
@@ -1423,10 +1552,10 @@
               </div>
               <div class="field field-full">
                 <label class="label">Occupanti per il nuovo segmento</label>
-                <div class="hint mb-2">Guidatore: <strong x-text="user.full_name"></strong> (incluso automaticamente). Seleziona i passeggeri (anche di altri gruppi):</div>
+                <div class="hint mb-2">Guidatore: <strong x-text="stopTripTarget ? stopTripTarget.driver_name : user.full_name"></strong> (incluso automaticamente). Seleziona i passeggeri (anche di altri gruppi):</div>
                 <div class="flex gap-2 wrap">
-                  <template x-for="u in sortedPassengersFor(user.id)" :key="u.id">
-                    <span class="pax-chip" :class="{selected: stopForm.next_passenger_ids.includes(u.id)}" @click="togglePax(stopForm.next_passenger_ids, u.id)" x-text="u.full_name + (!isMemberOfActiveGroup(u.id) ? ' (altro gruppo)' : '')"></span>
+                  <template x-for="u in sortedPassengersFor(stopTripTarget ? stopTripTarget.driver_id : user.id)" :key="u.id">
+                    <button type="button" class="pax-chip" :class="{selected: stopForm.next_passenger_ids.includes(u.id)}" :aria-pressed="stopForm.next_passenger_ids.includes(u.id)" @click="togglePax(stopForm.next_passenger_ids, u.id)" x-text="u.full_name + (!isMemberOfActiveGroup(u.id) ? ' (altro gruppo)' : '')"></button>
                   </template>
                 </div>
               </div>
@@ -1447,7 +1576,7 @@
                 </template>
               </div>
               <div class="field field-full">
-                <button class="btn btn-primary btn-block" :disabled="submitting" type="submit">Chiudi segmento e apri successivo</button>
+                <button class="btn btn-primary btn-block" :disabled="submitting" type="submit" x-text="submitting ? 'Salvataggio...' : 'Chiudi segmento e apri successivo'"></button>
               </div>
             </div>
           </form>
@@ -1456,7 +1585,7 @@
         <!-- Modale Viaggio a Posteriori -->
         <template x-if="modal==='retroTrip'">
           <form @submit.prevent="submitRetroTrip()">
-            <div class="card-header"><h3 class="card-title">Registra Viaggio a Posteriori</h3><button type="button" class="btn btn-sm" @click="modal=null">Chiudi</button></div>
+            <div class="card-header"><h3 class="card-title">Registra Viaggio a Posteriori</h3><button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button></div>
             <div class="form-grid">
               <div class="field">
                 <label class="label">Veicolo</label>
@@ -1497,10 +1626,13 @@
                   <button type="button" class="btn btn-sm" @click="addRetroSegment()">+ Aggiungi segmento</button>
                 </div>
                 <template x-for="(seg, idx) in retroForm.segments" :key="idx">
-                  <div class="card mb-2" style="padding:12px; background: var(--bg-subtle);">
+                  <div class="card-nested mb-2">
                     <div class="flex items-center justify-between mb-2">
-                      <strong style="font-size:12px;" x-text="`Segmento #${idx + 1}`"></strong>
-                      <button type="button" class="btn btn-sm" x-show="retroForm.segments.length > 1" @click="removeRetroSegment(idx)">Rimuovi</button>
+                      <div class="flex items-center gap-2">
+                        <strong style="font-size:12px;" x-text="`Segmento #${idx + 1}`"></strong>
+                        <span class="badge badge-neutral tabular" x-show="Number(seg.end_odometer) >= Number(seg.start_odometer)" x-text="`${Number(seg.end_odometer) - Number(seg.start_odometer)} km`"></span>
+                      </div>
+                      <button type="button" class="btn btn-xs btn-danger-soft" x-show="retroForm.segments.length > 1" @click="removeRetroSegment(idx)">Rimuovi</button>
                     </div>
                     <div class="form-grid">
                       <div class="field">
@@ -1524,14 +1656,14 @@
                       </div>
                       <div class="field">
                         <label class="label">Km finali</label>
-                        <input class="input" type="number" min="0" required x-model="seg.end_odometer" />
+                        <input class="input" type="number" :min="seg.start_odometer || 0" required x-model="seg.end_odometer" />
                       </div>
                       <div class="field field-full">
                         <label class="label">Occupanti</label>
                         <div class="hint mb-1">Guidatore: <strong x-text="userNameById(retroForm.driver_id)"></strong> (incluso). Passeggeri (anche altri gruppi):</div>
                         <div class="flex gap-2 wrap">
                           <template x-for="u in sortedPassengersFor(retroForm.driver_id)" :key="u.id">
-                            <span class="pax-chip" :class="{selected: seg.passenger_ids.includes(u.id)}" @click="togglePax(seg.passenger_ids, u.id)" x-text="u.full_name + (!isMemberOfActiveGroup(u.id) ? ' (altro gruppo)' : '')"></span>
+                            <button type="button" class="pax-chip" :class="{selected: seg.passenger_ids.includes(u.id)}" :aria-pressed="seg.passenger_ids.includes(u.id)" @click="togglePax(seg.passenger_ids, u.id)" x-text="u.full_name + (!isMemberOfActiveGroup(u.id) ? ' (altro gruppo)' : '')"></button>
                           </template>
                         </div>
                       </div>
@@ -1552,10 +1684,12 @@
               <div class="field">
                 <label class="label">Foto cruscotto inizio (opz.)</label>
                 <input class="input" type="file" accept="image/*" capture="environment" @change="handleNamedPhotoSelect($event, retroForm, 'start_photo')" />
+                <template x-if="retroForm.start_photo"><img class="photo-preview mt-2" :src="retroForm.start_photo.previewUrl" alt="Anteprima inizio" /></template>
               </div>
               <div class="field">
                 <label class="label">Foto cruscotto fine (opz.)</label>
                 <input class="input" type="file" accept="image/*" capture="environment" @change="handleNamedPhotoSelect($event, retroForm, 'end_photo')" />
+                <template x-if="retroForm.end_photo"><img class="photo-preview mt-2" :src="retroForm.end_photo.previewUrl" alt="Anteprima fine" /></template>
               </div>
               <div class="field field-full">
                 <label class="label">Note</label>
@@ -1573,7 +1707,7 @@
           <form @submit.prevent="submitEditTrip()">
             <div class="card-header">
               <h3 class="card-title" x-text="`Modifica Viaggio #${editTripForm.id}`"></h3>
-              <button type="button" class="btn btn-sm" @click="modal=null">Chiudi</button>
+              <button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button>
             </div>
             <div class="form-grid">
               <div class="field">
@@ -1583,7 +1717,7 @@
               <template x-if="isAdmin">
                 <div class="field">
                   <label class="label">Guidatore</label>
-                  <select class="select" required x-model="editTripForm.driver_id">
+                  <select class="select" required x-model="editTripForm.driver_id" @change="onEditTripDriverChange()">
                     <template x-for="u in activeUsers" :key="u.id"><option :value="u.id" x-text="u.full_name"></option></template>
                   </select>
                 </div>
@@ -1609,10 +1743,13 @@
                   <button type="button" class="btn btn-sm" @click="addEditTripSegment()">+ Aggiungi segmento</button>
                 </div>
                 <template x-for="(seg, idx) in editTripForm.segments" :key="idx">
-                  <div class="card mb-2" style="padding:12px; background: var(--bg-subtle);">
+                  <div class="card-nested mb-2">
                     <div class="flex items-center justify-between mb-2">
-                      <strong style="font-size:12px;" x-text="`Segmento #${idx + 1}`"></strong>
-                      <button type="button" class="btn btn-sm" x-show="editTripForm.segments.length > 1" @click="removeEditTripSegment(idx)">Rimuovi</button>
+                      <div class="flex items-center gap-2">
+                        <strong style="font-size:12px;" x-text="`Segmento #${idx + 1}`"></strong>
+                        <span class="badge badge-neutral tabular" x-show="Number(seg.end_odometer) >= Number(seg.start_odometer)" x-text="`${Number(seg.end_odometer) - Number(seg.start_odometer)} km`"></span>
+                      </div>
+                      <button type="button" class="btn btn-xs btn-danger-soft" x-show="editTripForm.segments.length > 1" @click="removeEditTripSegment(idx)">Rimuovi</button>
                     </div>
                     <div class="form-grid">
                       <div class="field">
@@ -1636,14 +1773,14 @@
                       </div>
                       <div class="field">
                         <label class="label">Km finali</label>
-                        <input class="input" type="number" min="0" required x-model="seg.end_odometer" />
+                        <input class="input" type="number" :min="seg.start_odometer || 0" required x-model="seg.end_odometer" />
                       </div>
                       <div class="field field-full">
                         <label class="label">Occupanti (anche altri gruppi)</label>
                         <div class="hint mb-1">Guidatore: <strong x-text="userNameById(editTripForm.driver_id)"></strong> (incluso). Passeggeri:</div>
                         <div class="flex gap-2 wrap">
                           <template x-for="u in sortedPassengersFor(editTripForm.driver_id)" :key="u.id">
-                            <span class="pax-chip" :class="{selected: seg.passenger_ids.includes(u.id)}" @click="togglePax(seg.passenger_ids, u.id)" x-text="u.full_name + (!isMemberOfActiveGroup(u.id) ? ' (altro gruppo)' : '')"></span>
+                            <button type="button" class="pax-chip" :class="{selected: seg.passenger_ids.includes(u.id)}" :aria-pressed="seg.passenger_ids.includes(u.id)" @click="togglePax(seg.passenger_ids, u.id)" x-text="u.full_name + (!isMemberOfActiveGroup(u.id) ? ' (altro gruppo)' : '')"></button>
                           </template>
                         </div>
                       </div>
@@ -1664,6 +1801,7 @@
               <div class="field">
                 <label class="label">Sostituisci foto inizio (opz.)</label>
                 <input class="input" type="file" accept="image/*" capture="environment" @change="handleNamedPhotoSelect($event, editTripForm, 'start_photo')" />
+                <template x-if="editTripForm.start_photo"><img class="photo-preview mt-2" :src="editTripForm.start_photo.previewUrl" alt="Nuova foto inizio" /></template>
                 <label class="flex items-center gap-2 mt-2" x-show="editTripForm.has_start_photo && !editTripForm.start_photo" style="font-size:12px;">
                   <input type="checkbox" x-model="editTripForm.clear_start_photo" /><span>Rimuovi foto inizio attuale</span>
                 </label>
@@ -1671,6 +1809,7 @@
               <div class="field">
                 <label class="label">Sostituisci foto fine (opz.)</label>
                 <input class="input" type="file" accept="image/*" capture="environment" @change="handleNamedPhotoSelect($event, editTripForm, 'end_photo')" />
+                <template x-if="editTripForm.end_photo"><img class="photo-preview mt-2" :src="editTripForm.end_photo.previewUrl" alt="Nuova foto fine" /></template>
                 <label class="flex items-center gap-2 mt-2" x-show="editTripForm.has_end_photo && !editTripForm.end_photo" style="font-size:12px;">
                   <input type="checkbox" x-model="editTripForm.clear_end_photo" /><span>Rimuovi foto fine attuale</span>
                 </label>
@@ -1689,11 +1828,20 @@
         <!-- Modale Fine Viaggio -->
         <template x-if="modal==='endTrip'">
           <form @submit.prevent="submitEndTrip()">
-            <div class="card-header"><h3 class="card-title">Termina Viaggio</h3><button type="button" class="btn btn-sm" @click="modal=null">Chiudi</button></div>
+            <div class="card-header"><h3 class="card-title">Termina Viaggio</h3><button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button></div>
             <div class="form-grid">
+              <template x-if="endTripTarget">
+                <div class="field field-full alert alert-info" style="padding:8px 12px; font-size:12px;">
+                  <div>
+                    <strong x-text="endTripTarget.vehicle_label"></strong><span x-show="endTripTarget.route" x-text="` • ${endTripTarget.route}`"></span> •
+                    Km inizio segmento: <strong class="tabular" x-text="endTripTarget.seg_start_odometer"></strong>
+                    <span class="tabular" x-show="Number(endForm.end_odometer) >= endTripTarget.seg_start_odometer"> • Delta: <strong x-text="(Number(endForm.end_odometer) - endTripTarget.seg_start_odometer) + ' km'"></strong></span>
+                  </div>
+                </div>
+              </template>
               <div class="field field-full">
                 <label class="label">Chilometraggio finale cruscotto</label>
-                <input class="input" type="number" min="0" required x-model="endForm.end_odometer" />
+                <input class="input" type="number" :min="endTripTarget ? endTripTarget.seg_start_odometer : 0" required x-model="endForm.end_odometer" />
               </div>
               <div class="field field-full">
                 <label class="label">Foto cruscotto finale</label>
@@ -1726,7 +1874,7 @@
                 </div>
               </template>
               <div class="field field-full">
-                <button class="btn btn-primary btn-block" :disabled="submitting" type="submit">Conferma Fine Viaggio</button>
+                <button class="btn btn-primary btn-block" :disabled="submitting" type="submit" x-text="submitting ? 'Chiusura in corso...' : 'Conferma Fine Viaggio'"></button>
               </div>
             </div>
           </form>
@@ -1735,42 +1883,44 @@
         <!-- Modale Annulla Viaggio -->
         <template x-if="modal==='cancelTrip'">
           <form @submit.prevent="submitCancelTrip()">
-            <div class="card-header"><h3 class="card-title">Annulla Viaggio</h3><button type="button" class="btn btn-sm" @click="modal=null">Chiudi</button></div>
+            <div class="card-header"><h3 class="card-title">Annulla Viaggio</h3><button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button></div>
+            <div class="hint mb-3">L'annullamento mantiene il record nello storico per audit stornando i movimenti contabili.</div>
             <div class="field mb-3">
               <label class="label">Motivazione annullamento (obbligatoria)</label>
               <textarea class="textarea" required minlength="3" x-model="cancelForm.reason"></textarea>
             </div>
-            <button class="btn btn-danger btn-block" type="submit">Conferma Annullamento e Storno</button>
+            <button class="btn btn-danger btn-block" :disabled="submitting" type="submit" x-text="submitting ? 'Annullamento...' : 'Conferma Annullamento e Storno'"></button>
           </form>
         </template>
 
         <!-- Modale Chiusura Admin -->
         <template x-if="modal==='forceCloseTrip'">
           <form @submit.prevent="submitForceCloseTrip()">
-            <div class="card-header"><h3 class="card-title">Chiusura Amministrativa Viaggio</h3><button type="button" class="btn btn-sm" @click="modal=null">Chiudi</button></div>
+            <div class="card-header"><h3 class="card-title">Chiusura Amministrativa Viaggio</h3><button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button></div>
             <div class="field mb-3"><label class="label">Km finali rilevati</label><input class="input" type="number" required x-model="forceCloseForm.end_odometer" /></div>
             <div class="field mb-3"><label class="label">Motivazione chiusura d'ufficio</label><textarea class="textarea" required minlength="3" x-model="forceCloseForm.reason"></textarea></div>
-            <button class="btn btn-danger btn-block" type="submit">Chiudi d'ufficio</button>
+            <button class="btn btn-danger btn-block" :disabled="submitting" type="submit" x-text="submitting ? 'Chiusura...' : 'Chiudi d'ufficio'"></button>
           </form>
         </template>
 
         <!-- Modale Rifornimento -->
         <template x-if="modal==='refuel'">
           <form @submit.prevent="submitRefuel()">
-            <div class="card-header"><h3 class="card-title">Registra Rifornimento</h3><button type="button" class="btn btn-sm" @click="modal=null">Chiudi</button></div>
+            <div class="card-header"><h3 class="card-title">Registra Rifornimento</h3><button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button></div>
             <div class="form-grid">
               <div class="field">
                 <label class="label">Veicolo</label>
-                <select class="select" required x-model="refuelForm.vehicle_id">
+                <select class="select" required x-model="refuelForm.vehicle_id" @change="onRefuelVehicleChange()">
                   <template x-for="v in dashboard.vehicles" :key="v.id"><option :value="v.id" x-text="v.name"></option></template>
                 </select>
               </div>
               <div class="field">
                 <label class="label">Tipologia rifornimento</label>
                 <select class="select" x-model="refuelForm.refuel_type">
-                  <option value="FULL">Pieno completo</option>
-                  <option value="PARTIAL">Rifornimento parziale</option>
+                  <option value="FULL">Pieno completo (FULL)</option>
+                  <option value="PARTIAL">Rabbocco parziale</option>
                 </select>
+                <div class="hint" x-text="refuelForm.refuel_type==='FULL' ? 'Chiude il ciclo Full-to-Full e consolida il €/km reale.' : 'Verrà sommato al prossimo pieno completo.'"></div>
               </div>
               <div class="field">
                 <label class="label">Chilometraggio (km)</label>
@@ -1783,6 +1933,7 @@
               <div class="field">
                 <label class="label">Litri erogati</label>
                 <input class="input" type="number" step="0.001" min="0.001" required x-model="refuelForm.liters" />
+                <div class="hint tabular" x-show="refuelPricePerLiter()">Prezzo medio stimato: <strong x-text="refuelPricePerLiter() + ' €/L'"></strong></div>
               </div>
               <template x-if="isAdmin">
                 <div class="field">
@@ -1804,9 +1955,9 @@
               <div class="field field-full">
                 <label class="label">Foto scontrino / pompa</label>
                 <input class="input" type="file" accept="image/*" capture="environment" @change="handlePhotoSelect($event, refuelForm)" />
-                <template x-if="refuelForm.photo"><img class="photo-preview mt-2" :src="refuelForm.photo.previewUrl" /></template>
+                <template x-if="refuelForm.photo"><img class="photo-preview mt-2" :src="refuelForm.photo.previewUrl" alt="Anteprima scontrino" /></template>
               </div>
-              <div class="field field-full"><button class="btn btn-primary btn-block" :disabled="submitting" type="submit">Salva Rifornimento</button></div>
+              <div class="field field-full"><button class="btn btn-primary btn-block" :disabled="submitting" type="submit" x-text="submitting ? 'Salvataggio...' : 'Salva Rifornimento'"></button></div>
             </div>
           </form>
         </template>
@@ -1814,7 +1965,7 @@
         <!-- Modale Rettifica Rifornimento -->
         <template x-if="modal==='rectifyRefuel'">
           <form @submit.prevent="submitRectifyRefuel()">
-            <div class="card-header"><h3 class="card-title">Rettifica Tracciata Rifornimento</h3><button type="button" class="btn btn-sm" @click="modal=null">Chiudi</button></div>
+            <div class="card-header"><h3 class="card-title">Rettifica Tracciata Rifornimento</h3><button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button></div>
             <div class="form-grid">
               <div class="field field-full"><label class="flex items-center gap-2"><input type="checkbox" x-model="rectifyForm.void_only" /><span>Annulla soltanto (senza sostituzione)</span></label></div>
               <template x-if="!rectifyForm.void_only">
@@ -1826,7 +1977,7 @@
                 </div>
               </template>
               <div class="field field-full"><label class="label">Motivazione rettifica (obbligatoria)</label><textarea class="textarea" required minlength="3" x-model="rectifyForm.reason"></textarea></div>
-              <div class="field field-full"><button class="btn btn-warning btn-block" type="submit">Esegui Rettifica e Ricalcola</button></div>
+              <div class="field field-full"><button class="btn btn-warning btn-block" :disabled="submitting" type="submit" x-text="submitting ? 'Ricalcolo...' : 'Esegui Rettifica e Ricalcola'"></button></div>
             </div>
           </form>
         </template>
@@ -1834,14 +1985,18 @@
         <!-- Modale Segnalazione -->
         <template x-if="modal==='issue'">
           <form @submit.prevent="submitIssue()">
-            <div class="card-header"><h3 class="card-title">Nuova Segnalazione</h3><button type="button" class="btn btn-sm" @click="modal=null">Chiudi</button></div>
+            <div class="card-header"><h3 class="card-title">Nuova Segnalazione</h3><button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button></div>
             <div class="form-grid">
               <div class="field"><label class="label">Veicolo</label><select class="select" x-model="issueForm.vehicle_id"><template x-for="v in dashboard.vehicles" :key="v.id"><option :value="v.id" x-text="v.name"></option></template></select></div>
               <div class="field"><label class="label">Categoria</label><select class="select" x-model="issueForm.category"><option value="DAMAGE">Danno</option><option value="MECHANICAL">Meccanico</option><option value="WARNING_LIGHT">Spia accesa</option><option value="TIRES">Pneumatici</option><option value="CLEANING">Pulizia</option><option value="OTHER">Altro</option></select></div>
               <div class="field"><label class="label">Priorità</label><select class="select" x-model="issueForm.priority"><option value="LOW">Bassa</option><option value="MEDIUM">Media</option><option value="HIGH">Alta</option><option value="CRITICAL">Critica</option></select></div>
               <div class="field field-full"><label class="label">Descrizione</label><textarea class="textarea" required x-model="issueForm.description"></textarea></div>
-              <div class="field field-full"><label class="label">Foto</label><input class="input" type="file" accept="image/*" capture="environment" @change="handlePhotoSelect($event, issueForm)" /></div>
-              <div class="field field-full"><button class="btn btn-primary btn-block" type="submit">Invia Segnalazione</button></div>
+              <div class="field field-full">
+                <label class="label">Foto</label>
+                <input class="input" type="file" accept="image/*" capture="environment" @change="handlePhotoSelect($event, issueForm)" />
+                <template x-if="issueForm.photo"><img class="photo-preview mt-2" :src="issueForm.photo.previewUrl" alt="Anteprima segnalazione" /></template>
+              </div>
+              <div class="field field-full"><button class="btn btn-primary btn-block" :disabled="submitting" type="submit" x-text="submitting ? 'Invio...' : 'Invia Segnalazione'"></button></div>
             </div>
           </form>
         </template>
@@ -1849,12 +2004,12 @@
         <!-- Modale Modifica Segnalazione Admin -->
         <template x-if="modal==='issueEdit'">
           <form @submit.prevent="submitIssueEdit()">
-            <div class="card-header"><h3 class="card-title">Gestione Segnalazione</h3><button type="button" class="btn btn-sm" @click="modal=null">Chiudi</button></div>
+            <div class="card-header"><h3 class="card-title">Gestione Segnalazione</h3><button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button></div>
             <div class="form-grid">
               <div class="field"><label class="label">Stato</label><select class="select" x-model="issueEditForm.status"><option value="OPEN">Aperta</option><option value="IN_PROGRESS">In lavorazione</option><option value="RESOLVED">Risolta</option><option value="CLOSED">Chiusa</option></select></div>
               <div class="field"><label class="label">Priorità</label><select class="select" x-model="issueEditForm.priority"><option value="LOW">Bassa</option><option value="MEDIUM">Media</option><option value="HIGH">Alta</option><option value="CRITICAL">Critica</option></select></div>
               <div class="field field-full"><label class="label">Note amministratore</label><textarea class="textarea" x-model="issueEditForm.admin_notes"></textarea></div>
-              <div class="field field-full"><button class="btn btn-primary btn-block" type="submit">Aggiorna</button></div>
+              <div class="field field-full"><button class="btn btn-primary btn-block" :disabled="submitting" type="submit" x-text="submitting ? 'Salvataggio...' : 'Aggiorna'"></button></div>
             </div>
           </form>
         </template>
@@ -1862,14 +2017,14 @@
         <!-- Modale Pareggiamento -->
         <template x-if="modal==='settlement'">
           <form @submit.prevent="submitSettlement()">
-            <div class="card-header"><h3 class="card-title">Registra Pareggiamento</h3><button type="button" class="btn btn-sm" @click="modal=null">Chiudi</button></div>
+            <div class="card-header"><h3 class="card-title">Registra Pareggiamento</h3><button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button></div>
             <div class="form-grid">
               <div class="field"><label class="label">Chi paga</label><select class="select" x-model="settlementForm.from_user_id"><template x-for="u in activeUsers" :key="u.id"><option :value="u.id" x-text="u.full_name"></option></template></select></div>
               <div class="field"><label class="label">Chi riceve</label><select class="select" x-model="settlementForm.to_user_id"><template x-for="u in activeUsers" :key="u.id"><option :value="u.id" x-text="u.full_name"></option></template></select></div>
               <div class="field"><label class="label">Importo (€)</label><input class="input" type="number" step="0.01" min="0.01" required x-model="settlementForm.amount_eur" /></div>
               <div class="field"><label class="label">Modalità</label><input class="input" type="text" required x-model="settlementForm.payment_method" /></div>
               <div class="field field-full"><label class="label">Note</label><input class="input" type="text" x-model="settlementForm.notes" /></div>
-              <div class="field field-full"><button class="btn btn-primary btn-block" type="submit">Registra Movimento</button></div>
+              <div class="field field-full"><button class="btn btn-primary btn-block" :disabled="submitting" type="submit" x-text="submitting ? 'Registrazione...' : 'Registra Movimento'"></button></div>
             </div>
           </form>
         </template>
@@ -1877,12 +2032,12 @@
         <!-- Modale Rimborso / Cassa Comune -->
         <template x-if="modal==='adjustment'">
           <form @submit.prevent="submitAdjustment()">
-            <div class="card-header"><h3 class="card-title" x-text="adjustmentForm.kind==='reimbursement' ? 'Registra Rimborso Ente' : 'Versamento Cassa Comune'"></h3><button type="button" class="btn btn-sm" @click="modal=null">Chiudi</button></div>
+            <div class="card-header"><h3 class="card-title" x-text="adjustmentForm.kind==='reimbursement' ? 'Registra Rimborso Ente' : 'Versamento Cassa Comune'"></h3><button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button></div>
             <div class="form-grid">
               <div class="field"><label class="label">Volontario</label><select class="select" x-model="adjustmentForm.user_id"><template x-for="u in activeUsers" :key="u.id"><option :value="u.id" x-text="u.full_name"></option></template></select></div>
               <div class="field"><label class="label">Importo (€)</label><input class="input" type="number" step="0.01" min="0.01" required x-model="adjustmentForm.amount_eur" /></div>
               <div class="field field-full"><label class="label">Descrizione</label><input class="input" type="text" required x-model="adjustmentForm.description" /></div>
-              <div class="field field-full"><button class="btn btn-primary btn-block" type="submit">Conferma</button></div>
+              <div class="field field-full"><button class="btn btn-primary btn-block" :disabled="submitting" type="submit" x-text="submitting ? 'Salvataggio...' : 'Conferma'"></button></div>
             </div>
           </form>
         </template>
@@ -1890,12 +2045,12 @@
         <!-- Modale Utente -->
         <template x-if="modal==='user'">
           <form @submit.prevent="submitUser()">
-            <div class="card-header"><h3 class="card-title" x-text="userForm.id ? 'Modifica Utente' : 'Nuovo Utente'"></h3><button type="button" class="btn btn-sm" @click="modal=null">Chiudi</button></div>
+            <div class="card-header"><h3 class="card-title" x-text="userForm.id ? 'Modifica Utente' : 'Nuovo Utente'"></h3><button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button></div>
             <div class="form-grid">
               <div class="field field-full"><label class="label">Nome e Cognome</label><input class="input" type="text" required x-model="userForm.full_name" /></div>
               <div class="field field-full" x-show="!userForm.id"><label class="label">Email (Cloudflare Access)</label><input class="input" type="email" :required="!userForm.id" x-model="userForm.email" /></div>
               <div class="field field-full"><label class="label">Ruolo</label><select class="select" x-model="userForm.role"><option value="volunteer">Volontario</option><option value="admin">Amministratore</option></select></div>
-              <div class="field field-full"><button class="btn btn-primary btn-block" type="submit">Salva Utente</button></div>
+              <div class="field field-full"><button class="btn btn-primary btn-block" :disabled="submitting" type="submit" x-text="submitting ? 'Salvataggio...' : 'Salva Utente'"></button></div>
             </div>
           </form>
         </template>
@@ -1905,7 +2060,7 @@
           <form @submit.prevent="submitBudget()">
             <div class="card-header">
               <h3 class="card-title" x-text="budgetForm.id ? 'Modifica / Rinomina Profilo Gruppo' : `Nuovo Profilo Gruppo (${budgetForm.name})`"></h3>
-              <button type="button" class="btn btn-sm" @click="modal=null">Chiudi</button>
+              <button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button>
             </div>
             <div class="form-grid">
               <div class="field field-full">
@@ -1924,7 +2079,7 @@
                 <div class="hint mb-2">Se un membro sale sull'auto dell'altro gruppo o fate un'uscita insieme, potrete sempre selezionarlo come passeggero mantenendo le quote separate.</div>
                 <div class="flex gap-2 wrap">
                   <template x-for="u in activeUsers" :key="u.id">
-                    <span class="pax-chip" :class="{selected: budgetForm.member_ids.includes(u.id)}" @click="togglePax(budgetForm.member_ids, u.id)" x-text="u.full_name"></span>
+                    <button type="button" class="pax-chip" :class="{selected: budgetForm.member_ids.includes(u.id)}" :aria-pressed="budgetForm.member_ids.includes(u.id)" @click="togglePax(budgetForm.member_ids, u.id)" x-text="u.full_name"></button>
                   </template>
                 </div>
               </div>
@@ -1956,9 +2111,9 @@
                 </details>
               </div>
               <div class="field field-full"><label class="label">Note</label><input class="input" type="text" x-model="budgetForm.notes" /></div>
-              <div class="field field-full flex gap-2">
-                <button class="btn btn-primary" style="flex:1;" :disabled="submitting" type="submit" x-text="budgetForm.id ? 'Salva Modifiche' : 'Crea Profilo Gruppo'"></button>
-                <button class="btn btn-danger" type="button" x-show="budgetForm.id" @click="deleteOrArchiveBudget({id: budgetForm.id, name: budgetForm.name})">Elimina / Archivia</button>
+              <div class="field field-full flex gap-2 wrap">
+                <button class="btn btn-primary" style="flex:1;" :disabled="submitting" type="submit" x-text="submitting ? 'Salvataggio...' : (budgetForm.id ? 'Salva Modifiche' : 'Crea Profilo Gruppo')"></button>
+                <button class="btn btn-danger-soft" type="button" :disabled="busyActionKey !== null" x-show="budgetForm.id" @click="deleteOrArchiveBudget({id: budgetForm.id, name: budgetForm.name})">Elimina / Archivia</button>
               </div>
             </div>
           </form>
@@ -1967,7 +2122,7 @@
         <!-- Modale Movimento Budget -->
         <template x-if="modal==='budgetTx'">
           <form @submit.prevent="submitBudgetTx()">
-            <div class="card-header"><h3 class="card-title" x-text="`Movimento Budget: ${budgetTxForm.budget_name}`"></h3><button type="button" class="btn btn-sm" @click="modal=null">Chiudi</button></div>
+            <div class="card-header"><h3 class="card-title" x-text="`Movimento Budget: ${budgetTxForm.budget_name}`"></h3><button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button></div>
             <div class="form-grid">
               <div class="field">
                 <label class="label">Tipo Movimento</label>
@@ -1978,7 +2133,7 @@
               </div>
               <div class="field"><label class="label">Importo (€)</label><input class="input" type="number" step="0.01" min="0.01" required x-model="budgetTxForm.amount_eur" /></div>
               <div class="field field-full"><label class="label">Descrizione</label><input class="input" type="text" required placeholder="Es. Cambio olio / Integrazione fondi ente" x-model="budgetTxForm.description" /></div>
-              <div class="field field-full"><button class="btn btn-primary btn-block" :disabled="submitting" type="submit">Registra Movimento</button></div>
+              <div class="field field-full"><button class="btn btn-primary btn-block" :disabled="submitting" type="submit" x-text="submitting ? 'Salvataggio...' : 'Registra Movimento'"></button></div>
             </div>
           </form>
         </template>
@@ -1986,7 +2141,7 @@
         <!-- Modale Veicolo -->
         <template x-if="modal==='vehicle'">
           <form @submit.prevent="submitVehicle()">
-            <div class="card-header"><h3 class="card-title" x-text="vehicleForm.id ? 'Modifica Veicolo' : 'Nuovo Veicolo'"></h3><button type="button" class="btn btn-sm" @click="modal=null">Chiudi</button></div>
+            <div class="card-header"><h3 class="card-title" x-text="vehicleForm.id ? 'Modifica Veicolo' : 'Nuovo Veicolo'"></h3><button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button></div>
             <div class="form-grid">
               <div class="field"><label class="label">Nome</label><input class="input" type="text" required x-model="vehicleForm.name" /></div>
               <div class="field"><label class="label">Targa</label><input class="input" type="text" required x-model="vehicleForm.plate" /></div>
@@ -1997,7 +2152,7 @@
               <div class="field"><label class="label">Scadenza Assicurazione</label><input class="input" type="date" x-model="vehicleForm.insurance_expiry" /></div>
               <div class="field"><label class="label">Scadenza Revisione</label><input class="input" type="date" x-model="vehicleForm.inspection_expiry" /></div>
               <div class="field field-full"><label class="label">Note</label><textarea class="textarea" rows="2" x-model="vehicleForm.notes"></textarea></div>
-              <div class="field field-full"><button class="btn btn-primary btn-block" type="submit">Salva Veicolo</button></div>
+              <div class="field field-full"><button class="btn btn-primary btn-block" :disabled="submitting" type="submit" x-text="submitting ? 'Salvataggio...' : 'Salva Veicolo'"></button></div>
             </div>
           </form>
         </template>
@@ -2008,11 +2163,14 @@
             <div class="card-header">
               <h3 class="card-title" x-text="`${selectedVehicleDetail.name} (${selectedVehicleDetail.plate})`"></h3>
               <div class="flex gap-2">
-                <button class="btn btn-sm btn-primary" x-show="isAdmin" @click="openVehicleDocModal(selectedVehicleDetail.id)">+ Documento</button>
-                <button class="btn btn-sm" @click="modal=null">Chiudi</button>
+                <button type="button" class="btn btn-sm btn-primary" x-show="isAdmin" @click="openVehicleDocModal(selectedVehicleDetail.id)">+ Documento</button>
+                <button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button>
               </div>
             </div>
             <h4 style="font-size:13px; margin:8px 0;">Documenti Allegati</h4>
+            <template x-if="!selectedVehicleDetail.documents || selectedVehicleDetail.documents.length === 0">
+              <div class="empty-state" style="padding:12px;">Nessun documento allegato al veicolo.</div>
+            </template>
             <template x-for="d in selectedVehicleDetail.documents" :key="d.id">
               <div class="flex items-center justify-between" style="padding:6px 0; border-bottom:1px solid var(--border); font-size:12px;">
                 <div><strong x-text="d.title"></strong> (<span x-text="d.doc_type"></span>) <span x-show="d.expiry_date" x-text="'Scad. ' + d.expiry_date"></span></div>
@@ -2020,6 +2178,9 @@
               </div>
             </template>
             <h4 style="font-size:13px; margin:14px 0 8px;">Ultimi Eventi</h4>
+            <template x-if="!selectedVehicleDetail.events || selectedVehicleDetail.events.length === 0">
+              <div class="empty-state" style="padding:12px;">Nessun evento registrato.</div>
+            </template>
             <template x-for="ev in selectedVehicleDetail.events" :key="ev.id">
               <div style="padding:5px 0; border-bottom:1px solid var(--border); font-size:12px;">
                 <span class="text-muted" x-text="fmtDate(ev.created_at)"></span> — <span x-text="ev.description"></span>
@@ -2031,13 +2192,13 @@
         <!-- Modale Documento Veicolo -->
         <template x-if="modal==='vehicleDoc'">
           <form @submit.prevent="submitVehicleDoc()">
-            <div class="card-header"><h3 class="card-title">Allega Documento Veicolo</h3><button type="button" class="btn btn-sm" @click="modal=null">Chiudi</button></div>
+            <div class="card-header"><h3 class="card-title">Allega Documento Veicolo</h3><button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button></div>
             <div class="form-grid">
               <div class="field"><label class="label">Titolo</label><input class="input" type="text" required x-model="vehicleDocForm.title" /></div>
               <div class="field"><label class="label">Tipologia</label><input class="input" type="text" required x-model="vehicleDocForm.doc_type" /></div>
               <div class="field"><label class="label">Scadenza</label><input class="input" type="date" x-model="vehicleDocForm.expiry_date" /></div>
               <div class="field"><label class="label">File (PDF o Foto)</label><input class="input" type="file" accept="application/pdf,image/*" @change="vehicleDocForm.file = $event.target.files[0]" /></div>
-              <div class="field field-full"><button class="btn btn-primary btn-block" type="submit">Salva Documento</button></div>
+              <div class="field field-full"><button class="btn btn-primary btn-block" :disabled="submitting" type="submit" x-text="submitting ? 'Caricamento...' : 'Salva Documento'"></button></div>
             </div>
           </form>
         </template>
@@ -2045,7 +2206,7 @@
         <!-- Modale Ricostruzione Anomalia -->
         <template x-if="modal==='reconstruct'">
           <form @submit.prevent="submitReconstruct()">
-            <div class="card-header"><h3 class="card-title">Ricostruisci Discrepanza Chilometrica</h3><button type="button" class="btn btn-sm" @click="modal=null">Chiudi</button></div>
+            <div class="card-header"><h3 class="card-title">Ricostruisci Discrepanza Chilometrica</h3><button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button></div>
             <div class="form-grid">
               <div class="field field-full"><label class="flex items-center gap-2"><input type="checkbox" x-model="reconstructForm.dismiss" /><span>Archivia come non attribuibile (nessun addebito)</span></label></div>
               <template x-if="!reconstructForm.dismiss">
@@ -2056,7 +2217,7 @@
                 </div>
               </template>
               <div class="field field-full"><label class="label">Note ricostruzione</label><textarea class="textarea" required minlength="3" x-model="reconstructForm.resolution_notes"></textarea></div>
-              <div class="field field-full"><button class="btn btn-primary btn-block" type="submit">Conferma Ricostruzione</button></div>
+              <div class="field field-full"><button class="btn btn-primary btn-block" :disabled="submitting" type="submit" x-text="submitting ? 'Salvataggio...' : 'Conferma Ricostruzione'"></button></div>
             </div>
           </form>
         </template>
@@ -2065,28 +2226,34 @@
         <template x-if="modal==='photo'">
           <div>
             <div class="card-header">
-              <div>
+              <div style="min-width:0;">
                 <h3 class="card-title" x-text="photoModalMeta ? photoModalMeta.context_title : 'Foto Registrata'"></h3>
                 <div class="card-sub" x-show="photoModalMeta" x-text="photoModalMeta ? `${photoModalMeta.category_label} • ${fmtDate(photoModalMeta.created_at)} • Caricata da ${photoModalMeta.uploaded_by_name}` : ''"></div>
               </div>
-              <div class="flex gap-2">
-                <a class="btn btn-sm" :href="photoModalMeta ? `/api/media/${photoModalMeta.id}` : photoModalUrl" target="_blank">Apri originale</a>
-                <a class="btn btn-sm" :href="photoModalMeta ? `/api/media/${photoModalMeta.id}?download=1` : photoModalUrl" target="_blank">Scarica</a>
-                <button type="button" class="btn btn-sm btn-danger" x-show="photoModalMeta && (isAdmin || Number(photoModalMeta.uploaded_by_id) === Number(user.id))" @click="deleteMedia(photoModalMeta)">Elimina</button>
-                <button type="button" class="btn btn-sm" @click="modal=null">Chiudi</button>
-              </div>
+              <button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button>
             </div>
             <template x-if="photoModalError">
               <div class="alert alert-danger mb-3"><span x-text="photoModalError"></span></div>
             </template>
             <template x-if="(!photoModalMeta || photoModalMeta.is_image) && !photoModalError">
-              <img :src="photoModalUrl" alt="Foto allegata" @error="if(photoModalMeta) handlePhotoImgError($event, photoModalMeta.id, true); else photoModalError='Impossibile caricare la foto.';" style="width:100%; max-height:62vh; object-fit:contain; border-radius:10px; border:1px solid var(--border); background:var(--bg-subtle);" />
+              <img :src="photoModalUrl" alt="Foto allegata" class="photo-modal-img" @error="if(photoModalMeta) handlePhotoImgError($event, photoModalMeta.id, true); else photoModalError='Impossibile caricare la foto.';" />
             </template>
             <template x-if="photoModalMeta && !photoModalMeta.is_image">
               <div class="alert alert-info">
                 <span>Documento non immagine (<span x-text="photoModalMeta.mime_type"></span>). Usa "Apri originale" per visualizzarlo o scaricarlo.</span>
               </div>
             </template>
+            <div class="flex items-center justify-between wrap gap-2 mt-3" style="padding:8px 0; border-bottom:1px solid var(--border);">
+              <div class="flex gap-2" x-show="photoIndex() >= 0 && mediaItems.length > 1">
+                <button type="button" class="btn btn-sm" @click="stepPhoto(-1)" aria-label="Foto precedente"><span x-html="icon('chevronLeft', 14)"></span><span>Prec.</span></button>
+                <button type="button" class="btn btn-sm" @click="stepPhoto(1)" aria-label="Foto successiva"><span>Succ.</span><span x-html="icon('chevronRight', 14)"></span></button>
+              </div>
+              <div class="flex gap-2 wrap" style="margin-left:auto;">
+                <a class="btn btn-sm" :href="photoModalMeta ? `/api/media/${photoModalMeta.id}` : photoModalUrl" target="_blank"><span x-html="icon('externalLink', 13)"></span><span>Originale</span></a>
+                <a class="btn btn-sm" :href="photoModalMeta ? `/api/media/${photoModalMeta.id}?download=1` : photoModalUrl" target="_blank"><span x-html="icon('download', 13)"></span><span>Scarica</span></a>
+                <button type="button" class="btn btn-sm btn-danger-soft" :disabled="busyActionKey !== null" x-show="photoModalMeta && (isAdmin || Number(photoModalMeta.uploaded_by_id) === Number(user.id))" @click="deleteMedia(photoModalMeta)"><span x-html="icon('trash', 13)"></span><span>Elimina</span></button>
+              </div>
+            </div>
             <template x-if="photoModalMeta">
               <div class="mt-3">
                 <div class="flex items-center justify-between wrap gap-2 mb-2">
@@ -2098,8 +2265,8 @@
                 <template x-if="isAdmin">
                   <div class="mt-3" style="padding-top:12px; border-top:1px solid var(--border);">
                     <div class="field mb-2">
-                      <label class="label">Note di revisione admin</label>
-                      <input class="input" type="text" x-model="photoReviewNotes" placeholder="Es. Km cruscotto verificati / Foto sfocata" />
+                      <label class="label" for="photo-review-notes-input">Note di revisione admin</label>
+                      <input id="photo-review-notes-input" class="input" type="text" x-model="photoReviewNotes" placeholder="Es. Km cruscotto verificati / Foto sfocata" />
                     </div>
                     <div class="flex gap-2 wrap">
                       <button type="button" class="btn btn-sm btn-primary" :disabled="submitting" @click="reviewMedia(photoModalMeta.id, 'VERIFIED', photoReviewNotes)">Segna Verificata</button>
@@ -2121,11 +2288,11 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/vendor/chart.umd.min.js"></script>
-<script src="/static/js/icons.js?v=5"></script>
-<script src="/static/js/media.js?v=5"></script>
-<script src="/static/js/db.js?v=5"></script>
-<script src="/static/js/api.js?v=5"></script>
-<script src="/static/js/sync.js?v=5"></script>
-<script src="/static/js/app.js?v=5"></script>
+<script src="/static/js/icons.js?v=6"></script>
+<script src="/static/js/media.js?v=6"></script>
+<script src="/static/js/db.js?v=6"></script>
+<script src="/static/js/api.js?v=6"></script>
+<script src="/static/js/sync.js?v=6"></script>
+<script src="/static/js/app.js?v=6"></script>
 <script defer src="/static/js/vendor/alpine.min.js"></script>
 {% endblock %}
