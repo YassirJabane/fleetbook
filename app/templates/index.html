@@ -29,12 +29,17 @@
       <select id="sidebar-budget-select" class="select" style="padding:7px 9px; font-size:12px;" x-model="activeBudgetId" @change="selectActiveBudget($event.target.value)">
         <option value="">Vista globale (tutti)</option>
         <template x-for="b in budgets.filter(x => x.is_active)" :key="b.id">
-          <option :value="String(b.id)" x-text="`${b.name}${b.vehicle_ids && b.vehicle_ids.length ? ' • ' + b.vehicle_names.join(', ') : (b.vehicle_id ? ' • ' + b.vehicle_name : '')}`"></option>
+          <option :value="String(b.id)" x-text="`${b.name}${isUserMemberOfGroup(b.id) ? ' ★ Mio' : ''}${b.vehicle_ids && b.vehicle_ids.length ? ' • ' + b.vehicle_names.join(', ') : (b.vehicle_id ? ' • ' + b.vehicle_name : '')}`"></option>
         </template>
         <template x-if="isAdmin">
           <option value="__NEW__" x-text="`+ Aggiungi ${nextGroupDefaultName()}...`"></option>
         </template>
       </select>
+      <template x-if="user.default_budget_id && String(activeBudgetId) !== String(user.default_budget_id)">
+        <button type="button" class="btn btn-xs mt-2" style="width:100%;" @click="selectActiveBudget(String(user.default_budget_id))">
+          Torna al mio gruppo (<span x-text="groupNameById(user.default_budget_id)"></span>)
+        </button>
+      </template>
       <template x-if="activeBudget">
         <div class="mt-2" style="font-size:11px;">
           <div class="flex items-center justify-between gap-2">
@@ -138,7 +143,7 @@
         <select aria-label="Account Gruppo attivo" class="select topbar-budget-select" x-show="budgets.length > 0 || isAdmin" x-model="activeBudgetId" @change="selectActiveBudget($event.target.value)" title="Account Gruppo">
           <option value="">Vista globale</option>
           <template x-for="b in budgets.filter(x => x.is_active)" :key="b.id">
-            <option :value="String(b.id)" x-text="b.name"></option>
+            <option :value="String(b.id)" x-text="b.name + (isUserMemberOfGroup(b.id) ? ' ★' : '')"></option>
           </template>
           <template x-if="isAdmin">
             <option value="__NEW__" x-text="`+ ${nextGroupDefaultName()}...`"></option>
@@ -179,6 +184,7 @@
             </div>
           </div>
           <div class="flex gap-2 wrap">
+            <button type="button" class="btn btn-sm" x-show="user.default_budget_id && String(activeBudgetId) !== String(user.default_budget_id)" @click="selectActiveBudget(String(user.default_budget_id))">Torna al mio gruppo</button>
             <button type="button" class="btn btn-sm" x-show="isAdmin" @click="openBudgetModal(activeBudget)">Rinomina / Modifica</button>
             <button type="button" class="btn btn-sm btn-primary" @click="downloadActiveBudgetStatementPdf()">Estratto Conto PDF</button>
             <button type="button" class="btn btn-sm" @click="selectActiveBudget('')">Vista globale</button>
@@ -1199,10 +1205,10 @@
         <div class="card mb-4">
           <div class="table-wrap">
             <table>
-              <thead><tr><th>Nome</th><th>Accesso / Email</th><th>Ruolo</th><th>Stato</th><th>Azioni</th></tr></thead>
+              <thead><tr><th>Nome</th><th>Accesso / Email</th><th>Gruppi</th><th>Ruolo</th><th>Stato</th><th>Azioni</th></tr></thead>
               <tbody>
                 <template x-if="allUsers.length === 0">
-                  <tr><td colspan="5" class="empty-state">Nessun utente trovato.</td></tr>
+                  <tr><td colspan="6" class="empty-state">Nessun utente trovato.</td></tr>
                 </template>
                 <template x-for="u in allUsers" :key="u.id">
                   <tr>
@@ -1210,6 +1216,24 @@
                     <td>
                       <span x-show="u.email" x-text="u.email"></span>
                       <span class="badge badge-neutral" x-show="!u.email">Solo conti (nessun login)</span>
+                    </td>
+                    <td>
+                      <template x-if="u.is_active && budgets.filter(x => x.is_active).length > 0 && (u.budget_ids || []).length <= 1">
+                        <select :aria-label="`Gruppo per ${u.full_name}`" class="select" style="padding:4px 8px; font-size:12px; width:auto; min-width:140px;" :disabled="busyActionKey !== null" :value="(u.budget_ids && u.budget_ids.length) ? String(u.budget_ids[0]) : ''" @change="assignUserToGroup(u, $event.target.value)">
+                          <option value="">Nessun gruppo</option>
+                          <template x-for="b in budgets.filter(x => x.is_active)" :key="b.id">
+                            <option :value="String(b.id)" x-text="b.name"></option>
+                          </template>
+                        </select>
+                      </template>
+                      <template x-if="!u.is_active || budgets.filter(x => x.is_active).length === 0 || (u.budget_ids || []).length > 1">
+                        <div class="flex gap-1 wrap">
+                          <template x-for="gname in (u.budget_names || [])" :key="gname">
+                            <span class="badge badge-info" x-text="gname"></span>
+                          </template>
+                          <span class="badge badge-neutral" x-show="!u.budget_names || u.budget_names.length === 0">Nessun gruppo</span>
+                        </div>
+                      </template>
                     </td>
                     <td><span class="badge" :class="u.role==='admin' ? 'badge-info' : 'badge-neutral'" x-text="roleLabel(u.role)"></span></td>
                     <td><span class="badge" :class="u.is_active ? 'badge-success' : 'badge-danger'" x-text="u.is_active ? 'Attivo' : 'Disattivato'"></span></td>
@@ -1458,6 +1482,7 @@
               <div class="kv-row"><span class="kv-label">Nome</span><span class="kv-val" x-text="user.full_name"></span></div>
               <div class="kv-row"><span class="kv-label">Email</span><span class="kv-val" x-text="user.email || 'Solo conti'"></span></div>
               <div class="kv-row"><span class="kv-label">Ruolo</span><span class="kv-val" x-text="isAdmin ? 'Amministratore' : 'Volontario'"></span></div>
+              <div class="kv-row"><span class="kv-label">Gruppi assegnati</span><span class="kv-val" x-text="(user.budget_names && user.budget_names.length) ? user.budget_names.join(', ') : 'Nessun gruppo (Vista globale)'"></span></div>
             </div>
             <div class="field mt-4">
               <label class="label">Tema Interfaccia</label>
@@ -1543,7 +1568,7 @@
           <select id="mobile-sheet-budget" class="select" x-model="activeBudgetId" @change="selectActiveBudget($event.target.value); mobileMenuOpen = false">
             <option value="">Vista globale (tutti)</option>
             <template x-for="b in budgets.filter(x => x.is_active)" :key="b.id">
-              <option :value="String(b.id)" x-text="`${b.name}${b.vehicle_ids && b.vehicle_ids.length ? ' • ' + b.vehicle_names.join(', ') : (b.vehicle_id ? ' • ' + b.vehicle_name : '')}`"></option>
+              <option :value="String(b.id)" x-text="`${b.name}${isUserMemberOfGroup(b.id) ? ' ★ Mio' : ''}${b.vehicle_ids && b.vehicle_ids.length ? ' • ' + b.vehicle_names.join(', ') : (b.vehicle_id ? ' • ' + b.vehicle_name : '')}`"></option>
             </template>
             <template x-if="isAdmin">
               <option value="__NEW__" x-text="`+ Aggiungi ${nextGroupDefaultName()}...`"></option>
@@ -2175,6 +2200,15 @@
                 <div class="hint">Gli utenti senza email possono essere selezionati come passeggeri, guidatori o pagatori nei conti, senza poter effettuare il login.</div>
               </div>
               <div class="field field-full"><label class="label">Ruolo</label><select class="select" x-model="userForm.role"><option value="volunteer">Volontario</option><option value="admin">Amministratore</option></select></div>
+              <div class="field field-full" x-show="budgets.filter(x => x.is_active).length > 0">
+                <label class="label">Gruppi assegnati</label>
+                <div class="hint mb-2">All'apertura dell'app l'utente vedrà di default la dashboard del proprio gruppo (il primo assegnato), ma potrà comunque cambiare gruppo liberamente.</div>
+                <div class="flex gap-2 wrap">
+                  <template x-for="b in budgets.filter(x => x.is_active)" :key="b.id">
+                    <button type="button" class="pax-chip" :class="{selected: userForm.budget_ids.map(Number).includes(Number(b.id))}" :aria-pressed="userForm.budget_ids.map(Number).includes(Number(b.id))" @click="togglePax(userForm.budget_ids, b.id)" x-text="b.name"></button>
+                  </template>
+                </div>
+              </div>
               <div class="field field-full"><button class="btn btn-primary btn-block" :disabled="submitting" type="submit" x-text="submitting ? 'Salvataggio...' : 'Salva Utente'"></button></div>
             </div>
           </form>
@@ -2425,11 +2459,11 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/vendor/chart.umd.min.js"></script>
-<script src="/static/js/icons.js?v=8"></script>
-<script src="/static/js/media.js?v=8"></script>
-<script src="/static/js/db.js?v=8"></script>
-<script src="/static/js/api.js?v=8"></script>
-<script src="/static/js/sync.js?v=8"></script>
-<script src="/static/js/app.js?v=8"></script>
+<script src="/static/js/icons.js?v=9"></script>
+<script src="/static/js/media.js?v=9"></script>
+<script src="/static/js/db.js?v=9"></script>
+<script src="/static/js/api.js?v=9"></script>
+<script src="/static/js/sync.js?v=9"></script>
+<script src="/static/js/app.js?v=9"></script>
 <script defer src="/static/js/vendor/alpine.min.js"></script>
 {% endblock %}

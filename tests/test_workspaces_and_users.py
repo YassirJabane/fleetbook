@@ -346,3 +346,75 @@ def test_assign_and_reassign_multiple_vehicles_to_groups(client: TestClient, see
     assert [v["id"] for v in client.get(f"/api/vehicles?budget_id={g2_id}", headers=headers_for("admin@example.com")).json()] == [primary_vid]
     # Gruppo 1 mantiene il suo veicolo rimanente
     assert [v["id"] for v in client.get(f"/api/vehicles?budget_id={g1_id}", headers=headers_for("admin@example.com")).json()] == [other_vid]
+
+
+def test_assign_users_to_groups_and_default_landing_group(client: TestClient, seeded_data):
+    g1_id = client.post(
+        "/api/budgets",
+        json={"name": "Gruppo 1", "group_name": "Gruppo 1", "category": "PERSONAL_POOL", "allocated_amount_eur": "0.00"},
+        headers=headers_for("admin@example.com"),
+    ).json()["id"]
+    g2_id = client.post(
+        "/api/budgets",
+        json={"name": "Gruppo 2", "group_name": "Gruppo 2", "category": "PERSONAL_POOL", "allocated_amount_eur": "0.00"},
+        headers=headers_for("admin@example.com"),
+    ).json()["id"]
+
+    # 1. Creazione utente con assegnazione diretta a Gruppo 2
+    r_create = client.post(
+        "/api/users",
+        json={
+            "full_name": "Marco Gruppo Due",
+            "email": "marco.g2@example.com",
+            "role": "volunteer",
+            "budget_ids": [g2_id],
+        },
+        headers=headers_for("admin@example.com"),
+    )
+    assert r_create.status_code == 201
+    u = r_create.json()
+    assert u["budget_ids"] == [g2_id]
+    assert u["budget_names"] == ["Gruppo 2"]
+    assert u["default_budget_id"] == g2_id
+
+    # Verifica /api/me, /api/users/active-list e HTML SSR "/"
+    me = client.get("/api/me", headers=headers_for("marco.g2@example.com")).json()
+    assert me["default_budget_id"] == g2_id
+    assert me["budget_ids"] == [g2_id]
+    assert me["budget_names"] == ["Gruppo 2"]
+
+    active_row = next(
+        row
+        for row in client.get("/api/users/active-list", headers=headers_for("marco.g2@example.com")).json()
+        if row["id"] == u["id"]
+    )
+    assert active_row["default_budget_id"] == g2_id
+    assert active_row["budget_ids"] == [g2_id]
+
+    home_html = client.get("/", headers=headers_for("marco.g2@example.com")).text
+    assert f'"default_budget_id": {g2_id}' in home_html
+
+    # 2. Spostamento / aggiunta a più gruppi [Gruppo 1, Gruppo 2] via PATCH /api/users/{id}
+    r_upd = client.patch(
+        f"/api/users/{u['id']}",
+        json={"budget_ids": [g1_id, g2_id]},
+        headers=headers_for("admin@example.com"),
+    )
+    assert r_upd.status_code == 200
+    assert r_upd.json()["budget_ids"] == sorted([g1_id, g2_id])
+    assert r_upd.json()["default_budget_id"] == min(g1_id, g2_id)
+
+    budgets_by_id = {b["id"]: b for b in client.get("/api/budgets", headers=headers_for("admin@example.com")).json()}
+    assert u["id"] in budgets_by_id[g1_id]["member_ids"]
+    assert u["id"] in budgets_by_id[g2_id]["member_ids"]
+
+    # 3. Rimozione da tutti i gruppi
+    r_clear = client.patch(
+        f"/api/users/{u['id']}",
+        json={"budget_ids": []},
+        headers=headers_for("admin@example.com"),
+    )
+    assert r_clear.status_code == 200
+    assert r_clear.json()["budget_ids"] == []
+    assert r_clear.json()["budget_names"] == []
+    assert r_clear.json()["default_budget_id"] is None

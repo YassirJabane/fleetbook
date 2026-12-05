@@ -457,3 +457,60 @@ def trip_matches_budget(
             if occupants & mids:
                 return True
     return False
+
+
+def get_users_group_info_map(db: Session, user_ids: list[int]) -> dict[int, dict]:
+    """Restituisce mappa {user_id: {budget_ids, budget_names, default_budget_id}} per gruppi attivi."""
+    result: dict[int, dict] = {
+        uid: {"budget_ids": [], "budget_names": [], "default_budget_id": None}
+        for uid in user_ids
+    }
+    if not user_ids:
+        return result
+
+    rows = db.execute(
+        select(BudgetMember.user_id, Budget.id, Budget.name)
+        .join(Budget, BudgetMember.budget_id == Budget.id)
+        .where(BudgetMember.user_id.in_(user_ids), Budget.is_active.is_(True))
+        .order_by(Budget.id.asc())
+    ).all()
+    for uid, bid, bname in rows:
+        entry = result.setdefault(uid, {"budget_ids": [], "budget_names": [], "default_budget_id": None})
+        entry["budget_ids"].append(bid)
+        entry["budget_names"].append(bname)
+        if entry["default_budget_id"] is None:
+            entry["default_budget_id"] = bid
+    return result
+
+
+def get_user_group_info(db: Session, user_id: int) -> dict:
+    return get_users_group_info_map(db, [user_id]).get(
+        user_id, {"budget_ids": [], "budget_names": [], "default_budget_id": None}
+    )
+
+
+def sync_user_budgets(db: Session, user_id: int, budget_ids: list[int]) -> None:
+    """Sincronizza l'appartenenza di un utente ai gruppi attivi, preservando eventuali archivi storici."""
+    unique_ids = sorted({int(bid) for bid in budget_ids})
+    for bid in unique_ids:
+        validate_active_budget(db, bid)
+
+    existing_active = list(
+        db.scalars(
+            select(BudgetMember)
+            .join(Budget, BudgetMember.budget_id == Budget.id)
+            .where(BudgetMember.user_id == user_id, Budget.is_active.is_(True))
+        )
+    )
+    existing_by_bid = {m.budget_id: m for m in existing_active}
+    target_set = set(unique_ids)
+
+    for bid, row in existing_by_bid.items():
+        if bid not in target_set:
+            db.delete(row)
+    db.flush()
+
+    for bid in unique_ids:
+        if bid not in existing_by_bid:
+            db.add(BudgetMember(budget_id=bid, user_id=user_id))
+    db.flush()

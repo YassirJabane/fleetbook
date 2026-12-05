@@ -1,5 +1,14 @@
 // Applicazione frontend principale FleetBook
 window.scuApp = function(initialUser) {
+  let initialBudgetId = initialUser.default_budget_id ? String(initialUser.default_budget_id) : "";
+  try {
+    localStorage.removeItem("fleetbook_active_budget_id");
+    const sessVal = sessionStorage.getItem(`fleetbook_session_budget_id_${initialUser.id}`);
+    if (sessVal !== null) {
+      initialBudgetId = sessVal === "__ALL__" ? "" : sessVal;
+    }
+  } catch (_) {}
+
   return {
     user: initialUser,
     isAdmin: initialUser.role === "admin",
@@ -24,9 +33,7 @@ window.scuApp = function(initialUser) {
     groupSummary: { users: [] },
     personalOverview: null,
     budgets: [],
-    activeBudgetId: (localStorage.getItem("fleetbook_active_budget_id") && localStorage.getItem("fleetbook_active_budget_id") !== "__ALL__")
-      ? localStorage.getItem("fleetbook_active_budget_id")
-      : "",
+    activeBudgetId: initialBudgetId,
     showInactiveBudgets: false,
     budgetGroupFilter: "",
     fleetVehicles: [],
@@ -43,7 +50,7 @@ window.scuApp = function(initialUser) {
     settingsData: { org_name: "", project_name: "", forgotten_trip_hours: 12 },
     outbox: [],
     reportPreview: { kind: "trips", rows: [], count: 0, statement: null },
-    reportFilters: { kind: "trips", vehicle_id: "", driver_id: "", user_id: "", budget_id: "", trip_type: "", destination: "", date_from: "", date_to: "" },
+    reportFilters: { kind: "trips", vehicle_id: "", driver_id: "", user_id: "", budget_id: initialBudgetId, trip_type: "", destination: "", date_from: "", date_to: "" },
     tripFilters: { vehicle_id: "", status: "", trip_type: "" },
     selectedVehicleDetail: null,
     chartInstance: null,
@@ -75,7 +82,7 @@ window.scuApp = function(initialUser) {
     issueEditForm: { id: null, status: "OPEN", priority: "MEDIUM", admin_notes: "" },
     settlementForm: { from_user_id: initialUser.id, to_user_id: "", amount_eur: "", payment_method: "Bonifico / Contanti", budget_id: "", notes: "" },
     adjustmentForm: { kind: "reimbursement", user_id: "", amount_eur: "", budget_id: "", description: "" },
-    userForm: { id: null, full_name: "", email: "", role: "volunteer" },
+    userForm: { id: null, full_name: "", email: "", role: "volunteer", budget_ids: [] },
     vehicleForm: { id: null, name: "", make: "", model: "", plate: "", current_odometer: 0, status: "AVAILABLE", insurance_expiry: "", inspection_expiry: "", budget_id: "", notes: "" },
     vehicleDocForm: { vehicle_id: null, title: "", doc_type: "ASSICURAZIONE", expiry_date: "", notes: "", file: null },
     reconstructForm: { anomaly_id: null, driver_id: "", trip_type: "WORK", destination: "", passenger_ids: [], resolution_notes: "", dismiss: false },
@@ -339,6 +346,18 @@ window.scuApp = function(initialUser) {
       return "Nessun veicolo assegnato";
     },
 
+    isUserMemberOfGroup(budgetId) {
+      return (this.user.budget_ids || []).map(Number).includes(Number(budgetId));
+    },
+
+    isUserDefaultGroup(budgetId) {
+      return Boolean(this.user.default_budget_id && Number(this.user.default_budget_id) === Number(budgetId));
+    },
+
+    sessionBudgetKey() {
+      return `fleetbook_session_budget_id_${this.user.id}`;
+    },
+
     isMemberOfActiveGroup(uid) {
       const ab = this.activeBudget;
       if (!ab || !Array.isArray(ab.member_ids)) return true;
@@ -379,7 +398,9 @@ window.scuApp = function(initialUser) {
       }
       const nextId = id ? String(id) : "";
       this.activeBudgetId = nextId;
-      localStorage.setItem("fleetbook_active_budget_id", nextId || "__ALL__");
+      try {
+        sessionStorage.setItem(this.sessionBudgetKey(), nextId || "__ALL__");
+      } catch (_) {}
       this.reportFilters.budget_id = nextId;
       if (nextId) {
         this.reportFilters.user_id = "";
@@ -426,18 +447,6 @@ window.scuApp = function(initialUser) {
     async loadAll() {
       this.loading = true;
       try {
-        if (localStorage.getItem("fleetbook_active_budget_id") === null && !this.activeBudgetId) {
-          try {
-            const initBudgets = await this.fetchWithCache("budgets", "/api/budgets");
-            this.budgets = initBudgets;
-            const firstAct = initBudgets.find((b) => b.is_active);
-            if (firstAct) {
-              this.activeBudgetId = String(firstAct.id);
-              localStorage.setItem("fleetbook_active_budget_id", this.activeBudgetId);
-              this.reportFilters.budget_id = this.activeBudgetId;
-            }
-          } catch (_) {}
-        }
         await Promise.all([
           this.loadDashboard(),
           this.loadFleet(),
@@ -569,9 +578,18 @@ window.scuApp = function(initialUser) {
         this.ledger = led;
         this.settlements = setts;
         this.budgets = bgs;
+        const myActiveGroups = bgs
+          .filter((b) => b.is_active && (b.member_ids || []).map(Number).includes(Number(this.user.id)))
+          .sort((a, b) => Number(a.id) - Number(b.id));
+        this.user.budget_ids = myActiveGroups.map((b) => b.id);
+        this.user.budget_names = myActiveGroups.map((b) => b.name);
+        this.user.default_budget_id = myActiveGroups.length ? myActiveGroups[0].id : null;
         if (this.activeBudgetId && !bgs.some((b) => String(b.id) === String(this.activeBudgetId) && b.is_active)) {
-          this.activeBudgetId = "";
-          localStorage.setItem("fleetbook_active_budget_id", "__ALL__");
+          const fallbackId = this.user.default_budget_id ? String(this.user.default_budget_id) : "";
+          this.activeBudgetId = fallbackId;
+          try {
+            sessionStorage.setItem(this.sessionBudgetKey(), fallbackId || "__ALL__");
+          } catch (_) {}
         }
         if (this.activeBudgetId && !this.reportFilters.budget_id) {
           this.reportFilters.budget_id = this.activeBudgetId;
@@ -1100,8 +1118,20 @@ window.scuApp = function(initialUser) {
 
     openUserModal(u = null) {
       this.userForm = u
-        ? { id: u.id, full_name: u.full_name, email: u.email || "", role: u.role }
-        : { id: null, full_name: "", email: "", role: "volunteer" };
+        ? {
+            id: u.id,
+            full_name: u.full_name,
+            email: u.email || "",
+            role: u.role,
+            budget_ids: Array.isArray(u.budget_ids) ? u.budget_ids.map(Number) : [],
+          }
+        : {
+            id: null,
+            full_name: "",
+            email: "",
+            role: "volunteer",
+            budget_ids: this.activeBudgetId ? [Number(this.activeBudgetId)] : [],
+          };
       this.modal = "user";
     },
 
@@ -1765,21 +1795,42 @@ window.scuApp = function(initialUser) {
       }
     },
 
+    async assignUserToGroup(u, newBudgetId) {
+      if (this.busyActionKey) return;
+      this.busyActionKey = `userGroup:${u.id}`;
+      try {
+        const targetId = newBudgetId ? Number(newBudgetId) : null;
+        await window.SCUApi.request("PATCH", `/api/users/${u.id}`, {
+          budget_ids: targetId ? [targetId] : [],
+        });
+        const gName = targetId ? this.groupNameById(targetId) : "";
+        this.toast(gName ? `${u.full_name} assegnato a ${gName}` : `${u.full_name} rimosso dal gruppo`, "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.busyActionKey = null;
+      }
+    },
+
     async submitUser() {
       this.submitting = true;
       try {
         const cleanEmail = (this.userForm.email || "").trim() || null;
+        const selectedBudgetIds = (this.userForm.budget_ids || []).map(Number);
         if (this.userForm.id) {
           await window.SCUApi.request("PATCH", `/api/users/${this.userForm.id}`, {
             full_name: this.userForm.full_name,
             email: cleanEmail,
             role: this.userForm.role,
+            budget_ids: selectedBudgetIds,
           });
         } else {
           await window.SCUApi.request("POST", "/api/users", {
             full_name: this.userForm.full_name,
             email: cleanEmail,
             role: this.userForm.role,
+            budget_ids: selectedBudgetIds,
           });
         }
         this.modal = null;
@@ -1956,7 +2007,9 @@ window.scuApp = function(initialUser) {
         const res = await window.SCUApi.request("DELETE", `/api/budgets/${b.id}`);
         if (String(this.activeBudgetId) === String(b.id)) {
           this.activeBudgetId = "";
-          localStorage.removeItem("fleetbook_active_budget_id");
+          try {
+            sessionStorage.setItem(this.sessionBudgetKey(), "__ALL__");
+          } catch (_) {}
         }
         this.modal = null;
         this.toast(res.mode === "deleted" ? "Profilo gruppo eliminato" : "Profilo gruppo archiviato", "success");

@@ -11,6 +11,7 @@ from app.database import get_db
 from app.middleware.authentication import extract_authenticated_email
 from app.models.system import AppSetting
 from app.models.user import User
+from app.services import budget_engine
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
@@ -81,6 +82,7 @@ def app_home(request: Request, db: Session = Depends(get_db)) -> HTMLResponse:
             status_code=status.HTTP_403_FORBIDDEN,
         )
 
+    group_info = budget_engine.get_user_group_info(db, user.id)
     return templates.TemplateResponse(
         request=request,
         name="index.html",
@@ -91,6 +93,9 @@ def app_home(request: Request, db: Session = Depends(get_db)) -> HTMLResponse:
                 "full_name": user.full_name,
                 "email": user.email,
                 "role": user.role.value,
+                "budget_ids": group_info["budget_ids"],
+                "budget_names": group_info["budget_names"],
+                "default_budget_id": group_info["default_budget_id"],
             },
         },
     )

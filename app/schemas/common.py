@@ -38,6 +38,7 @@ class UserCreateIn(BaseModel):
     full_name: str = Field(min_length=2, max_length=120)
     email: EmailStr | None = None
     role: UserRole = UserRole.VOLUNTEER
+    budget_ids: list[int] = Field(default_factory=list)
 
     @field_validator("email", mode="before")
     @classmethod
@@ -52,6 +53,7 @@ class UserUpdateIn(BaseModel):
     email: EmailStr | None = None
     role: UserRole | None = None
     is_active: bool | None = None
+    budget_ids: list[int] | None = None
 
     @field_validator("email", mode="before")
     @classmethod
@@ -69,6 +71,9 @@ class UserOut(BaseModel):
     role: UserRole
     is_active: bool
     created_at: datetime
+    budget_ids: list[int] = Field(default_factory=list)
+    budget_names: list[str] = Field(default_factory=list)
+    default_budget_id: int | None = None
 
 
 class VehicleCreateIn(BaseModel):

@@ -9,10 +9,25 @@ from app.models.enums import UserRole
 from app.models.trip import Trip
 from app.models.user import User
 from app.schemas.common import UserCreateIn, UserOut, UserUpdateIn
-from app.services import accounting_engine
+from app.services import accounting_engine, budget_engine
 from app.services.audit_engine import log_audit
 
 router = APIRouter(prefix="/api/users", tags=["users"])
+
+
+def serialize_user(db: Session, user: User, group_info: dict | None = None) -> dict:
+    info = group_info if group_info is not None else budget_engine.get_user_group_info(db, user.id)
+    return {
+        "id": user.id,
+        "full_name": user.full_name,
+        "email": user.email,
+        "role": user.role,
+        "is_active": user.is_active,
+        "created_at": user.created_at,
+        "budget_ids": info["budget_ids"],
+        "budget_names": info["budget_names"],
+        "default_budget_id": info["default_budget_id"],
+    }
 
 
 @router.get("/active-list")
@@ -21,13 +36,17 @@ def list_active_users_for_selection(
     current_user: User = Depends(get_current_user),
 ) -> list[dict]:
     """Elenco sintetico dei volontari attivi per selettori passeggeri/pagatore."""
-    users = db.scalars(select(User).where(User.is_active.is_(True)).order_by(User.full_name))
+    users = list(db.scalars(select(User).where(User.is_active.is_(True)).order_by(User.full_name)))
+    group_map = budget_engine.get_users_group_info_map(db, [u.id for u in users])
     return [
         {
             "id": u.id,
             "full_name": u.full_name,
             "email": u.email,
             "role": u.role.value,
+            "budget_ids": group_map[u.id]["budget_ids"],
+            "budget_names": group_map[u.id]["budget_names"],
+            "default_budget_id": group_map[u.id]["default_budget_id"],
         }
         for u in users
     ]
@@ -37,8 +56,10 @@ def list_active_users_for_selection(
 def list_all_users(
     db: Session = Depends(get_db),
     _admin: User = Depends(require_admin),
-) -> list[User]:
-    return list(db.scalars(select(User).order_by(User.full_name)))
+) -> list[dict]:
+    users = list(db.scalars(select(User).order_by(User.full_name)))
+    group_map = budget_engine.get_users_group_info_map(db, [u.id for u in users])
+    return [serialize_user(db, u, group_map[u.id]) for u in users]
 
 
 @router.post("", response_model=UserOut, status_code=status.HTTP_201_CREATED)
@@ -64,17 +85,24 @@ def create_user(
     )
     db.add(user)
     db.flush()
+    if payload.budget_ids:
+        budget_engine.sync_user_budgets(db, user.id, payload.budget_ids)
     log_audit(
         db,
         user_id=admin.id,
         action="USER_CREATED",
         entity_type="user",
         entity_id=user.id,
-        after={"full_name": user.full_name, "email": user.email, "role": user.role.value},
+        after={
+            "full_name": user.full_name,
+            "email": user.email,
+            "role": user.role.value,
+            "budget_ids": payload.budget_ids,
+        },
     )
     db.commit()
     db.refresh(user)
-    return user
+    return serialize_user(db, user)
 
 
 @router.patch("/{user_id}", response_model=UserOut)
@@ -88,11 +116,13 @@ def update_user(
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Utente non trovato")
 
+    before_group_info = budget_engine.get_user_group_info(db, user.id)
     before = {
         "full_name": user.full_name,
         "email": user.email,
         "role": user.role.value,
         "is_active": user.is_active,
+        "budget_ids": before_group_info["budget_ids"],
     }
     if payload.full_name is not None:
         user.full_name = payload.full_name.strip()
@@ -122,7 +152,10 @@ def update_user(
                 detail="Non puoi disattivare il tuo stesso account amministratore",
             )
         user.is_active = payload.is_active
+    if "budget_ids" in payload.model_fields_set and payload.budget_ids is not None:
+        budget_engine.sync_user_budgets(db, user.id, payload.budget_ids)
 
+    after_group_info = budget_engine.get_user_group_info(db, user.id)
     log_audit(
         db,
         user_id=admin.id,
@@ -135,11 +168,12 @@ def update_user(
             "email": user.email,
             "role": user.role.value,
             "is_active": user.is_active,
+            "budget_ids": after_group_info["budget_ids"],
         },
     )
     db.commit()
     db.refresh(user)
-    return user
+    return serialize_user(db, user, after_group_info)
 
 
 @router.post("/{user_id}/deactivate", response_model=UserOut)
@@ -147,7 +181,7 @@ def deactivate_user(
     user_id: int,
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
-) -> User:
+) -> dict:
     user = db.get(User, user_id)
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Utente non trovato")
@@ -167,7 +201,7 @@ def deactivate_user(
     )
     db.commit()
     db.refresh(user)
-    return user
+    return serialize_user(db, user)
 
 
 @router.post("/{user_id}/reactivate", response_model=UserOut)
@@ -175,7 +209,7 @@ def reactivate_user(
     user_id: int,
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
-) -> User:
+) -> dict:
     user = db.get(User, user_id)
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Utente non trovato")
@@ -190,7 +224,7 @@ def reactivate_user(
     )
     db.commit()
     db.refresh(user)
-    return user
+    return serialize_user(db, user)
 
 
 @router.get("/{user_id}/activity")
