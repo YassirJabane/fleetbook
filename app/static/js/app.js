@@ -1,5 +1,56 @@
 // Applicazione frontend principale FleetBook
-window.scuApp = function(initialUser) {
+const TAB_PATHS = {
+  dashboard: "/",
+  fleet: "/flotta",
+  trips: "/viaggi",
+  refuels: "/rifornimenti",
+  photos: "/foto",
+  accounting: "/contabilita",
+  reports: "/report",
+  issues: "/manutenzione",
+  admin: "/utenti",
+  profile: "/profilo",
+};
+
+const PATH_TABS = {
+  "/": "dashboard",
+  "/dashboard": "dashboard",
+  "/flotta": "fleet",
+  "/viaggi": "trips",
+  "/rifornimenti": "refuels",
+  "/foto": "photos",
+  "/contabilita": "accounting",
+  "/report": "reports",
+  "/manutenzione": "issues",
+  "/utenti": "admin",
+  "/profilo": "profile",
+};
+
+const TAB_TITLES = {
+  dashboard: "Dashboard",
+  fleet: "Flotta Veicoli",
+  trips: "Registro Viaggi",
+  refuels: "Rifornimenti & Cicli",
+  photos: "Revisione Foto",
+  accounting: "Contabilità & Saldi",
+  reports: "Report & PDF",
+  issues: "Manutenzione",
+  admin: "Amministrazione & Utenti",
+  profile: "Area Personale",
+};
+
+function resolveInitialTab(initialTab, isAdmin) {
+  let cleanPath = "/";
+  try {
+    cleanPath = (window.location.pathname || "/").replace(/\/+$/, "") || "/";
+  } catch (_) {}
+  const fromPath = PATH_TABS[cleanPath];
+  const candidate = fromPath || initialTab || "dashboard";
+  if (candidate === "admin" && !isAdmin) return "dashboard";
+  return candidate;
+}
+
+window.scuApp = function(initialUser, initialTab = "dashboard") {
   let initialBudgetId = initialUser.default_budget_id ? String(initialUser.default_budget_id) : "";
   try {
     localStorage.removeItem("fleetbook_active_budget_id");
@@ -9,10 +60,12 @@ window.scuApp = function(initialUser) {
     }
   } catch (_) {}
 
+  const startTab = resolveInitialTab(initialTab, initialUser.role === "admin");
+
   return {
     user: initialUser,
     isAdmin: initialUser.role === "admin",
-    tab: "dashboard",
+    tab: startTab,
     theme: localStorage.getItem("scu_theme") || "auto",
     online: navigator.onLine,
     loading: false,
@@ -91,6 +144,19 @@ window.scuApp = function(initialUser) {
     photoReviewNotes: "",
 
     async init() {
+      try {
+        window.history.replaceState({ tab: this.tab }, "", this.pathForTab(this.tab));
+      } catch (_) {}
+      this.updateDocumentTitle(this.tab);
+
+      window.addEventListener("popstate", (e) => {
+        this.modal = null;
+        this.photoFocusNotes = false;
+        this.mobileMenuOpen = false;
+        const targetTab = (e.state && e.state.tab) ? e.state.tab : this.tabFromPath(window.location.pathname);
+        this.switchTab(targetTab, { pushHistory: false });
+      });
+
       window.addEventListener("online", async () => {
         this.online = true;
         this.toast("Connessione ripristinata", "success");
@@ -110,6 +176,9 @@ window.scuApp = function(initialUser) {
 
       await this.refreshOutbox();
       await this.loadAll();
+      if (this.tab === "reports") {
+        await this.loadReportPreview();
+      }
       if (this.online) {
         await this.syncNow(true);
       }
@@ -464,9 +533,46 @@ window.scuApp = function(initialUser) {
       window.open(`/api/reports/statement/pdf?budget_id=${encodeURIComponent(this.activeBudgetId)}`, "_blank");
     },
 
-    async switchTab(nextTab) {
+    pathForTab(tabName) {
+      return TAB_PATHS[tabName] || "/";
+    },
+
+    tabFromPath(pathname) {
+      const clean = (pathname || "/").replace(/\/+$/, "") || "/";
+      const found = PATH_TABS[clean] || "dashboard";
+      return (found === "admin" && !this.isAdmin) ? "dashboard" : found;
+    },
+
+    updateDocumentTitle(tabName) {
+      const label = TAB_TITLES[tabName] || "FleetBook";
+      document.title = `${label} — FleetBook`;
+    },
+
+    navigateTab(event, nextTab) {
+      if (event && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0)) {
+        return;
+      }
+      if (event) event.preventDefault();
+      this.switchTab(nextTab);
+    },
+
+    async switchTab(nextTab, opts = {}) {
+      const pushHistory = opts.pushHistory !== false;
+      if (nextTab === "admin" && !this.isAdmin) {
+        nextTab = "dashboard";
+      }
       this.mobileMenuOpen = false;
+      const targetPath = this.pathForTab(nextTab);
+      if (pushHistory && (nextTab !== this.tab || window.location.pathname !== targetPath)) {
+        try {
+          window.history.pushState({ tab: nextTab }, "", targetPath);
+        } catch (_) {}
+        try {
+          window.scrollTo(0, 0);
+        } catch (_) {}
+      }
       this.tab = nextTab;
+      this.updateDocumentTitle(nextTab);
       if (nextTab === "dashboard") {
         await this.loadDashboard();
       } else if (nextTab === "fleet") {

@@ -418,3 +418,31 @@ def test_assign_users_to_groups_and_default_landing_group(client: TestClient, se
     assert r_clear.json()["budget_ids"] == []
     assert r_clear.json()["budget_names"] == []
     assert r_clear.json()["default_budget_id"] is None
+
+
+def test_subpage_routes_render_with_initial_tab_and_guard_admin(client: TestClient, seeded_data):
+    expected_tabs = {
+        "/": "dashboard",
+        "/dashboard": "dashboard",
+        "/flotta": "fleet",
+        "/viaggi": "trips",
+        "/rifornimenti": "refuels",
+        "/foto": "photos",
+        "/contabilita": "accounting",
+        "/report": "reports",
+        "/manutenzione": "issues",
+        "/utenti": "admin",
+        "/profilo": "profile",
+    }
+    for path, tab in expected_tabs.items():
+        resp = client.get(path, headers=headers_for("admin@example.com"))
+        assert resp.status_code == 200
+        assert f', "{tab}")' in resp.text
+
+    # Un volontario che visita direttamente /utenti atterra in sicurezza su dashboard
+    r_vol = client.get("/utenti", headers=headers_for("vol_a@example.com"))
+    assert r_vol.status_code == 200
+    assert ', "dashboard")' in r_vol.text
+
+    # Un URL sconosciuto continua a rispondere 404
+    assert client.get("/pagina-inesistente", headers=headers_for("admin@example.com")).status_code == 404

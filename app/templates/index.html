@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ app_name }}{% endblock %}
 {% block body %}
-<div class="app-shell" x-data='scuApp({{ current_user | tojson }})' x-init="init()" @keydown.window="handleKeydown($event)" x-cloak>
+<div class="app-shell" x-data='scuApp({{ current_user | tojson }}, {{ initial_tab | default("dashboard") | tojson }})' x-init="init()" @keydown.window="handleKeydown($event)" x-cloak>
 
   <!-- Toast stack -->
   <div class="toast-stack" role="status" aria-live="polite">
@@ -67,43 +67,43 @@
     </div>
 
     <nav class="nav-list" aria-label="Navigazione principale">
-      <button type="button" class="nav-item" :class="{active: tab==='dashboard'}" :aria-current="tab==='dashboard' ? 'page' : false" @click="switchTab('dashboard')">
+      <a href="/" class="nav-item" :class="{active: tab==='dashboard'}" :aria-current="tab==='dashboard' ? 'page' : false" @click="navigateTab($event, 'dashboard')">
         <span x-html="icon('home')"></span><span>Dashboard</span>
-      </button>
-      <button type="button" class="nav-item" :class="{active: tab==='fleet'}" :aria-current="tab==='fleet' ? 'page' : false" @click="switchTab('fleet')">
+      </a>
+      <a href="/flotta" class="nav-item" :class="{active: tab==='fleet'}" :aria-current="tab==='fleet' ? 'page' : false" @click="navigateTab($event, 'fleet')">
         <span x-html="icon('car')"></span><span>Flotta</span>
-      </button>
-      <button type="button" class="nav-item" :class="{active: tab==='trips'}" :aria-current="tab==='trips' ? 'page' : false" @click="switchTab('trips')">
+      </a>
+      <a href="/viaggi" class="nav-item" :class="{active: tab==='trips'}" :aria-current="tab==='trips' ? 'page' : false" @click="navigateTab($event, 'trips')">
         <span x-html="icon('route')"></span><span>Viaggi</span>
-      </button>
-      <button type="button" class="nav-item" :class="{active: tab==='refuels'}" :aria-current="tab==='refuels' ? 'page' : false" @click="switchTab('refuels')">
+      </a>
+      <a href="/rifornimenti" class="nav-item" :class="{active: tab==='refuels'}" :aria-current="tab==='refuels' ? 'page' : false" @click="navigateTab($event, 'refuels')">
         <span x-html="icon('fuel')"></span><span>Rifornimenti</span>
-      </button>
-      <button type="button" class="nav-item" :class="{active: tab==='photos'}" :aria-current="tab==='photos' ? 'page' : false" @click="switchTab('photos')">
+      </a>
+      <a href="/foto" class="nav-item" :class="{active: tab==='photos'}" :aria-current="tab==='photos' ? 'page' : false" @click="navigateTab($event, 'photos')">
         <span x-html="icon('camera')"></span><span>Revisione Foto</span>
         <span class="badge badge-warning" style="margin-left:auto;" x-show="mediaCounts.pending > 0" x-text="mediaCounts.pending"></span>
-      </button>
-      <button type="button" class="nav-item" :class="{active: tab==='accounting'}" :aria-current="tab==='accounting' ? 'page' : false" @click="switchTab('accounting')">
+      </a>
+      <a href="/contabilita" class="nav-item" :class="{active: tab==='accounting'}" :aria-current="tab==='accounting' ? 'page' : false" @click="navigateTab($event, 'accounting')">
         <span x-html="icon('wallet')"></span><span>Contabilità</span>
-      </button>
-      <button type="button" class="nav-item" :class="{active: tab==='reports'}" :aria-current="tab==='reports' ? 'page' : false" @click="switchTab('reports')">
+      </a>
+      <a href="/report" class="nav-item" :class="{active: tab==='reports'}" :aria-current="tab==='reports' ? 'page' : false" @click="navigateTab($event, 'reports')">
         <span x-html="icon('file')"></span><span>Report</span>
-      </button>
-      <button type="button" class="nav-item" :class="{active: tab==='issues'}" :aria-current="tab==='issues' ? 'page' : false" @click="switchTab('issues')">
+      </a>
+      <a href="/manutenzione" class="nav-item" :class="{active: tab==='issues'}" :aria-current="tab==='issues' ? 'page' : false" @click="navigateTab($event, 'issues')">
         <span x-html="icon('wrench')"></span><span>Manutenzione</span>
-      </button>
+      </a>
       <template x-if="isAdmin">
         <div>
           <div class="nav-section-label">Amministrazione</div>
-          <button type="button" class="nav-item" :class="{active: tab==='admin'}" :aria-current="tab==='admin' ? 'page' : false" @click="switchTab('admin')">
+          <a href="/utenti" class="nav-item" :class="{active: tab==='admin'}" :aria-current="tab==='admin' ? 'page' : false" @click="navigateTab($event, 'admin')">
             <span x-html="icon('users')"></span><span>Utenti &amp; Audit</span>
-          </button>
+          </a>
         </div>
       </template>
       <div class="nav-section-label">Comune a tutti i gruppi</div>
-      <button type="button" class="nav-item" :class="{active: tab==='profile'}" :aria-current="tab==='profile' ? 'page' : false" @click="switchTab('profile')">
+      <a href="/profilo" class="nav-item" :class="{active: tab==='profile'}" :aria-current="tab==='profile' ? 'page' : false" @click="navigateTab($event, 'profile')">
         <span x-html="icon('user')"></span><span>Area Personale</span>
-      </button>
+      </a>
     </nav>
 
     <div class="sidebar-footer">
@@ -1546,18 +1546,18 @@
 
   <!-- Bottom Navigation Mobile -->
   <nav class="bottom-nav" aria-label="Navigazione mobile">
-    <button type="button" class="bottom-nav-btn" :class="{active: tab==='dashboard'}" @click="switchTab('dashboard')">
+    <a href="/" class="bottom-nav-btn" :class="{active: tab==='dashboard'}" @click="navigateTab($event, 'dashboard')">
       <span class="bottom-nav-icon" x-html="icon('home', 19)"></span><span>Home</span>
-    </button>
-    <button type="button" class="bottom-nav-btn" :class="{active: tab==='trips'}" @click="switchTab('trips')">
+    </a>
+    <a href="/viaggi" class="bottom-nav-btn" :class="{active: tab==='trips'}" @click="navigateTab($event, 'trips')">
       <span class="bottom-nav-icon" x-html="icon('route', 19)"></span><span>Viaggi</span>
-    </button>
-    <button type="button" class="bottom-nav-btn" :class="{active: tab==='refuels'}" @click="switchTab('refuels')">
+    </a>
+    <a href="/rifornimenti" class="bottom-nav-btn" :class="{active: tab==='refuels'}" @click="navigateTab($event, 'refuels')">
       <span class="bottom-nav-icon" x-html="icon('fuel', 19)"></span><span>Riforn.</span>
-    </button>
-    <button type="button" class="bottom-nav-btn" :class="{active: tab==='accounting'}" @click="switchTab('accounting')">
+    </a>
+    <a href="/contabilita" class="bottom-nav-btn" :class="{active: tab==='accounting'}" @click="navigateTab($event, 'accounting')">
       <span class="bottom-nav-icon" x-html="icon('wallet', 19)"></span><span>Saldi</span>
-    </button>
+    </a>
     <button type="button" class="bottom-nav-btn" :class="{active: mobileMenuOpen || ['fleet','photos','reports','issues','admin','profile'].includes(tab)}" :aria-expanded="mobileMenuOpen" @click="mobileMenuOpen = !mobileMenuOpen">
       <span class="bottom-nav-icon">
         <span x-html="icon('more', 19)"></span>
@@ -1592,25 +1592,25 @@
           <button type="button" class="btn btn-sm mt-2" x-show="isAdmin && activeBudget" @click="mobileMenuOpen=false; openBudgetModal(activeBudget)">Rinomina / Modifica Gruppo Attivo</button>
         </div>
         <div class="mobile-more-grid">
-          <button type="button" class="mobile-more-item" :class="{active: tab==='fleet'}" @click="switchTab('fleet')">
+          <a href="/flotta" class="mobile-more-item" :class="{active: tab==='fleet'}" @click="navigateTab($event, 'fleet')">
             <span x-html="icon('car', 18)"></span><span>Flotta Veicoli</span>
-          </button>
-          <button type="button" class="mobile-more-item" :class="{active: tab==='photos'}" @click="switchTab('photos')">
+          </a>
+          <a href="/foto" class="mobile-more-item" :class="{active: tab==='photos'}" @click="navigateTab($event, 'photos')">
             <span x-html="icon('camera', 18)"></span>
             <span>Revisione Foto <span class="badge badge-warning" x-show="mediaCounts.pending > 0" x-text="mediaCounts.pending"></span></span>
-          </button>
-          <button type="button" class="mobile-more-item" :class="{active: tab==='reports'}" @click="switchTab('reports')">
+          </a>
+          <a href="/report" class="mobile-more-item" :class="{active: tab==='reports'}" @click="navigateTab($event, 'reports')">
             <span x-html="icon('file', 18)"></span><span>Report &amp; PDF</span>
-          </button>
-          <button type="button" class="mobile-more-item" :class="{active: tab==='issues'}" @click="switchTab('issues')">
+          </a>
+          <a href="/manutenzione" class="mobile-more-item" :class="{active: tab==='issues'}" @click="navigateTab($event, 'issues')">
             <span x-html="icon('wrench', 18)"></span><span>Manutenzione</span>
-          </button>
-          <button type="button" class="mobile-more-item" x-show="isAdmin" :class="{active: tab==='admin'}" @click="switchTab('admin')">
+          </a>
+          <a href="/utenti" class="mobile-more-item" x-show="isAdmin" :class="{active: tab==='admin'}" @click="navigateTab($event, 'admin')">
             <span x-html="icon('users', 18)"></span><span>Utenti &amp; Audit</span>
-          </button>
-          <button type="button" class="mobile-more-item" :class="{active: tab==='profile'}" @click="switchTab('profile')">
+          </a>
+          <a href="/profilo" class="mobile-more-item" :class="{active: tab==='profile'}" @click="navigateTab($event, 'profile')">
             <span x-html="icon('user', 18)"></span><span>Area Personale</span>
-          </button>
+          </a>
         </div>
       </div>
     </div>
@@ -2478,11 +2478,11 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/vendor/chart.umd.min.js"></script>
-<script src="/static/js/icons.js?v=11"></script>
-<script src="/static/js/media.js?v=11"></script>
-<script src="/static/js/db.js?v=11"></script>
-<script src="/static/js/api.js?v=11"></script>
-<script src="/static/js/sync.js?v=11"></script>
-<script src="/static/js/app.js?v=11"></script>
+<script src="/static/js/icons.js?v=12"></script>
+<script src="/static/js/media.js?v=12"></script>
+<script src="/static/js/db.js?v=12"></script>
+<script src="/static/js/api.js?v=12"></script>
+<script src="/static/js/sync.js?v=12"></script>
+<script src="/static/js/app.js?v=12"></script>
 <script defer src="/static/js/vendor/alpine.min.js"></script>
 {% endblock %}

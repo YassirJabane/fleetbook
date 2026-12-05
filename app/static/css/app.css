@@ -259,6 +259,7 @@ html[data-theme="dark"] .brand-banner-img {
   font: inherit;
   font-weight: 500;
   text-align: left;
+  text-decoration: none;
   transition: background 0.15s ease, color 0.15s ease;
   width: 100%;
 }
@@ -330,6 +331,7 @@ html[data-theme="dark"] .brand-banner-img {
     color: var(--text-soft);
     font-size: 11px;
     font-weight: 500;
+    text-decoration: none;
     cursor: pointer;
     padding: 4px 2px;
     -webkit-tap-highlight-color: transparent;
@@ -1037,6 +1039,7 @@ select option.opt-unassigned {
   font-size: 13px;
   font-weight: 600;
   text-align: left;
+  text-decoration: none;
   cursor: pointer;
 }
 .mobile-more-item.active {
