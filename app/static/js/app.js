@@ -30,7 +30,9 @@ window.scuApp = function(initialUser) {
     showInactiveBudgets: false,
     budgetGroupFilter: "",
     fleetVehicles: [],
+    allVehicles: [],
     showArchivedVehicles: false,
+    showAllFleetVehicles: false,
     ledger: [],
     settlements: [],
     issues: [],
@@ -66,7 +68,7 @@ window.scuApp = function(initialUser) {
     cancelForm: { trip_id: null, reason: "" },
     forceCloseForm: { trip_id: null, end_odometer: 0, reason: "" },
     refuelForm: { vehicle_id: "", payer_id: initialUser.id, odometer: 0, amount_eur: "", liters: "", refuel_type: "FULL", budget_id: "", notes: "", photo: null },
-    budgetForm: { id: null, name: "", category: "WORK_FUEL", group_name: "", allocated_amount_eur: "", vehicle_id: "", period_start: "", period_end: "", alert_threshold_pct: 80, auto_track_work_costs: false, auto_track_members_personal: false, member_ids: [], notes: "" },
+    budgetForm: { id: null, name: "", category: "WORK_FUEL", group_name: "", allocated_amount_eur: "", vehicle_id: "", vehicle_ids: [], period_start: "", period_end: "", alert_threshold_pct: 80, auto_track_work_costs: false, auto_track_members_personal: false, member_ids: [], notes: "" },
     budgetTxForm: { budget_id: null, budget_name: "", tx_type: "EXPENSE", amount_eur: "", description: "", vehicle_id: "" },
     rectifyForm: { refuel_id: null, void_only: false, reason: "", new_odometer: "", new_amount_eur: "", new_liters: "", new_refuel_type: "FULL" },
     issueForm: { vehicle_id: "", category: "MECHANICAL", priority: "MEDIUM", description: "", photo: null },
@@ -301,9 +303,40 @@ window.scuApp = function(initialUser) {
     orderedDashboardVehicles() {
       const list = [...(this.dashboard.vehicles || [])];
       const ab = this.activeBudget;
-      if (!ab || !ab.vehicle_id) return list;
-      const vid = Number(ab.vehicle_id);
-      return list.sort((a, b) => (Number(a.id) === vid ? -1 : Number(b.id) === vid ? 1 : 0));
+      if (!ab) return list;
+      const ownedSet = new Set((ab.vehicle_ids || []).map(Number));
+      if (ab.vehicle_id) ownedSet.add(Number(ab.vehicle_id));
+      if (ownedSet.size === 0) return list;
+      return list.sort((a, b) => {
+        const aIn = ownedSet.has(Number(a.id)) || Number(a.budget_id) === Number(ab.id);
+        const bIn = ownedSet.has(Number(b.id)) || Number(b.budget_id) === Number(ab.id);
+        return aIn === bIn ? 0 : (aIn ? -1 : 1);
+      });
+    },
+
+    groupNameById(budgetId) {
+      if (!budgetId) return "";
+      const b = this.budgets.find((x) => Number(x.id) === Number(budgetId));
+      return b ? b.name : "";
+    },
+
+    vehicleGroupLabel(v) {
+      if (!v) return "";
+      if (v.budget_name) return v.budget_name;
+      if (v.budget_id) return this.groupNameById(v.budget_id);
+      const matched = this.budgets.find(
+        (b) => b.is_active && ((b.vehicle_ids || []).map(Number).includes(Number(v.id)) || Number(b.vehicle_id) === Number(v.id))
+      );
+      return matched ? matched.name : "";
+    },
+
+    budgetVehiclesSummary(b) {
+      if (!b) return "Nessun veicolo";
+      if (Array.isArray(b.vehicle_names) && b.vehicle_names.length > 0) {
+        return b.vehicle_names.join(", ");
+      }
+      if (b.vehicle_id && b.vehicle_name) return b.vehicle_name;
+      return "Nessun veicolo assegnato";
     },
 
     isMemberOfActiveGroup(uid) {
@@ -408,6 +441,7 @@ window.scuApp = function(initialUser) {
         await Promise.all([
           this.loadDashboard(),
           this.loadFleet(),
+          this.loadAllVehicles(),
           this.loadActiveUsers(),
           this.loadAccounting(),
           this.loadPersonalOverview(),
@@ -454,11 +488,24 @@ window.scuApp = function(initialUser) {
 
     async loadFleet() {
       try {
-        const qs = this.budgetQs(this.showArchivedVehicles ? { include_inactive: "true" } : {});
+        const extra = this.showArchivedVehicles ? { include_inactive: "true" } : {};
+        let qs = "";
+        if (this.showAllFleetVehicles) {
+          const p = new URLSearchParams(extra);
+          qs = p.toString() ? `?${p.toString()}` : "";
+        } else {
+          qs = this.budgetQs(extra);
+        }
         this.fleetVehicles = await this.fetchWithCache("fleet" + qs, "/api/vehicles" + qs);
       } catch (err) {
         this.toast(err.message, "danger");
       }
+    },
+
+    async loadAllVehicles() {
+      try {
+        this.allVehicles = await this.fetchWithCache("allVehicles", "/api/vehicles");
+      } catch (_) {}
     },
 
     async loadPersonalOverview() {
@@ -672,9 +719,10 @@ window.scuApp = function(initialUser) {
     },
 
     togglePax(arr, uid) {
-      const idx = arr.indexOf(uid);
+      const n = Number(uid);
+      const idx = arr.findIndex((x) => Number(x) === n);
       if (idx >= 0) arr.splice(idx, 1);
-      else arr.push(uid);
+      else arr.push(n);
     },
 
     // --- Apertura Modali ---
@@ -917,7 +965,15 @@ window.scuApp = function(initialUser) {
     },
 
     openBudgetModal(b = null) {
+      if (this.allVehicles.length === 0 && this.online) {
+        this.loadAllVehicles();
+      }
       const nextName = this.nextGroupDefaultName();
+      const initialVehIds = b
+        ? (Array.isArray(b.vehicle_ids) && b.vehicle_ids.length > 0
+            ? b.vehicle_ids.map(Number)
+            : (b.vehicle_id ? [Number(b.vehicle_id)] : []))
+        : [];
       this.budgetForm = b
         ? {
             id: b.id,
@@ -927,6 +983,7 @@ window.scuApp = function(initialUser) {
             group_name: b.group_name || b.name,
             allocated_amount_eur: b.allocated_amount_eur,
             vehicle_id: b.vehicle_id ? String(b.vehicle_id) : "",
+            vehicle_ids: initialVehIds,
             period_start: b.period_start || "",
             period_end: b.period_end || "",
             alert_threshold_pct: b.alert_threshold_pct,
@@ -943,6 +1000,7 @@ window.scuApp = function(initialUser) {
             group_name: nextName,
             allocated_amount_eur: "0.00",
             vehicle_id: "",
+            vehicle_ids: [],
             period_start: "",
             period_end: "",
             alert_threshold_pct: 80,
@@ -1810,6 +1868,22 @@ window.scuApp = function(initialUser) {
       }
     },
 
+    async assignVehicleToGroup(v, newBudgetId) {
+      if (this.busyActionKey) return;
+      this.busyActionKey = `vehGroup:${v.id}`;
+      try {
+        const targetId = newBudgetId ? Number(newBudgetId) : null;
+        await window.SCUApi.request("PATCH", `/api/vehicles/${v.id}`, { budget_id: targetId });
+        const gName = targetId ? this.groupNameById(targetId) : "";
+        this.toast(gName ? `${v.name} assegnato a ${gName}` : `${v.name} impostato come condiviso (nessun gruppo)`, "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.busyActionKey = null;
+      }
+    },
+
     async submitBudget() {
       this.submitting = true;
       try {
@@ -1818,12 +1892,14 @@ window.scuApp = function(initialUser) {
         if (!effectiveGroup || (this.budgetForm.original_name && effectiveGroup === this.budgetForm.original_name)) {
           effectiveGroup = trimmedName;
         }
+        const selectedVehIds = (this.budgetForm.vehicle_ids || []).map(Number);
         const payload = {
           name: trimmedName,
           category: this.budgetForm.category,
           group_name: effectiveGroup || null,
           allocated_amount_eur: String(this.budgetForm.allocated_amount_eur || "0"),
-          vehicle_id: this.budgetForm.vehicle_id ? Number(this.budgetForm.vehicle_id) : null,
+          vehicle_id: selectedVehIds.length > 0 ? selectedVehIds[0] : null,
+          vehicle_ids: selectedVehIds,
           period_start: this.budgetForm.period_start || null,
           period_end: this.budgetForm.period_end || null,
           alert_threshold_pct: Number(this.budgetForm.alert_threshold_pct || 80),

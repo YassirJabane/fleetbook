@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.middleware.permissions import get_current_user, require_admin
+from app.models.budget import Budget
 from app.models.enums import AnomalyStatus, RefuelStatus, TripStatus, VehicleStatus
 from app.models.refuel import Refuel
 from app.models.trip import OdometerAnomaly, Trip
@@ -38,6 +39,8 @@ def _serialize_vehicle(db: Session, v: Vehicle) -> dict:
         .limit(1)
     )
 
+    budget = db.get(Budget, v.budget_id) if v.budget_id else None
+
     return {
         "id": v.id,
         "name": v.name,
@@ -49,6 +52,7 @@ def _serialize_vehicle(db: Session, v: Vehicle) -> dict:
         "insurance_expiry": v.insurance_expiry,
         "inspection_expiry": v.inspection_expiry,
         "budget_id": v.budget_id,
+        "budget_name": budget.name if budget else None,
         "notes": v.notes,
         "is_active": v.is_active,
         "active_trip": (
@@ -252,6 +256,7 @@ def update_vehicle(
         "plate": v.plate,
         "current_odometer": v.current_odometer,
         "status": v.status.value,
+        "budget_id": v.budget_id,
     }
     if payload.plate is not None:
         new_plate = payload.plate.strip().upper()
@@ -275,8 +280,23 @@ def update_vehicle(
         v.inspection_expiry = payload.inspection_expiry
     if "budget_id" in payload.model_fields_set:
         if payload.budget_id is not None:
-            budget_engine.validate_active_budget(db, payload.budget_id)
+            target_budget = budget_engine.validate_active_budget(db, payload.budget_id)
+        else:
+            target_budget = None
         v.budget_id = payload.budget_id
+        other_stmt = select(Budget).where(Budget.vehicle_id == v.id)
+        if payload.budget_id is not None:
+            other_stmt = other_stmt.where(Budget.id != payload.budget_id)
+        for other_b in db.scalars(other_stmt):
+            replacement = db.scalar(
+                select(Vehicle.id)
+                .where(Vehicle.budget_id == other_b.id, Vehicle.id != v.id)
+                .order_by(Vehicle.id.asc())
+                .limit(1)
+            )
+            other_b.vehicle_id = replacement
+        if target_budget is not None and target_budget.vehicle_id is None:
+            target_budget.vehicle_id = v.id
     if payload.notes is not None:
         v.notes = payload.notes
     if payload.is_active is not None:
@@ -294,6 +314,7 @@ def update_vehicle(
             "plate": v.plate,
             "current_odometer": v.current_odometer,
             "status": v.status.value,
+            "budget_id": v.budget_id,
         },
     )
     db.commit()

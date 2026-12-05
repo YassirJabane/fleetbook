@@ -29,7 +29,7 @@
       <select id="sidebar-budget-select" class="select" style="padding:7px 9px; font-size:12px;" x-model="activeBudgetId" @change="selectActiveBudget($event.target.value)">
         <option value="">Vista globale (tutti)</option>
         <template x-for="b in budgets.filter(x => x.is_active)" :key="b.id">
-          <option :value="String(b.id)" x-text="`${b.name}${b.vehicle_id ? ' • ' + b.vehicle_name : ''}`"></option>
+          <option :value="String(b.id)" x-text="`${b.name}${b.vehicle_ids && b.vehicle_ids.length ? ' • ' + b.vehicle_names.join(', ') : (b.vehicle_id ? ' • ' + b.vehicle_name : '')}`"></option>
         </template>
         <template x-if="isAdmin">
           <option value="__NEW__" x-text="`+ Aggiungi ${nextGroupDefaultName()}...`"></option>
@@ -38,7 +38,7 @@
       <template x-if="activeBudget">
         <div class="mt-2" style="font-size:11px;">
           <div class="flex items-center justify-between gap-2">
-            <span class="text-muted" x-text="activeBudget.vehicle_id ? activeBudget.vehicle_name : 'Tutta la flotta'"></span>
+            <span class="text-muted" x-text="budgetVehiclesSummary(activeBudget)"></span>
             <strong class="tabular" x-text="`${(activeBudget.member_ids || []).length} membri`"></strong>
           </div>
           <template x-if="Number(activeBudget.effective_budget_eur) > 0">
@@ -166,7 +166,7 @@
             <div class="flex items-center gap-2 wrap">
               <span class="badge badge-info">Account Gruppo</span>
               <strong style="font-size:15px;" x-text="activeBudget.name"></strong>
-              <span class="badge badge-neutral" x-text="activeBudget.vehicle_id ? `${activeBudget.vehicle_name}${activeBudget.vehicle_plate ? ' (' + activeBudget.vehicle_plate + ')' : ''}` : 'Nessun veicolo esclusivo'"></span>
+              <span class="badge badge-neutral" x-text="budgetVehiclesSummary(activeBudget)"></span>
               <span class="badge badge-success tabular" x-text="`${(activeBudget.member_ids || []).length} volontari`"></span>
             </div>
             <div class="text-muted mt-1" style="font-size:12px;">
@@ -273,18 +273,25 @@
             </div>
           </div>
           <template x-if="orderedDashboardVehicles().length === 0">
-            <div class="card empty-state mb-4">Nessun veicolo attivo configurato nella flotta.</div>
+            <div class="card empty-state mb-4">
+              <div x-text="activeBudget ? `Nessun veicolo ancora assegnato a ${activeBudget.name}.` : 'Nessun veicolo attivo configurato nella flotta.'"></div>
+              <div class="flex gap-2 wrap mt-3" style="justify-content:center;" x-show="isAdmin">
+                <button type="button" class="btn btn-primary btn-sm" x-show="activeBudget" @click="openBudgetModal(activeBudget)" x-text="`Assegna veicoli a ${activeBudget ? activeBudget.name : ''}`"></button>
+                <button type="button" class="btn btn-sm" @click="switchTab('fleet')">Gestisci Flotta</button>
+                <button type="button" class="btn btn-sm" @click="openVehicleModal()">+ Aggiungi veicolo</button>
+              </div>
+            </div>
           </template>
           <div class="grid-2 mb-4" x-show="orderedDashboardVehicles().length > 0">
             <template x-for="v in orderedDashboardVehicles()" :key="v.id">
-              <div class="card" :class="activeBudget && Number(activeBudget.vehicle_id) === Number(v.id) ? 'vehicle-card-group' : ''">
+              <div class="card" :class="activeBudget && ((activeBudget.vehicle_ids || []).map(Number).includes(Number(v.id)) || Number(activeBudget.vehicle_id) === Number(v.id) || Number(v.budget_id) === Number(activeBudget.id)) ? 'vehicle-card-group' : ''">
                 <div class="card-header">
                   <div>
                     <div class="flex items-center gap-2 wrap">
                       <h3 class="card-title" x-text="v.name"></h3>
                       <span class="plate-badge" x-text="v.plate"></span>
-                      <span class="badge badge-info" x-show="activeBudget && Number(activeBudget.vehicle_id) === Number(v.id)" x-text="`Auto ${activeBudget.name}`"></span>
-                      <span class="badge badge-neutral" x-show="activeBudget && activeBudget.vehicle_id && Number(activeBudget.vehicle_id) !== Number(v.id)">Altro gruppo</span>
+                      <span class="badge badge-info" x-show="vehicleGroupLabel(v)" x-text="vehicleGroupLabel(v)"></span>
+                      <span class="badge badge-neutral" x-show="!vehicleGroupLabel(v) && activeBudget">Non assegnato</span>
                     </div>
                     <div class="card-sub" x-text="`${v.make} ${v.model}`"></div>
                   </div>
@@ -400,17 +407,31 @@
         <div class="section-header">
           <h2 class="section-title">Gestione Veicoli</h2>
           <div class="flex items-center gap-2 wrap">
+            <label class="flex items-center gap-2" style="font-size:12px; cursor:pointer; padding:6px 4px;" x-show="activeBudget">
+              <input type="checkbox" x-model="showAllFleetVehicles" @change="loadFleet()" />
+              <span>Mostra tutti i veicoli</span>
+            </label>
             <label class="flex items-center gap-2" style="font-size:12px; cursor:pointer; padding:6px 4px;">
               <input type="checkbox" x-model="showArchivedVehicles" @change="loadFleet()" />
               <span>Mostra archiviati</span>
             </label>
             <template x-if="isAdmin">
-              <button type="button" class="btn btn-primary btn-sm" @click="openVehicleModal()">+ Aggiungi veicolo</button>
+              <div class="flex gap-2 wrap">
+                <button type="button" class="btn btn-sm" x-show="activeBudget" @click="openBudgetModal(activeBudget)" x-text="`Assegna a ${activeBudget ? activeBudget.name : ''}`"></button>
+                <button type="button" class="btn btn-primary btn-sm" @click="openVehicleModal()">+ Aggiungi veicolo</button>
+              </div>
             </template>
           </div>
         </div>
         <template x-if="fleetVehicles.length === 0">
-          <div class="card empty-state">Nessun veicolo trovato con i filtri attuali.</div>
+          <div class="card empty-state">
+            <div x-text="activeBudget && !showAllFleetVehicles ? `Nessun veicolo assegnato a ${activeBudget.name}.` : 'Nessun veicolo trovato con i filtri attuali.'"></div>
+            <div class="flex gap-2 wrap mt-3" style="justify-content:center;">
+              <button type="button" class="btn btn-primary btn-sm" x-show="isAdmin && activeBudget" @click="openBudgetModal(activeBudget)" x-text="`Assegna veicoli a ${activeBudget ? activeBudget.name : ''}`"></button>
+              <button type="button" class="btn btn-sm" x-show="activeBudget && !showAllFleetVehicles" @click="showAllFleetVehicles = true; loadFleet()">Mostra tutti i veicoli della flotta</button>
+              <button type="button" class="btn btn-sm" x-show="isAdmin" @click="openVehicleModal()">+ Aggiungi nuovo veicolo</button>
+            </div>
+          </div>
         </template>
         <div class="grid-2" x-show="fleetVehicles.length > 0">
           <template x-for="v in fleetVehicles" :key="v.id">
@@ -420,6 +441,8 @@
                   <div class="flex items-center gap-2 wrap">
                     <h3 class="card-title" x-text="v.name"></h3>
                     <span class="plate-badge" x-text="v.plate"></span>
+                    <span class="badge badge-info" x-show="vehicleGroupLabel(v)" x-text="vehicleGroupLabel(v)"></span>
+                    <span class="badge badge-neutral" x-show="!vehicleGroupLabel(v)">Condiviso (nessun gruppo)</span>
                   </div>
                   <div class="card-sub" x-text="`${v.make} ${v.model}`"></div>
                 </div>
@@ -434,6 +457,17 @@
                 <div>Revisione: <strong x-text="v.inspection_expiry || 'Non impostata'"></strong></div>
                 <div class="text-muted" x-show="v.notes" x-text="v.notes"></div>
               </div>
+              <template x-if="isAdmin && v.is_active && budgets.filter(x => x.is_active).length > 0">
+                <div class="field mt-3" style="padding-top:10px; border-top:1px solid var(--border);">
+                  <label class="label" :for="`veh-group-${v.id}`" style="font-size:11px;">Assegna ad Account Gruppo</label>
+                  <select :id="`veh-group-${v.id}`" class="select" style="padding:6px 8px; font-size:12px;" :disabled="busyActionKey !== null" :value="v.budget_id ? String(v.budget_id) : ''" @change="assignVehicleToGroup(v, $event.target.value)">
+                    <option value="">Condiviso (nessun gruppo)</option>
+                    <template x-for="b in budgets.filter(x => x.is_active)" :key="b.id">
+                      <option :value="String(b.id)" x-text="b.name"></option>
+                    </template>
+                  </select>
+                </div>
+              </template>
               <div class="flex gap-2 wrap mt-4">
                 <button type="button" class="btn btn-sm btn-primary" @click="openVehicleDetail(v.id)">Documenti &amp; Eventi</button>
                 <template x-if="isAdmin && v.is_active">
@@ -779,7 +813,7 @@
                     <span class="badge tabular" x-show="Number(b.effective_budget_eur) > 0" :class="b.status_flag==='EXCEEDED' ? 'badge-danger' : (b.status_flag==='WARNING' ? 'badge-warning' : 'badge-success')" x-text="b.usage_pct + '%'"></span>
                   </div>
                   <div class="card-sub">
-                    <span x-text="b.vehicle_name"></span>
+                    <span x-text="budgetVehiclesSummary(b)"></span>
                     <span x-show="b.period_start || b.period_end" x-text="` • ${b.period_start || '...'} → ${b.period_end || '...'}`"></span>
                     <span x-show="b.auto_track_work_costs"> • Auto-tracciamento Lavoro</span>
                     <span x-show="b.auto_track_members_personal"> • Auto-quote Personali membri</span>
@@ -1225,7 +1259,7 @@
                     <span class="badge tabular" x-show="Number(b.effective_budget_eur) > 0" :class="b.status_flag==='EXCEEDED' ? 'badge-danger' : (b.status_flag==='WARNING' ? 'badge-warning' : 'badge-success')" x-text="b.usage_pct + '%'"></span>
                   </div>
                   <div class="card-sub">
-                    <span x-text="b.vehicle_name"></span>
+                    <span x-text="budgetVehiclesSummary(b)"></span>
                     <span x-show="b.period_start || b.period_end" x-text="` • ${b.period_start || '...'} → ${b.period_end || '...'}`"></span>
                     <span x-show="b.auto_track_work_costs"> • Auto-tracciamento Lavoro</span>
                     <span x-show="b.auto_track_members_personal"> • Auto-quote Personali membri</span>
@@ -1509,7 +1543,7 @@
           <select id="mobile-sheet-budget" class="select" x-model="activeBudgetId" @change="selectActiveBudget($event.target.value); mobileMenuOpen = false">
             <option value="">Vista globale (tutti)</option>
             <template x-for="b in budgets.filter(x => x.is_active)" :key="b.id">
-              <option :value="String(b.id)" x-text="`${b.name}${b.vehicle_id ? ' • ' + b.vehicle_name : ''}`"></option>
+              <option :value="String(b.id)" x-text="`${b.name}${b.vehicle_ids && b.vehicle_ids.length ? ' • ' + b.vehicle_names.join(', ') : (b.vehicle_id ? ' • ' + b.vehicle_name : '')}`"></option>
             </template>
             <template x-if="isAdmin">
               <option value="__NEW__" x-text="`+ Aggiungi ${nextGroupDefaultName()}...`"></option>
@@ -2159,11 +2193,14 @@
                 <input class="input" type="text" required placeholder="Es. Gruppo 1 / Squadra Nord" x-model="budgetForm.name" />
               </div>
               <div class="field field-full">
-                <label class="label">Auto principale del gruppo</label>
-                <select class="select" x-model="budgetForm.vehicle_id">
-                  <option value="">Nessuna auto dedicata (tutta la flotta)</option>
-                  <template x-for="v in dashboard.vehicles" :key="v.id"><option :value="v.id" x-text="`${v.name} (${v.plate})`"></option></template>
-                </select>
+                <label class="label">Veicoli assegnati al gruppo</label>
+                <div class="hint mb-2">Seleziona uno o più veicoli da collegare a questo account gruppo. Se un veicolo appartiene già a un altro gruppo verrà spostato qui.</div>
+                <div class="flex gap-2 wrap" x-show="allVehicles.length > 0">
+                  <template x-for="v in allVehicles" :key="v.id">
+                    <button type="button" class="pax-chip" :class="{selected: budgetForm.vehicle_ids.map(Number).includes(Number(v.id))}" :aria-pressed="budgetForm.vehicle_ids.map(Number).includes(Number(v.id))" @click="togglePax(budgetForm.vehicle_ids, v.id)" x-text="`${v.name} (${v.plate})` + (v.budget_id && Number(v.budget_id) !== Number(budgetForm.id) && vehicleGroupLabel(v) ? ` • ora in ${vehicleGroupLabel(v)}` : '')"></button>
+                  </template>
+                </div>
+                <div class="hint" x-show="allVehicles.length === 0">Nessun veicolo attivo registrato nella flotta. Puoi aggiungerne uno dalla scheda Flotta.</div>
               </div>
               <div class="field field-full">
                 <label class="label">Volontari del gruppo</label>
@@ -2388,11 +2425,11 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/vendor/chart.umd.min.js"></script>
-<script src="/static/js/icons.js?v=7"></script>
-<script src="/static/js/media.js?v=7"></script>
-<script src="/static/js/db.js?v=7"></script>
-<script src="/static/js/api.js?v=7"></script>
-<script src="/static/js/sync.js?v=7"></script>
-<script src="/static/js/app.js?v=7"></script>
+<script src="/static/js/icons.js?v=8"></script>
+<script src="/static/js/media.js?v=8"></script>
+<script src="/static/js/db.js?v=8"></script>
+<script src="/static/js/api.js?v=8"></script>
+<script src="/static/js/sync.js?v=8"></script>
+<script src="/static/js/app.js?v=8"></script>
 <script defer src="/static/js/vendor/alpine.min.js"></script>
 {% endblock %}

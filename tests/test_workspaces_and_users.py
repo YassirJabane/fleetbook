@@ -273,3 +273,76 @@ def test_isolated_group_workspaces_and_common_personal_overview(client: TestClie
     assert set(by_g.keys()) == {g1_id, g2_id}
     assert Decimal(by_g[g1_id]["net_balance"]) == Decimal("-20.00")
     assert Decimal(by_g[g2_id]["net_balance"]) == Decimal("-12.00")
+
+
+def test_assign_and_reassign_multiple_vehicles_to_groups(client: TestClient, seeded_data):
+    v1 = seeded_data["v1"]
+    v2 = seeded_data["v2"]
+    v3 = client.post(
+        "/api/vehicles",
+        json={"name": "Doblò Gruppo", "make": "Fiat", "model": "Doblò", "plate": "DO333BB", "current_odometer": 500},
+        headers=headers_for("admin@example.com"),
+    ).json()["id"]
+
+    g1_id = client.post(
+        "/api/budgets",
+        json={"name": "Gruppo 1", "group_name": "Gruppo 1", "category": "PERSONAL_POOL", "allocated_amount_eur": "0.00"},
+        headers=headers_for("admin@example.com"),
+    ).json()["id"]
+    g2_id = client.post(
+        "/api/budgets",
+        json={"name": "Gruppo 2", "group_name": "Gruppo 2", "category": "PERSONAL_POOL", "allocated_amount_eur": "0.00"},
+        headers=headers_for("admin@example.com"),
+    ).json()["id"]
+
+    # 1. Assegna più veicoli [v1, v2] a Gruppo 1 direttamente dal gruppo
+    r_assign = client.patch(
+        f"/api/budgets/{g1_id}",
+        json={"vehicle_ids": [v1.id, v2.id]},
+        headers=headers_for("admin@example.com"),
+    )
+    assert r_assign.status_code == 200
+    b1_data = r_assign.json()
+    assert b1_data["vehicle_ids"] == sorted([v1.id, v2.id])
+    assert b1_data["vehicle_id"] in {v1.id, v2.id}
+
+    g1_vehicles = client.get(f"/api/vehicles?budget_id={g1_id}", headers=headers_for("admin@example.com")).json()
+    assert {v["id"] for v in g1_vehicles} == {v1.id, v2.id}
+    assert all(v["budget_id"] == g1_id and v["budget_name"] == "Gruppo 1" for v in g1_vehicles)
+
+    # 2. Sposta il veicolo primario di Gruppo 1 verso Gruppo 2 dalla scheda veicolo
+    primary_vid = b1_data["vehicle_id"]
+    other_vid = v2.id if primary_vid == v1.id else v1.id
+    r_move = client.patch(
+        f"/api/vehicles/{primary_vid}",
+        json={"budget_id": g2_id},
+        headers=headers_for("admin@example.com"),
+    )
+    assert r_move.status_code == 200
+    assert r_move.json()["budget_id"] == g2_id
+    assert r_move.json()["budget_name"] == "Gruppo 2"
+
+    # Il veicolo spostato deve uscire completamente da Gruppo 1 (anche Budget.vehicle_id) ed entrare in Gruppo 2
+    assert [v["id"] for v in client.get(f"/api/vehicles?budget_id={g1_id}", headers=headers_for("admin@example.com")).json()] == [other_vid]
+    assert [v["id"] for v in client.get(f"/api/vehicles?budget_id={g2_id}", headers=headers_for("admin@example.com")).json()] == [primary_vid]
+
+    # 3. Aggiorna Gruppo 2 assegnando [primary_vid, v3] e poi scollega v3 dalla scheda veicolo
+    r_assign2 = client.patch(
+        f"/api/budgets/{g2_id}",
+        json={"vehicle_ids": [primary_vid, v3]},
+        headers=headers_for("admin@example.com"),
+    )
+    assert r_assign2.status_code == 200
+    assert set(r_assign2.json()["vehicle_ids"]) == {primary_vid, v3}
+
+    r_unassign = client.patch(
+        f"/api/vehicles/{v3}",
+        json={"budget_id": None},
+        headers=headers_for("admin@example.com"),
+    )
+    assert r_unassign.status_code == 200
+    assert r_unassign.json()["budget_id"] is None
+    assert r_unassign.json()["budget_name"] is None
+    assert [v["id"] for v in client.get(f"/api/vehicles?budget_id={g2_id}", headers=headers_for("admin@example.com")).json()] == [primary_vid]
+    # Gruppo 1 mantiene il suo veicolo rimanente
+    assert [v["id"] for v in client.get(f"/api/vehicles?budget_id={g1_id}", headers=headers_for("admin@example.com")).json()] == [other_vid]

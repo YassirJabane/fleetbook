@@ -35,9 +35,21 @@ def validate_active_budget(db: Session, budget_id: int | None) -> Budget | None:
     return budget
 
 
-def _budget_matches_segment(budget: Budget, seg: TripSegment, *, ignore_vehicle: bool = False) -> bool:
-    if not ignore_vehicle and budget.vehicle_id is not None and seg.vehicle_id != budget.vehicle_id:
-        return False
+def _budget_matches_segment(
+    budget: Budget,
+    seg: TripSegment,
+    *,
+    ignore_vehicle: bool = False,
+    owned_vehicle_ids: set[int] | None = None,
+) -> bool:
+    if not ignore_vehicle:
+        vids = (
+            owned_vehicle_ids
+            if owned_vehicle_ids is not None
+            else ({budget.vehicle_id} if budget.vehicle_id is not None else set())
+        )
+        if vids and seg.vehicle_id not in vids:
+            return False
     seg_dt = to_rome(seg.started_at)
     if budget.period_start and seg_dt and seg_dt.date() < budget.period_start:
         return False
@@ -121,6 +133,7 @@ def _collect_auto_personal_items(db: Session, budget: Budget, member_ids: list[i
 def _collect_auto_work_segments(db: Session, budget: Budget, member_ids: list[int]) -> list[TripSegment]:
     if not budget.auto_track_work_costs:
         return []
+    owned_vids = get_budget_vehicle_ids(db, budget.id)
     stmt = (
         select(TripSegment)
         .where(
@@ -132,8 +145,8 @@ def _collect_auto_work_segments(db: Session, budget: Budget, member_ids: list[in
         )
         .order_by(TripSegment.started_at.asc(), TripSegment.id.asc())
     )
-    if budget.vehicle_id is not None:
-        stmt = stmt.where(TripSegment.vehicle_id == budget.vehicle_id)
+    if owned_vids:
+        stmt = stmt.where(TripSegment.vehicle_id.in_(owned_vids))
     if member_ids:
         stmt = stmt.where(TripSegment.driver_id.in_(member_ids))
 
@@ -141,7 +154,7 @@ def _collect_auto_work_segments(db: Session, budget: Budget, member_ids: list[in
     for seg in db.scalars(stmt):
         if seg.total_cost is None:
             continue
-        if _budget_matches_segment(budget, seg):
+        if _budget_matches_segment(budget, seg, owned_vehicle_ids=owned_vids):
             rows.append(seg)
     return rows
 
@@ -225,7 +238,19 @@ def compute_budget_summary(db: Session, budget: Budget) -> dict:
         usage_pct = 0.0
         status_flag = "OK"
 
-    vehicle = db.get(Vehicle, budget.vehicle_id) if budget.vehicle_id else None
+    owned_vids = get_budget_vehicle_ids(db, budget.id)
+    assigned_vehicles = (
+        list(db.scalars(select(Vehicle).where(Vehicle.id.in_(owned_vids)).order_by(Vehicle.id.asc())))
+        if owned_vids
+        else []
+    )
+    primary_vehicle = db.get(Vehicle, budget.vehicle_id) if budget.vehicle_id else (assigned_vehicles[0] if assigned_vehicles else None)
+    if len(assigned_vehicles) == 1:
+        vehicle_display_name = assigned_vehicles[0].name
+    elif len(assigned_vehicles) > 1:
+        vehicle_display_name = ", ".join(v.name for v in assigned_vehicles)
+    else:
+        vehicle_display_name = "Tutta la flotta"
 
     return {
         "id": budget.id,
@@ -245,8 +270,11 @@ def compute_budget_summary(db: Session, budget: Budget) -> dict:
         "usage_pct": usage_pct,
         "status_flag": status_flag,
         "vehicle_id": budget.vehicle_id,
-        "vehicle_name": vehicle.name if vehicle else "Tutta la flotta",
-        "vehicle_plate": vehicle.plate if vehicle else None,
+        "vehicle_name": vehicle_display_name,
+        "vehicle_plate": primary_vehicle.plate if primary_vehicle else None,
+        "vehicle_ids": [v.id for v in assigned_vehicles],
+        "vehicle_names": [v.name for v in assigned_vehicles],
+        "vehicles": [{"id": v.id, "name": v.name, "plate": v.plate} for v in assigned_vehicles],
         "period_start": budget.period_start,
         "period_end": budget.period_end,
         "alert_threshold_pct": budget.alert_threshold_pct,

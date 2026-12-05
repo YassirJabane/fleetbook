@@ -254,6 +254,7 @@ class BudgetCreateIn(BaseModel):
     group_name: str | None = Field(default=None, max_length=100)
     allocated_amount_eur: Decimal = Field(ge=0)
     vehicle_id: int | None = None
+    vehicle_ids: list[int] | None = None
     period_start: date | None = None
     period_end: date | None = None
     alert_threshold_pct: int = Field(default=80, ge=1, le=100)
@@ -269,6 +270,7 @@ class BudgetUpdateIn(BaseModel):
     group_name: str | None = Field(default=None, max_length=100)
     allocated_amount_eur: Decimal | None = Field(default=None, ge=0)
     vehicle_id: int | None = None
+    vehicle_ids: list[int] | None = None
     period_start: date | None = None
     period_end: date | None = None
     alert_threshold_pct: int | None = Field(default=None, ge=1, le=100)

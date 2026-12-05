@@ -35,6 +35,41 @@ def _sync_budget_members(db: Session, budget_id: int, member_ids: list[int]) -> 
     db.flush()
 
 
+def _sync_budget_vehicles(db: Session, budget: Budget, vehicle_ids: list[int]) -> None:
+    unique_ids = sorted({int(vid) for vid in vehicle_ids})
+    vehicles_by_id: dict[int, Vehicle] = {}
+    for vid in unique_ids:
+        v = db.get(Vehicle, vid)
+        if not v:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Veicolo #{vid} non trovato",
+            )
+        vehicles_by_id[vid] = v
+
+    for existing_v in db.scalars(select(Vehicle).where(Vehicle.budget_id == budget.id)):
+        if existing_v.id not in vehicles_by_id:
+            existing_v.budget_id = None
+
+    for vid, v in vehicles_by_id.items():
+        for other_b in db.scalars(select(Budget).where(Budget.vehicle_id == vid, Budget.id != budget.id)):
+            replacement = db.scalar(
+                select(Vehicle.id)
+                .where(Vehicle.budget_id == other_b.id, Vehicle.id.notin_(unique_ids))
+                .order_by(Vehicle.id.asc())
+                .limit(1)
+            )
+            other_b.vehicle_id = replacement
+        v.budget_id = budget.id
+
+    if unique_ids:
+        if budget.vehicle_id not in vehicles_by_id:
+            budget.vehicle_id = unique_ids[0]
+    else:
+        budget.vehicle_id = None
+    db.flush()
+
+
 @router.get("")
 def list_budgets(
     include_inactive: bool = False,
@@ -83,6 +118,8 @@ def create_budget(
     db.flush()
     if payload.member_ids:
         _sync_budget_members(db, budget.id, payload.member_ids)
+    if payload.vehicle_ids is not None:
+        _sync_budget_vehicles(db, budget, payload.vehicle_ids)
 
     log_audit(
         db,
@@ -96,6 +133,7 @@ def create_budget(
             "group_name": budget.group_name,
             "allocated_amount_eur": str(budget.allocated_amount_eur),
             "vehicle_id": budget.vehicle_id,
+            "vehicle_ids": payload.vehicle_ids,
             "auto_track_work_costs": budget.auto_track_work_costs,
             "auto_track_members_personal": budget.auto_track_members_personal,
             "member_ids": payload.member_ids,
@@ -157,6 +195,8 @@ def update_budget(
         budget.auto_track_members_personal = data["auto_track_members_personal"]
     if "member_ids" in data and data["member_ids"] is not None:
         _sync_budget_members(db, budget.id, data["member_ids"])
+    if "vehicle_ids" in data and data["vehicle_ids"] is not None:
+        _sync_budget_vehicles(db, budget, data["vehicle_ids"])
     if "notes" in data:
         budget.notes = data["notes"]
     if "is_active" in data and data["is_active"] is not None:
@@ -172,6 +212,8 @@ def update_budget(
         after={
             "name": budget.name,
             "allocated_amount_eur": str(budget.allocated_amount_eur),
+            "vehicle_id": budget.vehicle_id,
+            "vehicle_ids": data.get("vehicle_ids"),
             "is_active": budget.is_active,
         },
     )
@@ -196,6 +238,8 @@ def delete_or_archive_budget(
 
     if has_tx == 0 and has_ref == 0 and has_seg == 0:
         name = budget.name
+        for v in db.scalars(select(Vehicle).where(Vehicle.budget_id == budget_id)):
+            v.budget_id = None
         db.delete(budget)
         log_audit(
             db,
