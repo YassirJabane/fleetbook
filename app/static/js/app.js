@@ -120,7 +120,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     endTripTarget: null,
     photoFocusNotes: false,
 
-    startForm: { vehicle_id: "", driver_id: "", start_odometer: 0, trip_type: "WORK", origin: "Sede", destination: "", passenger_ids: [], budget_id: "", notes: "", photo: null },
+    startForm: { vehicle_id: "", vehicle_label: "", driver_id: "", start_odometer: 0, trip_type: "WORK", origin: "Sede", destination: "", passenger_ids: [], budget_id: "", notes: "", photo: null },
     stopForm: { trip_id: null, current_odometer: 0, next_destination: "", next_trip_type: "WORK", next_passenger_ids: [], budget_id: "", notes: "", photo: null },
     endForm: { trip_id: null, end_odometer: 0, notes: "", report_issue: false, issue_category: "OTHER", issue_priority: "MEDIUM", issue_description: "", photo: null },
     retroForm: { vehicle_id: "", driver_id: "", started_at: "", ended_at: "", notes: "", start_photo: null, end_photo: null, segments: [] },
@@ -170,6 +170,17 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         e.preventDefault();
         this.installPrompt = e;
       });
+      if (window.matchMedia) {
+        try {
+          window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+            this.syncThemeColorMeta();
+            if (this.theme === "auto") {
+              this.$nextTick(() => this.renderCharts());
+            }
+          });
+        } catch (_) {}
+      }
+      this.syncThemeColorMeta();
       setInterval(() => {
         this.nowTick = Date.now();
       }, 30000);
@@ -188,10 +199,21 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
       return window.SCUIcons.svg(name, size);
     },
 
+    syncThemeColorMeta() {
+      try {
+        const isDark =
+          this.theme === "dark" ||
+          (this.theme === "auto" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        const meta = document.getElementById("meta-theme-color");
+        if (meta) meta.setAttribute("content", isDark ? "#000000" : "#F2F2F7");
+      } catch (_) {}
+    },
+
     setTheme(val) {
       this.theme = val;
       localStorage.setItem("scu_theme", val);
       document.documentElement.setAttribute("data-theme", val);
+      this.syncThemeColorMeta();
       this.$nextTick(() => this.renderCharts());
     },
 
@@ -314,11 +336,43 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
 
     budgetCategoryLabel(c) {
       return {
-        PERSONAL_POOL: "Profilo Gruppo",
+        PERSONAL_POOL: "Gruppo / Budget",
         WORK_FUEL: "Carburante Lavoro",
         MAINTENANCE: "Manutenzione",
         GENERAL: "Generale",
       }[c] || c;
+    },
+
+    tabTitle(tabName) {
+      return TAB_TITLES[tabName] || "FleetBook";
+    },
+
+    reportColLabel(key) {
+      const overrides = {
+        trip_id: "Viaggio #",
+        segment_id: "Seg. ID",
+        segment_index: "Seg.",
+        costo_valore: "Importo (€)",
+        stato_costo: "Stato Costo",
+        km_iniziali: "Km Iniziali",
+        km_finali: "Km Finali",
+        km_percorsi: "Km Percorsi",
+      };
+      if (overrides[key]) return overrides[key];
+      return String(key || "")
+        .replace(/_/g, " ")
+        .replace(/\b\w/g, (c) => c.toUpperCase());
+    },
+
+    budgetOptionLabel(b) {
+      if (!b) return "";
+      const vText =
+        b.vehicle_names && b.vehicle_names.length
+          ? b.vehicle_names.join(", ")
+          : b.vehicle_id
+            ? b.vehicle_name
+            : "";
+      return vText ? `${b.name} • ${vText}` : b.name;
     },
 
     ledgerTypeLabel(t) {
@@ -471,7 +525,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
       if (rel === "same") return `🔵 ${u.full_name}`;
       if (rel === "other") {
         const gLabel = u.budget_names && u.budget_names.length ? u.budget_names.join(", ") : "altro gruppo";
-        return `🟠 ${u.full_name} (${gLabel})`;
+        return `🟠 ${u.full_name} — ${gLabel}`;
       }
       if (rel === "unassigned") return `⚪ ${u.full_name}`;
       return u.full_name;
@@ -825,20 +879,43 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
       const workKm = this.dashboard.charts?.km_split?.work || 0;
       const persKm = this.dashboard.charts?.km_split?.personal || 0;
       if (workKm === 0 && persKm === 0) return;
-      const textColor = getComputedStyle(document.documentElement).getPropertyValue("--text-muted").trim() || "#475569";
+      const cs = getComputedStyle(document.documentElement);
+      const textColor = cs.getPropertyValue("--text-muted").trim() || "#6E6E73";
+      const workColor = cs.getPropertyValue("--primary").trim() || "#007AFF";
+      const persColor = cs.getPropertyValue("--success-solid").trim() || "#34C759";
+      const bgCard = cs.getPropertyValue("--bg-elevated").trim() || "#FFFFFF";
+      const fontSans = cs.getPropertyValue("--font-sans").trim() || "system-ui, sans-serif";
       this.chartInstance = new Chart(el, {
         type: "doughnut",
         data: {
-          labels: ["Lavoro (km)", "Personale (km)"],
-          datasets: [{ data: [workKm, persKm], backgroundColor: ["#2563eb", "#10b981"], borderWidth: 0 }],
+          labels: ["Lavoro (km)", "Svago (km)"],
+          datasets: [{
+            data: [workKm, persKm],
+            backgroundColor: [workColor, persColor],
+            borderColor: bgCard,
+            borderWidth: 3,
+            borderRadius: 6,
+            hoverOffset: 4,
+          }],
         },
         options: {
           responsive: true,
           maintainAspectRatio: false,
+          cutout: "68%",
           plugins: {
             legend: {
               position: "bottom",
-              labels: { color: textColor, usePointStyle: true, padding: 14 },
+              labels: { color: textColor, usePointStyle: true, padding: 14, font: { family: fontSans, size: 12, weight: "600" } },
+            },
+            tooltip: {
+              callbacks: {
+                label(ctx) {
+                  const val = Number(ctx.parsed || 0);
+                  const total = (workKm + persKm) || 1;
+                  const pct = Math.round((val / total) * 100);
+                  return ` ${val.toLocaleString("it-IT")} km (${pct}%)`;
+                },
+              },
             },
           },
         },
@@ -900,6 +977,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     openStartTripModal(vehicle) {
       this.startForm = {
         vehicle_id: vehicle.id,
+        vehicle_label: `${vehicle.name} (${vehicle.plate})`,
         driver_id: "",
         start_odometer: vehicle.current_odometer,
         trip_type: "WORK",
@@ -966,7 +1044,8 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
 
     openRetroTripModal(vehicle = null) {
       const ab = this.activeBudget;
-      const groupVeh = ab && ab.vehicle_id ? this.dashboard.vehicles.find((x) => Number(x.id) === Number(ab.vehicle_id)) : null;
+      const primaryId = ab ? (ab.vehicle_id || (Array.isArray(ab.vehicle_ids) && ab.vehicle_ids[0])) : null;
+      const groupVeh = primaryId ? this.dashboard.vehicles.find((x) => Number(x.id) === Number(primaryId)) : null;
       const v = vehicle || groupVeh || this.dashboard.vehicles[0];
       const baseKm = v ? v.current_odometer : 0;
       const nowStr = this.toLocalInputDT(new Date());
@@ -1128,7 +1207,8 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
 
     openRefuelModal(vehicle = null) {
       const ab = this.activeBudget;
-      const groupVeh = ab && ab.vehicle_id ? this.dashboard.vehicles.find((x) => Number(x.id) === Number(ab.vehicle_id)) : null;
+      const primaryId = ab ? (ab.vehicle_id || (Array.isArray(ab.vehicle_ids) && ab.vehicle_ids[0])) : null;
+      const groupVeh = primaryId ? this.dashboard.vehicles.find((x) => Number(x.id) === Number(primaryId)) : null;
       const v = vehicle || groupVeh || this.dashboard.vehicles[0];
       this.refuelForm = {
         vehicle_id: v ? v.id : "",
@@ -1399,6 +1479,11 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     async resetMediaFilters() {
       this.mediaFilters = { review_status: "", entity_type: "", vehicle_id: "", uploaded_by_id: "" };
       await this.loadMedia();
+    },
+
+    async resetTripFilters() {
+      this.tripFilters = { vehicle_id: "", status: "", trip_type: "" };
+      await this.loadTrips();
     },
 
     photoSrc(mediaId, fallbackUrl = null) {
