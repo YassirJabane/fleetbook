@@ -210,7 +210,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
           this.theme === "dark" ||
           (this.theme === "auto" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
         const meta = document.getElementById("meta-theme-color");
-        if (meta) meta.setAttribute("content", isDark ? "#000000" : "#F2F2F7");
+        if (meta) meta.setAttribute("content", isDark ? "#07090F" : "#EEF2F8");
       } catch (_) {}
     },
 
