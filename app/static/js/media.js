@@ -3,9 +3,33 @@
 window.SCUMedia = {
   async compressImage(file, maxDimension = 1200, targetMaxBytes = 280 * 1024) {
     if (!file) throw new Error("Nessun file selezionato");
-    const bitmap = await createImageBitmap(file);
-    let width = bitmap.width;
-    let height = bitmap.height;
+    let source = null;
+    let revokeSrcUrl = null;
+    let width = 0;
+    let height = 0;
+
+    if (typeof createImageBitmap === "function") {
+      try {
+        const bitmap = await createImageBitmap(file);
+        source = bitmap;
+        width = bitmap.width;
+        height = bitmap.height;
+      } catch (_) {
+        source = null;
+      }
+    }
+
+    if (!source) {
+      revokeSrcUrl = URL.createObjectURL(file);
+      source = await new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => reject(new Error("Formato immagine non supportato dal browser"));
+        img.src = revokeSrcUrl;
+      });
+      width = source.naturalWidth || source.width;
+      height = source.naturalHeight || source.height;
+    }
 
     if (width > maxDimension || height > maxDimension) {
       if (width >= height) {
@@ -21,8 +45,16 @@ window.SCUMedia = {
     canvas.width = width;
     canvas.height = height;
     const ctx = canvas.getContext("2d");
-    ctx.drawImage(bitmap, 0, 0, width, height);
-    bitmap.close();
+    try {
+      ctx.drawImage(source, 0, 0, width, height);
+    } finally {
+      if (typeof source.close === "function") {
+        source.close();
+      }
+      if (revokeSrcUrl) {
+        URL.revokeObjectURL(revokeSrcUrl);
+      }
+    }
 
     const tryExport = (mime, quality) =>
       new Promise((resolve) => canvas.toBlob((blob) => resolve(blob), mime, quality));

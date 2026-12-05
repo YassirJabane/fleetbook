@@ -1006,15 +1006,27 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     },
 
     // Gestione acquisizione + compressione foto cruscotto / scontrino
+    clearFormPhoto(targetObj, fieldName = "photo") {
+      if (!targetObj || !targetObj[fieldName]) return;
+      const oldUrl = targetObj[fieldName].previewUrl;
+      if (oldUrl && String(oldUrl).startsWith("blob:")) {
+        try { URL.revokeObjectURL(oldUrl); } catch (_) {}
+      }
+      targetObj[fieldName] = null;
+    },
+
     async handlePhotoSelect(event, targetForm) {
-      const file = event.target.files && event.target.files[0];
+      const file = event.target && event.target.files && event.target.files[0];
       if (!file) return;
       try {
         const compressed = await window.SCUMedia.compressImage(file);
+        this.clearFormPhoto(targetForm, "photo");
         targetForm.photo = compressed;
         this.toast(`Foto ottimizzata: ${compressed.sizeKB} KB (${compressed.width}×${compressed.height}px)`, "info");
       } catch (err) {
         this.toast("Impossibile elaborare la foto: " + err.message, "danger");
+      } finally {
+        if (event && event.target) event.target.value = "";
       }
     },
 
@@ -1223,14 +1235,17 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     },
 
     async handleNamedPhotoSelect(event, targetObj, fieldName) {
-      const file = event.target.files && event.target.files[0];
+      const file = event.target && event.target.files && event.target.files[0];
       if (!file) return;
       try {
         const compressed = await window.SCUMedia.compressImage(file);
+        this.clearFormPhoto(targetObj, fieldName);
         targetObj[fieldName] = compressed;
         this.toast(`Foto ottimizzata: ${compressed.sizeKB} KB (${compressed.width}×${compressed.height}px)`, "info");
       } catch (err) {
         this.toast("Impossibile elaborare la foto: " + err.message, "danger");
+      } finally {
+        if (event && event.target) event.target.value = "";
       }
     },
 
