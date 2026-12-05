@@ -394,18 +394,31 @@ def get_budget_statement_items(db: Session, budget: Budget) -> list[dict]:
     return [ev[3] for ev in events]
 
 
+def get_budget_vehicle_ids(db: Session, budget_id: int) -> set[int]:
+    """Restituisce gli ID veicolo associati al workspace/gruppo (esclusivi o veicolo principale)."""
+    vids = set(db.scalars(select(Vehicle.id).where(Vehicle.budget_id == budget_id)))
+    b = db.get(Budget, budget_id)
+    if b and b.vehicle_id is not None:
+        vids.add(b.vehicle_id)
+    return vids
+
+
 def trip_matches_budget(
     budget: Budget,
     segments: list[TripSegment],
     member_ids: set[int] | None = None,
+    owned_vehicle_ids: set[int] | None = None,
 ) -> bool:
-    """Verifica se un viaggio appartiene al budget (tag esplicito o auto-tracking gruppo/lavoro)."""
+    """Verifica se un viaggio appartiene al budget (tag esplicito, veicolo workspace o auto-tracking gruppo/lavoro)."""
     mids = member_ids or set()
+    vids = owned_vehicle_ids or set()
     for seg in segments:
         if seg.budget_id == budget.id:
             return True
         if seg.budget_id is not None or seg.is_unattributed_gap:
             continue
+        if vids and seg.vehicle_id in vids:
+            return True
         if budget.auto_track_work_costs and seg.trip_type == TripType.WORK and _budget_matches_segment(budget, seg):
             if not mids or seg.driver_id in mids:
                 return True

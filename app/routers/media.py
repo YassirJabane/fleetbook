@@ -11,6 +11,7 @@ from app.models.trip import Trip, TripSegment
 from app.models.user import User
 from app.models.vehicle import Vehicle, VehicleDocument, VehicleIssue
 from app.schemas.common import MediaReviewIn
+from app.services import budget_engine
 from app.services.audit_engine import log_audit
 from app.services.image_engine import delete_media_file_from_disk, resolve_media_path, save_uploaded_media
 from app.utils.time import now_rome
@@ -178,6 +179,7 @@ def list_media(
     review_status: str | None = None,
     vehicle_id: int | None = None,
     uploaded_by_id: int | None = None,
+    budget_id: int | None = None,
     only_images: bool = False,
     limit: int = 120,
     db: Session = Depends(get_db),
@@ -188,16 +190,46 @@ def list_media(
     users_map = {u.id: u.full_name for u in db.scalars(select(User))}
     ctx_map = _build_media_context_map(db, [m.id for m in all_rows])
 
+    scoped_vids: set[int] | None = None
+    scoped_media_ids: set[int] | None = None
+    if budget_id is not None:
+        scoped_vids = budget_engine.get_budget_vehicle_ids(db, budget_id)
+        scoped_media_ids = set()
+        for t in db.scalars(select(Trip)):
+            if any(s.budget_id == budget_id for s in t.segments):
+                if t.start_photo_id:
+                    scoped_media_ids.add(t.start_photo_id)
+                if t.end_photo_id:
+                    scoped_media_ids.add(t.end_photo_id)
+                for s in t.segments:
+                    if s.budget_id == budget_id:
+                        if s.start_photo_id:
+                            scoped_media_ids.add(s.start_photo_id)
+                        if s.end_photo_id:
+                            scoped_media_ids.add(s.end_photo_id)
+        for r in db.scalars(select(Refuel).where(Refuel.budget_id == budget_id)):
+            if r.receipt_photo_id:
+                scoped_media_ids.add(r.receipt_photo_id)
+
+    workspace_rows: list[tuple[MediaFile, dict]] = []
+    for m in all_rows:
+        item = _serialize_media_item(m, users_map, ctx_map.get(m.id))
+        if budget_id is not None:
+            in_vid = scoped_vids is not None and item["vehicle_id"] in scoped_vids
+            in_ref = scoped_media_ids is not None and m.id in scoped_media_ids
+            if not (in_vid or in_ref):
+                continue
+        workspace_rows.append((m, item))
+
     counts = {
-        "total": len(all_rows),
-        "pending": sum(1 for m in all_rows if (m.review_status or "PENDING") == "PENDING"),
-        "verified": sum(1 for m in all_rows if m.review_status == "VERIFIED"),
-        "flagged": sum(1 for m in all_rows if m.review_status == "FLAGGED"),
+        "total": len(workspace_rows),
+        "pending": sum(1 for m, _ in workspace_rows if (m.review_status or "PENDING") == "PENDING"),
+        "verified": sum(1 for m, _ in workspace_rows if m.review_status == "VERIFIED"),
+        "flagged": sum(1 for m, _ in workspace_rows if m.review_status == "FLAGGED"),
     }
 
     items: list[dict] = []
-    for m in all_rows:
-        item = _serialize_media_item(m, users_map, ctx_map.get(m.id))
+    for _m, item in workspace_rows:
         if only_images and not item["is_image"]:
             continue
         if entity_type and item["entity_type"] != entity_type:

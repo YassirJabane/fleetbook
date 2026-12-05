@@ -10,6 +10,7 @@ from app.models.trip import OdometerAnomaly, Trip
 from app.models.user import User
 from app.models.vehicle import Vehicle, VehicleDocument, VehicleEvent
 from app.schemas.common import VehicleCreateIn, VehicleDocumentIn, VehicleUpdateIn
+from app.services import budget_engine
 from app.services.audit_engine import log_audit
 
 router = APIRouter(prefix="/api/vehicles", tags=["vehicles"])
@@ -47,6 +48,7 @@ def _serialize_vehicle(db: Session, v: Vehicle) -> dict:
         "status": v.status.value,
         "insurance_expiry": v.insurance_expiry,
         "inspection_expiry": v.inspection_expiry,
+        "budget_id": v.budget_id,
         "notes": v.notes,
         "is_active": v.is_active,
         "active_trip": (
@@ -88,24 +90,36 @@ def _serialize_vehicle(db: Session, v: Vehicle) -> dict:
 @router.get("")
 def list_vehicles(
     include_inactive: bool = False,
+    budget_id: int | None = None,
     db: Session = Depends(get_db),
     _user: User = Depends(get_current_user),
 ) -> list[dict]:
     stmt = select(Vehicle).order_by(Vehicle.id.asc())
     if not include_inactive:
         stmt = stmt.where(Vehicle.is_active.is_(True))
+    if budget_id is not None:
+        vids = budget_engine.get_budget_vehicle_ids(db, budget_id)
+        if not vids:
+            return []
+        stmt = stmt.where(Vehicle.id.in_(vids))
     return [_serialize_vehicle(db, v) for v in db.scalars(stmt)]
 
 
 @router.get("/anomalies")
 def list_odometer_anomalies(
     only_open: bool = False,
+    budget_id: int | None = None,
     db: Session = Depends(get_db),
     _user: User = Depends(get_current_user),
 ) -> list[dict]:
     stmt = select(OdometerAnomaly).order_by(OdometerAnomaly.created_at.desc())
     if only_open:
         stmt = stmt.where(OdometerAnomaly.status == AnomalyStatus.OPEN)
+    if budget_id is not None:
+        vids = budget_engine.get_budget_vehicle_ids(db, budget_id)
+        if not vids:
+            return []
+        stmt = stmt.where(OdometerAnomaly.vehicle_id.in_(vids))
     rows = []
     for a in db.scalars(stmt):
         v = db.get(Vehicle, a.vehicle_id)
@@ -183,6 +197,9 @@ def create_vehicle(
     if db.scalar(select(Vehicle).where(Vehicle.plate == plate)):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Targa già registrata")
 
+    if payload.budget_id is not None:
+        budget_engine.validate_active_budget(db, payload.budget_id)
+
     v = Vehicle(
         name=payload.name.strip(),
         make=payload.make.strip(),
@@ -192,6 +209,7 @@ def create_vehicle(
         status=payload.status,
         insurance_expiry=payload.insurance_expiry,
         inspection_expiry=payload.inspection_expiry,
+        budget_id=payload.budget_id,
         notes=payload.notes,
     )
     db.add(v)
@@ -255,6 +273,10 @@ def update_vehicle(
         v.insurance_expiry = payload.insurance_expiry
     if payload.inspection_expiry is not None:
         v.inspection_expiry = payload.inspection_expiry
+    if "budget_id" in payload.model_fields_set:
+        if payload.budget_id is not None:
+            budget_engine.validate_active_budget(db, payload.budget_id)
+        v.budget_id = payload.budget_id
     if payload.notes is not None:
         v.notes = payload.notes
     if payload.is_active is not None:

@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.middleware.permissions import get_current_user, require_admin
 from app.models.accounting import AccountingEntry
+from app.models.enums import UserRole
 from app.models.trip import Trip
 from app.models.user import User
 from app.schemas.common import UserCreateIn, UserOut, UserUpdateIn
@@ -46,8 +47,13 @@ def create_user(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ) -> User:
-    email = str(payload.email).strip().lower()
-    if db.scalar(select(User).where(User.email == email)):
+    email = str(payload.email).strip().lower() if payload.email else None
+    if email is None and payload.role == UserRole.ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Un amministratore deve avere un'email per accedere",
+        )
+    if email is not None and db.scalar(select(User).where(User.email == email)):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email già registrata")
 
     user = User(
@@ -82,10 +88,32 @@ def update_user(
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Utente non trovato")
 
-    before = {"full_name": user.full_name, "role": user.role.value, "is_active": user.is_active}
+    before = {
+        "full_name": user.full_name,
+        "email": user.email,
+        "role": user.role.value,
+        "is_active": user.is_active,
+    }
     if payload.full_name is not None:
         user.full_name = payload.full_name.strip()
+    if "email" in payload.model_fields_set:
+        new_email = str(payload.email).strip().lower() if payload.email else None
+        if user.id == admin.id and new_email is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Non puoi rimuovere l'email del tuo account amministratore",
+            )
+        if new_email is not None and db.scalar(
+            select(User).where(User.email == new_email, User.id != user_id)
+        ):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email già registrata")
+        user.email = new_email
     if payload.role is not None:
+        if payload.role == UserRole.ADMIN and not user.email:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Un amministratore deve avere un'email per accedere",
+            )
         user.role = payload.role
     if payload.is_active is not None:
         if user.id == admin.id and not payload.is_active:
@@ -102,7 +130,12 @@ def update_user(
         entity_type="user",
         entity_id=user.id,
         before=before,
-        after={"full_name": user.full_name, "role": user.role.value, "is_active": user.is_active},
+        after={
+            "full_name": user.full_name,
+            "email": user.email,
+            "role": user.role.value,
+            "is_active": user.is_active,
+        },
     )
     db.commit()
     db.refresh(user)

@@ -23,7 +23,7 @@ from app.models.vehicle import Vehicle
 from app.routers.trips import serialize_trip
 from app.routers.vehicles import _serialize_vehicle
 from app.services import accounting_engine, budget_engine, trip_engine
-from app.models.budget import Budget
+from app.models.budget import Budget, BudgetMember
 from app.utils.time import now_rome
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
@@ -31,14 +31,43 @@ router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
 @router.get("")
 def get_dashboard(
+    budget_id: int | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict:
-    vehicles = [_serialize_vehicle(db, v) for v in db.scalars(select(Vehicle).where(Vehicle.is_active.is_(True)).order_by(Vehicle.id))]
-    active_trips = [
-        serialize_trip(db, t)
-        for t in db.scalars(select(Trip).where(Trip.status == TripStatus.ACTIVE).order_by(Trip.started_at.asc()))
-    ]
+    selected_budget: Budget | None = None
+    scoped_vids: set[int] = set()
+    scoped_members: set[int] = set()
+    if budget_id is not None:
+        selected_budget = db.get(Budget, budget_id)
+        if selected_budget:
+            scoped_vids = budget_engine.get_budget_vehicle_ids(db, budget_id)
+            scoped_members = set(
+                db.scalars(select(BudgetMember.user_id).where(BudgetMember.budget_id == budget_id))
+            )
+
+    veh_stmt = select(Vehicle).where(Vehicle.is_active.is_(True)).order_by(Vehicle.id)
+    if budget_id is not None:
+        if scoped_vids:
+            vehicles = [_serialize_vehicle(db, v) for v in db.scalars(veh_stmt.where(Vehicle.id.in_(scoped_vids)))]
+        else:
+            vehicles = []
+    else:
+        vehicles = [_serialize_vehicle(db, v) for v in db.scalars(veh_stmt)]
+
+    active_trip_models = list(
+        db.scalars(select(Trip).where(Trip.status == TripStatus.ACTIVE).order_by(Trip.started_at.asc()))
+    )
+    if budget_id is not None:
+        if selected_budget:
+            active_trip_models = [
+                t
+                for t in active_trip_models
+                if budget_engine.trip_matches_budget(selected_budget, list(t.segments), scoped_members, scoped_vids)
+            ]
+        else:
+            active_trip_models = []
+    active_trips = [serialize_trip(db, t) for t in active_trip_models]
 
     # Calcolo km personali e lavorativi dell'utente
     my_segments = list(
@@ -49,6 +78,16 @@ def get_dashboard(
             )
         )
     )
+    if budget_id is not None:
+        if selected_budget:
+            my_segments = [
+                seg
+                for seg in my_segments
+                if budget_engine.trip_matches_budget(selected_budget, [seg], scoped_members, scoped_vids)
+            ]
+        else:
+            my_segments = []
+
     my_personal_km = 0
     my_work_km = 0
     work_km_total = 0
@@ -71,18 +110,30 @@ def get_dashboard(
             if seg.driver_id == current_user.id or is_pax is not None:
                 my_personal_km += dist
 
-    my_balance = accounting_engine.get_user_balance_summary(db, current_user.id)
+    my_balance = accounting_engine.get_user_balance_summary(db, current_user.id, budget_id=budget_id)
 
-    recent_trips = [
-        serialize_trip(db, t)
-        for t in db.scalars(
+    recent_trip_candidates = list(
+        db.scalars(
             select(Trip)
             .where(Trip.driver_id == current_user.id, Trip.status != TripStatus.CANCELLED)
             .order_by(Trip.started_at.desc())
-            .limit(5)
+            .limit(30 if budget_id is not None else 5)
         )
-    ]
+    )
+    if budget_id is not None:
+        if selected_budget:
+            recent_trip_candidates = [
+                t
+                for t in recent_trip_candidates
+                if budget_engine.trip_matches_budget(selected_budget, list(t.segments), scoped_members, scoped_vids)
+            ][:5]
+        else:
+            recent_trip_candidates = []
+    recent_trips = [serialize_trip(db, t) for t in recent_trip_candidates]
 
+    entry_stmt = select(AccountingEntry).where(AccountingEntry.user_id == current_user.id)
+    if budget_id is not None:
+        entry_stmt = entry_stmt.where(AccountingEntry.budget_id == budget_id)
     recent_entries = [
         {
             "id": e.id,
@@ -93,16 +144,23 @@ def get_dashboard(
             "is_reversed": e.is_reversed,
         }
         for e in db.scalars(
-            select(AccountingEntry)
-            .where(AccountingEntry.user_id == current_user.id)
-            .order_by(AccountingEntry.entry_date.desc(), AccountingEntry.id.desc())
-            .limit(8)
+            entry_stmt.order_by(AccountingEntry.entry_date.desc(), AccountingEntry.id.desc()).limit(8)
         )
     ]
 
     # Avvisi operativi
     alerts: list[dict] = []
     forgotten = trip_engine.get_forgotten_trips(db)
+    if budget_id is not None:
+        forgotten = (
+            [
+                ft
+                for ft in forgotten
+                if budget_engine.trip_matches_budget(selected_budget, list(ft.segments), scoped_members, scoped_vids)
+            ]
+            if selected_budget
+            else []
+        )
     for ft in forgotten:
         alerts.append(
             {
@@ -114,9 +172,11 @@ def get_dashboard(
             }
         )
 
-    open_anomalies = list(
-        db.scalars(select(OdometerAnomaly).where(OdometerAnomaly.status == AnomalyStatus.OPEN))
-    )
+    anom_stmt = select(OdometerAnomaly).where(OdometerAnomaly.status == AnomalyStatus.OPEN)
+    if budget_id is not None:
+        open_anomalies = list(db.scalars(anom_stmt.where(OdometerAnomaly.vehicle_id.in_(scoped_vids)))) if scoped_vids else []
+    else:
+        open_anomalies = list(db.scalars(anom_stmt))
     for anom in open_anomalies:
         alerts.append(
             {
@@ -128,9 +188,11 @@ def get_dashboard(
             }
         )
 
-    anomaly_cycles = list(
-        db.scalars(select(RefuelCycle).where(RefuelCycle.status == CycleStatus.ANOMALY))
-    )
+    cyc_stmt = select(RefuelCycle).where(RefuelCycle.status == CycleStatus.ANOMALY)
+    if budget_id is not None:
+        anomaly_cycles = list(db.scalars(cyc_stmt.where(RefuelCycle.vehicle_id.in_(scoped_vids)))) if scoped_vids else []
+    else:
+        anomaly_cycles = list(db.scalars(cyc_stmt))
     for ac in anomaly_cycles:
         alerts.append(
             {
@@ -143,15 +205,13 @@ def get_dashboard(
         )
 
     from app.models.vehicle import VehicleIssue
-    open_issues_count = len(
-        list(
-            db.scalars(
-                select(VehicleIssue.id).where(
-                    VehicleIssue.status.in_([IssueStatus.OPEN, IssueStatus.IN_PROGRESS])
-                )
-            )
-        )
+    issue_stmt = select(VehicleIssue.id).where(
+        VehicleIssue.status.in_([IssueStatus.OPEN, IssueStatus.IN_PROGRESS])
     )
+    if budget_id is not None:
+        open_issues_count = len(list(db.scalars(issue_stmt.where(VehicleIssue.vehicle_id.in_(scoped_vids))))) if scoped_vids else 0
+    else:
+        open_issues_count = len(list(db.scalars(issue_stmt)))
     if open_issues_count > 0:
         alerts.append(
             {
@@ -165,7 +225,13 @@ def get_dashboard(
 
     today = now_rome().date()
     soon = today + timedelta(days=30)
-    for v_model in db.scalars(select(Vehicle).where(Vehicle.is_active.is_(True))):
+    vdoc_stmt = select(Vehicle).where(Vehicle.is_active.is_(True))
+    vdoc_models = (
+        list(db.scalars(vdoc_stmt.where(Vehicle.id.in_(scoped_vids))))
+        if budget_id is not None and scoped_vids
+        else ([] if budget_id is not None else list(db.scalars(vdoc_stmt)))
+    )
+    for v_model in vdoc_models:
         if v_model.insurance_expiry and v_model.insurance_expiry <= soon:
             alerts.append(
                 {
@@ -187,7 +253,10 @@ def get_dashboard(
                 }
             )
 
-    for b_model in db.scalars(select(Budget).where(Budget.is_active.is_(True))):
+    b_alert_stmt = select(Budget).where(Budget.is_active.is_(True))
+    if budget_id is not None:
+        b_alert_stmt = b_alert_stmt.where(Budget.id == budget_id)
+    for b_model in db.scalars(b_alert_stmt):
         bsum = budget_engine.compute_budget_summary(db, b_model)
         if bsum["status_flag"] in ("WARNING", "EXCEEDED"):
             alerts.append(
@@ -202,7 +271,7 @@ def get_dashboard(
 
     global_summary = None
     if current_user.role == UserRole.ADMIN:
-        group = accounting_engine.get_group_balance_summary(db)
+        group = accounting_engine.get_group_balance_summary(db, budget_id=budget_id)
         global_summary = {
             **group,
             "total_work_km": work_km_total,

@@ -114,6 +114,7 @@ def list_trips(
 ) -> list[dict]:
     selected_budget: Budget | None = None
     budget_member_ids: set[int] = set()
+    budget_vehicle_ids: set[int] = set()
     if budget_id is not None:
         selected_budget = db.get(Budget, budget_id)
         if not selected_budget:
@@ -121,6 +122,7 @@ def list_trips(
         budget_member_ids = set(
             db.scalars(select(BudgetMember.user_id).where(BudgetMember.budget_id == budget_id))
         )
+        budget_vehicle_ids = budget_engine.get_budget_vehicle_ids(db, budget_id)
 
     stmt = select(Trip).order_by(Trip.started_at.desc(), Trip.id.desc())
     if vehicle_id is not None:
@@ -142,7 +144,7 @@ def list_trips(
         if date_to and t_dt and t_dt > to_rome(date_to):
             continue
         if selected_budget is not None and not budget_engine.trip_matches_budget(
-            selected_budget, list(t.segments), budget_member_ids
+            selected_budget, list(t.segments), budget_member_ids, budget_vehicle_ids
         ):
             continue
         serialized = serialize_trip(db, t)

@@ -22,8 +22,11 @@ window.scuApp = function(initialUser) {
     refuels: [],
     cycles: [],
     groupSummary: { users: [] },
+    personalOverview: null,
     budgets: [],
-    activeBudgetId: localStorage.getItem("fleetbook_active_budget_id") || "",
+    activeBudgetId: (localStorage.getItem("fleetbook_active_budget_id") && localStorage.getItem("fleetbook_active_budget_id") !== "__ALL__")
+      ? localStorage.getItem("fleetbook_active_budget_id")
+      : "",
     showInactiveBudgets: false,
     budgetGroupFilter: "",
     fleetVehicles: [],
@@ -68,10 +71,10 @@ window.scuApp = function(initialUser) {
     rectifyForm: { refuel_id: null, void_only: false, reason: "", new_odometer: "", new_amount_eur: "", new_liters: "", new_refuel_type: "FULL" },
     issueForm: { vehicle_id: "", category: "MECHANICAL", priority: "MEDIUM", description: "", photo: null },
     issueEditForm: { id: null, status: "OPEN", priority: "MEDIUM", admin_notes: "" },
-    settlementForm: { from_user_id: initialUser.id, to_user_id: "", amount_eur: "", payment_method: "Bonifico / Contanti", notes: "" },
-    adjustmentForm: { kind: "reimbursement", user_id: "", amount_eur: "", description: "" },
+    settlementForm: { from_user_id: initialUser.id, to_user_id: "", amount_eur: "", payment_method: "Bonifico / Contanti", budget_id: "", notes: "" },
+    adjustmentForm: { kind: "reimbursement", user_id: "", amount_eur: "", budget_id: "", description: "" },
     userForm: { id: null, full_name: "", email: "", role: "volunteer" },
-    vehicleForm: { id: null, name: "", make: "", model: "", plate: "", current_odometer: 0, status: "AVAILABLE", insurance_expiry: "", inspection_expiry: "", notes: "" },
+    vehicleForm: { id: null, name: "", make: "", model: "", plate: "", current_odometer: 0, status: "AVAILABLE", insurance_expiry: "", inspection_expiry: "", budget_id: "", notes: "" },
     vehicleDocForm: { vehicle_id: null, title: "", doc_type: "ASSICURAZIONE", expiry_date: "", notes: "", file: null },
     reconstructForm: { anomaly_id: null, driver_id: "", trip_type: "WORK", destination: "", passenger_ids: [], resolution_notes: "", dismiss: false },
     photoModalUrl: "",
@@ -322,6 +325,16 @@ window.scuApp = function(initialUser) {
       });
     },
 
+    budgetQs(extra = {}) {
+      const params = new URLSearchParams();
+      if (this.activeBudgetId) params.set("budget_id", this.activeBudgetId);
+      Object.entries(extra).forEach(([k, v]) => {
+        if (v !== undefined && v !== null && v !== "") params.set(k, String(v));
+      });
+      const qs = params.toString();
+      return qs ? `?${qs}` : "";
+    },
+
     async selectActiveBudget(id) {
       if (id === "__NEW__") {
         this.$nextTick(() => {
@@ -333,21 +346,17 @@ window.scuApp = function(initialUser) {
       }
       const nextId = id ? String(id) : "";
       this.activeBudgetId = nextId;
-      if (nextId) {
-        localStorage.setItem("fleetbook_active_budget_id", nextId);
-      } else {
-        localStorage.removeItem("fleetbook_active_budget_id");
-      }
+      localStorage.setItem("fleetbook_active_budget_id", nextId || "__ALL__");
       this.reportFilters.budget_id = nextId;
       if (nextId) {
         this.reportFilters.user_id = "";
       }
-      await Promise.all([this.loadTrips(), this.loadRefuels()]);
+      await this.loadAll();
       if (this.tab === "reports") {
         await this.loadReportPreview();
       }
       const b = this.activeBudget;
-      this.toast(b ? `Profilo attivo: ${b.name}` : "Vista globale: tutti i gruppi", "info");
+      this.toast(b ? `Account attivo: ${b.name}` : "Vista globale: tutti i gruppi", "info");
     },
 
     downloadActiveBudgetStatementPdf() {
@@ -377,18 +386,31 @@ window.scuApp = function(initialUser) {
       } else if (nextTab === "admin" && this.isAdmin) {
         await this.loadAdminData();
       } else if (nextTab === "profile") {
-        await this.refreshOutbox();
+        await Promise.all([this.refreshOutbox(), this.loadPersonalOverview()]);
       }
     },
 
     async loadAll() {
       this.loading = true;
       try {
+        if (localStorage.getItem("fleetbook_active_budget_id") === null && !this.activeBudgetId) {
+          try {
+            const initBudgets = await this.fetchWithCache("budgets", "/api/budgets");
+            this.budgets = initBudgets;
+            const firstAct = initBudgets.find((b) => b.is_active);
+            if (firstAct) {
+              this.activeBudgetId = String(firstAct.id);
+              localStorage.setItem("fleetbook_active_budget_id", this.activeBudgetId);
+              this.reportFilters.budget_id = this.activeBudgetId;
+            }
+          } catch (_) {}
+        }
         await Promise.all([
           this.loadDashboard(),
           this.loadFleet(),
           this.loadActiveUsers(),
           this.loadAccounting(),
+          this.loadPersonalOverview(),
           this.loadTrips(),
           this.loadRefuels(),
           this.loadIssues(),
@@ -422,7 +444,8 @@ window.scuApp = function(initialUser) {
 
     async loadDashboard() {
       try {
-        this.dashboard = await this.fetchWithCache("dashboard", "/api/dashboard");
+        const qs = this.budgetQs();
+        this.dashboard = await this.fetchWithCache("dashboard" + qs, "/api/dashboard" + qs);
         this.$nextTick(() => this.renderCharts());
       } catch (err) {
         this.toast(err.message, "danger");
@@ -431,11 +454,17 @@ window.scuApp = function(initialUser) {
 
     async loadFleet() {
       try {
-        const qs = this.showArchivedVehicles ? "?include_inactive=true" : "";
+        const qs = this.budgetQs(this.showArchivedVehicles ? { include_inactive: "true" } : {});
         this.fleetVehicles = await this.fetchWithCache("fleet" + qs, "/api/vehicles" + qs);
       } catch (err) {
         this.toast(err.message, "danger");
       }
+    },
+
+    async loadPersonalOverview() {
+      try {
+        this.personalOverview = await this.fetchWithCache("personalOverview", "/api/accounting/personal-overview");
+      } catch (_) {}
     },
 
     async loadActiveUsers() {
@@ -460,16 +489,17 @@ window.scuApp = function(initialUser) {
 
     async loadAnomalies() {
       try {
-        this.anomalies = await this.fetchWithCache("anomalies", "/api/vehicles/anomalies?only_open=true");
+        const qs = this.budgetQs({ only_open: "true" });
+        this.anomalies = await this.fetchWithCache("anomalies" + qs, "/api/vehicles/anomalies" + qs);
       } catch (_) {}
     },
 
     async loadRefuels() {
       try {
-        const rq = this.activeBudgetId ? `?budget_id=${encodeURIComponent(this.activeBudgetId)}` : "";
+        const rq = this.budgetQs();
         const [r, c] = await Promise.all([
           this.fetchWithCache("refuels" + rq, "/api/refuels" + rq),
-          this.fetchWithCache("cycles", "/api/refuels/cycles"),
+          this.fetchWithCache("cycles" + rq, "/api/refuels/cycles" + rq),
         ]);
         this.refuels = r;
         this.cycles = c;
@@ -481,10 +511,11 @@ window.scuApp = function(initialUser) {
     async loadAccounting() {
       try {
         const bqs = this.showInactiveBudgets ? "?include_inactive=true" : "";
+        const sqs = this.budgetQs();
         const [gs, led, setts, bgs] = await Promise.all([
-          this.fetchWithCache("groupSummary", "/api/accounting/group-summary"),
-          this.fetchWithCache("ledger", "/api/accounting/ledger"),
-          this.fetchWithCache("settlements", "/api/accounting/settlements"),
+          this.fetchWithCache("groupSummary" + sqs, "/api/accounting/group-summary" + sqs),
+          this.fetchWithCache("ledger" + sqs, "/api/accounting/ledger" + sqs),
+          this.fetchWithCache("settlements" + sqs, "/api/accounting/settlements" + sqs),
           this.fetchWithCache("budgets" + bqs, "/api/budgets" + bqs),
         ]);
         this.groupSummary = gs;
@@ -493,7 +524,7 @@ window.scuApp = function(initialUser) {
         this.budgets = bgs;
         if (this.activeBudgetId && !bgs.some((b) => String(b.id) === String(this.activeBudgetId) && b.is_active)) {
           this.activeBudgetId = "";
-          localStorage.removeItem("fleetbook_active_budget_id");
+          localStorage.setItem("fleetbook_active_budget_id", "__ALL__");
         }
         if (this.activeBudgetId && !this.reportFilters.budget_id) {
           this.reportFilters.budget_id = this.activeBudgetId;
@@ -506,6 +537,7 @@ window.scuApp = function(initialUser) {
     async loadMedia() {
       try {
         const p = new URLSearchParams();
+        if (this.activeBudgetId) p.set("budget_id", this.activeBudgetId);
         if (this.mediaFilters.review_status) p.set("review_status", this.mediaFilters.review_status);
         if (this.mediaFilters.entity_type) p.set("entity_type", this.mediaFilters.entity_type);
         if (this.mediaFilters.vehicle_id) p.set("vehicle_id", this.mediaFilters.vehicle_id);
@@ -521,7 +553,8 @@ window.scuApp = function(initialUser) {
 
     async loadIssues() {
       try {
-        this.issues = await this.fetchWithCache("issues", "/api/issues");
+        const qs = this.budgetQs();
+        this.issues = await this.fetchWithCache("issues" + qs, "/api/issues" + qs);
       } catch (err) {
         this.toast(err.message, "danger");
       }
@@ -989,6 +1022,7 @@ window.scuApp = function(initialUser) {
         to_user_id: other ? other.id : "",
         amount_eur: "",
         payment_method: "Bonifico / Contanti",
+        budget_id: this.activeBudgetId ? String(this.activeBudgetId) : "",
         notes: "",
       };
       this.modal = "settlement";
@@ -1000,6 +1034,7 @@ window.scuApp = function(initialUser) {
         kind,
         user_id: firstUser ? firstUser.id : "",
         amount_eur: "",
+        budget_id: this.activeBudgetId ? String(this.activeBudgetId) : "",
         description: kind === "reimbursement" ? "Rimborso spese carburante" : "Versamento cassa comune",
       };
       this.modal = "adjustment";
@@ -1007,7 +1042,7 @@ window.scuApp = function(initialUser) {
 
     openUserModal(u = null) {
       this.userForm = u
-        ? { id: u.id, full_name: u.full_name, email: u.email, role: u.role }
+        ? { id: u.id, full_name: u.full_name, email: u.email || "", role: u.role }
         : { id: null, full_name: "", email: "", role: "volunteer" };
       this.modal = "user";
     },
@@ -1024,9 +1059,22 @@ window.scuApp = function(initialUser) {
             status: v.status,
             insurance_expiry: v.insurance_expiry || "",
             inspection_expiry: v.inspection_expiry || "",
+            budget_id: v.budget_id ? String(v.budget_id) : "",
             notes: v.notes || "",
           }
-        : { id: null, name: "", make: "", model: "", plate: "", current_odometer: 0, status: "AVAILABLE", insurance_expiry: "", inspection_expiry: "", notes: "" };
+        : {
+            id: null,
+            name: "",
+            make: "",
+            model: "",
+            plate: "",
+            current_odometer: 0,
+            status: "AVAILABLE",
+            insurance_expiry: "",
+            inspection_expiry: "",
+            budget_id: this.activeBudgetId ? String(this.activeBudgetId) : "",
+            notes: "",
+          };
       this.modal = "vehicle";
     },
 
@@ -1624,6 +1672,7 @@ window.scuApp = function(initialUser) {
           to_user_id: Number(this.settlementForm.to_user_id),
           amount_eur: String(this.settlementForm.amount_eur),
           payment_method: this.settlementForm.payment_method,
+          budget_id: this.settlementForm.budget_id ? Number(this.settlementForm.budget_id) : null,
           notes: this.settlementForm.notes || null,
         }, { "X-Idempotency-Key": window.SCUApi.newIdempotencyKey() });
         this.modal = null;
@@ -1646,6 +1695,7 @@ window.scuApp = function(initialUser) {
           user_id: Number(this.adjustmentForm.user_id),
           amount_eur: String(this.adjustmentForm.amount_eur),
           description: this.adjustmentForm.description,
+          budget_id: this.adjustmentForm.budget_id ? Number(this.adjustmentForm.budget_id) : null,
         });
         this.modal = null;
         this.toast("Movimento registrato", "success");
@@ -1660,15 +1710,17 @@ window.scuApp = function(initialUser) {
     async submitUser() {
       this.submitting = true;
       try {
+        const cleanEmail = (this.userForm.email || "").trim() || null;
         if (this.userForm.id) {
           await window.SCUApi.request("PATCH", `/api/users/${this.userForm.id}`, {
             full_name: this.userForm.full_name,
+            email: cleanEmail,
             role: this.userForm.role,
           });
         } else {
           await window.SCUApi.request("POST", "/api/users", {
             full_name: this.userForm.full_name,
-            email: this.userForm.email,
+            email: cleanEmail,
             role: this.userForm.role,
           });
         }
@@ -1709,6 +1761,7 @@ window.scuApp = function(initialUser) {
           status: this.vehicleForm.status,
           insurance_expiry: this.vehicleForm.insurance_expiry || null,
           inspection_expiry: this.vehicleForm.inspection_expiry || null,
+          budget_id: this.vehicleForm.budget_id ? Number(this.vehicleForm.budget_id) : null,
           notes: this.vehicleForm.notes || null,
         };
         if (this.vehicleForm.id) {

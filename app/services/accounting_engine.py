@@ -5,10 +5,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.accounting import AccountingEntry, Settlement
+from app.models.budget import Budget, BudgetMember
 from app.models.enums import CostStatus, LedgerEntryType, SegmentStatus, TripType
 from app.models.refuel import Refuel
 from app.models.trip import TripPassenger, TripSegment
 from app.models.user import User
+from app.models.vehicle import Vehicle
 from app.services.audit_engine import log_audit
 from app.utils.money import ZERO, D, quantize_eur, split_amount_equally
 from app.utils.time import now_rome
@@ -33,6 +35,7 @@ def _create_reversal(
         refuel_id=original.refuel_id,
         settlement_id=original.settlement_id,
         reverses_entry_id=original.id,
+        budget_id=original.budget_id,
         description=f"Storno (#{original.id}): {reason}"[:300],
         is_reversed=False,
         created_by_id=actor_id,
@@ -44,6 +47,10 @@ def _create_reversal(
 
 def record_fuel_advance(db: Session, refuel: Refuel, actor_id: int) -> AccountingEntry:
     """Registra l'anticipo carburante sostenuto dal pagatore."""
+    eff_budget_id = refuel.budget_id
+    if eff_budget_id is None:
+        v = db.get(Vehicle, refuel.vehicle_id)
+        eff_budget_id = v.budget_id if v else None
     entry = AccountingEntry(
         user_id=refuel.payer_id,
         reference_user_id=refuel.payer_id,
@@ -51,6 +58,7 @@ def record_fuel_advance(db: Session, refuel: Refuel, actor_id: int) -> Accountin
         amount_eur=quantize_eur(refuel.amount_eur),
         entry_date=refuel.refuel_date,
         refuel_id=refuel.id,
+        budget_id=eff_budget_id,
         description=f"Anticipo rifornimento #{refuel.id} ({refuel.odometer} km, {refuel.liters} L)",
         created_by_id=actor_id,
     )
@@ -189,6 +197,10 @@ def sync_segment_accounting(
         _create_reversal(db, entry, actor_id, reason)
 
     entry_dt = segment.ended_at or segment.started_at or now_rome()
+    eff_budget_id = segment.budget_id
+    if eff_budget_id is None:
+        v = db.get(Vehicle, segment.vehicle_id)
+        eff_budget_id = v.budget_id if v else None
     for uid, etype, amt, desc in desired:
         db.add(
             AccountingEntry(
@@ -199,6 +211,7 @@ def sync_segment_accounting(
                 entry_date=entry_dt,
                 trip_id=segment.trip_id,
                 segment_id=segment.id,
+                budget_id=eff_budget_id,
                 description=desc[:300],
                 created_by_id=actor_id,
             )
@@ -215,6 +228,7 @@ def record_settlement(
     payment_method: str,
     notes: str | None,
     actor_id: int,
+    budget_id: int | None = None,
     settlement_date: datetime | None = None,
 ) -> Settlement:
     if from_user_id == to_user_id:
@@ -237,6 +251,7 @@ def record_settlement(
         payment_method=payment_method,
         notes=notes,
         recorded_by_id=actor_id,
+        budget_id=budget_id,
     )
     db.add(settlement)
     db.flush()
@@ -249,6 +264,7 @@ def record_settlement(
             amount_eur=amt,
             entry_date=dt,
             settlement_id=settlement.id,
+            budget_id=budget_id,
             description=f"Pareggiamento versato a {to_user.full_name} ({payment_method})",
             created_by_id=actor_id,
         )
@@ -261,6 +277,7 @@ def record_settlement(
             amount_eur=-amt,
             entry_date=dt,
             settlement_id=settlement.id,
+            budget_id=budget_id,
             description=f"Pareggiamento ricevuto da {from_user.full_name} ({payment_method})",
             created_by_id=actor_id,
         )
@@ -290,6 +307,7 @@ def record_reimbursement(
     amount_eur: Decimal,
     description: str,
     actor_id: int,
+    budget_id: int | None = None,
     entry_date: datetime | None = None,
 ) -> AccountingEntry:
     amt = quantize_eur(amount_eur)
@@ -305,6 +323,7 @@ def record_reimbursement(
         entry_type=LedgerEntryType.REIMBURSEMENT,
         amount_eur=-amt,
         entry_date=entry_date or now_rome(),
+        budget_id=budget_id,
         description=description[:300],
         created_by_id=actor_id,
     )
@@ -328,6 +347,7 @@ def record_common_fund_deposit(
     amount_eur: Decimal,
     description: str,
     actor_id: int,
+    budget_id: int | None = None,
     entry_date: datetime | None = None,
 ) -> AccountingEntry:
     amt = quantize_eur(amount_eur)
@@ -343,6 +363,7 @@ def record_common_fund_deposit(
         entry_type=LedgerEntryType.COMMON_FUND_DEPOSIT,
         amount_eur=amt,
         entry_date=entry_date or now_rome(),
+        budget_id=budget_id,
         description=description[:300],
         created_by_id=actor_id,
     )
@@ -359,25 +380,25 @@ def record_common_fund_deposit(
     return entry
 
 
-def get_user_balance_summary(db: Session, user_id: int) -> dict:
-    """Ricostruisce integralmente il saldo economico dell'utente dai movimenti del ledger."""
+def get_user_balance_summary(db: Session, user_id: int, *, budget_id: int | None = None) -> dict:
+    """Ricostruisce integralmente il saldo economico dell'utente dai movimenti del ledger (opzionalmente per workspace/gruppo)."""
     user = db.get(User, user_id)
     if not user:
         raise ValueError("Utente non trovato")
 
-    entries = list(
-        db.scalars(select(AccountingEntry).where(AccountingEntry.user_id == user_id))
+    entries_stmt = select(AccountingEntry).where(AccountingEntry.user_id == user_id)
+    work_stmt = select(AccountingEntry).where(
+        AccountingEntry.user_id.is_(None),
+        AccountingEntry.entry_type == LedgerEntryType.WORK_CONSUMPTION,
+        AccountingEntry.reference_user_id == user_id,
+        AccountingEntry.is_reversed.is_(False),
     )
-    work_entries = list(
-        db.scalars(
-            select(AccountingEntry).where(
-                AccountingEntry.user_id.is_(None),
-                AccountingEntry.entry_type == LedgerEntryType.WORK_CONSUMPTION,
-                AccountingEntry.reference_user_id == user_id,
-                AccountingEntry.is_reversed.is_(False),
-            )
-        )
-    )
+    if budget_id is not None:
+        entries_stmt = entries_stmt.where(AccountingEntry.budget_id == budget_id)
+        work_stmt = work_stmt.where(AccountingEntry.budget_id == budget_id)
+
+    entries = list(db.scalars(entries_stmt))
+    work_entries = list(db.scalars(work_stmt))
 
     advances = ZERO
     personal_consumed = ZERO
@@ -423,23 +444,47 @@ def get_user_balance_summary(db: Session, user_id: int) -> dict:
     }
 
 
-def get_group_balance_summary(db: Session) -> dict:
-    users = list(db.scalars(select(User).order_by(User.full_name)))
-    user_summaries = [get_user_balance_summary(db, u.id) for u in users]
-
-    work_total = sum(
-        (
-            D(e.amount_eur)
-            for e in db.scalars(
-                select(AccountingEntry).where(
-                    AccountingEntry.user_id.is_(None),
-                    AccountingEntry.entry_type == LedgerEntryType.WORK_CONSUMPTION,
-                    AccountingEntry.is_reversed.is_(False),
+def get_group_balance_summary(db: Session, *, budget_id: int | None = None) -> dict:
+    if budget_id is not None:
+        member_ids = set(
+            db.scalars(select(BudgetMember.user_id).where(BudgetMember.budget_id == budget_id))
+        )
+        entry_user_ids = {
+            uid
+            for uid in db.scalars(
+                select(AccountingEntry.user_id).where(
+                    AccountingEntry.budget_id == budget_id,
+                    AccountingEntry.user_id.is_not(None),
                 )
             )
-        ),
-        ZERO,
-    )
+            if uid is not None
+        }
+        visible_ids = member_ids | entry_user_ids
+        if visible_ids:
+            users = list(
+                db.scalars(
+                    select(User).where(User.id.in_(visible_ids)).order_by(User.full_name)
+                )
+            )
+        else:
+            users = list(db.scalars(select(User).where(User.is_active.is_(True)).order_by(User.full_name)))
+        user_summaries = [get_user_balance_summary(db, u.id, budget_id=budget_id) for u in users]
+        work_stmt = select(AccountingEntry).where(
+            AccountingEntry.user_id.is_(None),
+            AccountingEntry.entry_type == LedgerEntryType.WORK_CONSUMPTION,
+            AccountingEntry.is_reversed.is_(False),
+            AccountingEntry.budget_id == budget_id,
+        )
+    else:
+        users = list(db.scalars(select(User).order_by(User.full_name)))
+        user_summaries = [get_user_balance_summary(db, u.id) for u in users]
+        work_stmt = select(AccountingEntry).where(
+            AccountingEntry.user_id.is_(None),
+            AccountingEntry.entry_type == LedgerEntryType.WORK_CONSUMPTION,
+            AccountingEntry.is_reversed.is_(False),
+        )
+
+    work_total = sum((D(e.amount_eur) for e in db.scalars(work_stmt)), ZERO)
 
     total_advances = sum((u["fuel_advances"] for u in user_summaries), ZERO)
     total_personal = sum((u["personal_consumed"] for u in user_summaries), ZERO)
@@ -455,4 +500,118 @@ def get_group_balance_summary(db: Session) -> dict:
         "total_reimbursements": quantize_eur(total_reimbursed),
         "total_common_fund_deposits": quantize_eur(total_common_fund),
         "net_group_position": quantize_eur(net_group_position),
+    }
+
+
+def get_user_personal_overview(db: Session, user_id: int) -> dict:
+    """Riepilogo personale trasversale a tutti gli account/gruppi per la pagina personale comune."""
+    user = db.get(User, user_id)
+    if not user:
+        raise ValueError("Utente non trovato")
+
+    global_bal = get_user_balance_summary(db, user_id)
+
+    completed_segs = list(
+        db.scalars(
+            select(TripSegment).where(
+                TripSegment.status == SegmentStatus.COMPLETED,
+                TripSegment.is_unattributed_gap.is_(False),
+            )
+        )
+    )
+    pax_seg_ids = set(
+        db.scalars(select(TripPassenger.segment_id).where(TripPassenger.user_id == user_id))
+    )
+    veh_budget_map = {v.id: v.budget_id for v in db.scalars(select(Vehicle))}
+
+    personal_km_total = 0
+    work_km_total = 0
+    km_by_budget: dict[int | None, dict[str, int]] = {}
+
+    for seg in completed_segs:
+        dist = seg.distance_km or 0
+        eff_bid = seg.budget_id if seg.budget_id is not None else veh_budget_map.get(seg.vehicle_id)
+        bucket = km_by_budget.setdefault(eff_bid, {"personal_km": 0, "work_km": 0})
+        if seg.trip_type == TripType.WORK and seg.driver_id == user_id:
+            work_km_total += dist
+            bucket["work_km"] += dist
+        elif seg.trip_type == TripType.PERSONAL and (seg.driver_id == user_id or seg.id in pax_seg_ids):
+            personal_km_total += dist
+            bucket["personal_km"] += dist
+
+    budgets = list(db.scalars(select(Budget).order_by(Budget.is_active.desc(), Budget.name.asc())))
+    budgets_map = {b.id: b for b in budgets}
+    member_budget_ids = set(
+        db.scalars(select(BudgetMember.budget_id).where(BudgetMember.user_id == user_id))
+    )
+    entry_budget_ids = {
+        e.budget_id
+        for e in db.scalars(select(AccountingEntry).where(AccountingEntry.user_id == user_id))
+        if e.budget_id is not None
+    }
+
+    relevant_bids = sorted(
+        (member_budget_ids | entry_budget_ids | {k for k in km_by_budget.keys() if k is not None})
+        & set(budgets_map.keys())
+    )
+
+    by_group: list[dict] = []
+    for bid in relevant_bids:
+        b = budgets_map[bid]
+        bsum = get_user_balance_summary(db, user_id, budget_id=bid)
+        kinfo = km_by_budget.get(bid, {"personal_km": 0, "work_km": 0})
+        by_group.append(
+            {
+                "budget_id": bid,
+                "budget_name": b.name,
+                "is_active": b.is_active,
+                "personal_km": kinfo["personal_km"],
+                "work_km": kinfo["work_km"],
+                "fuel_advances": str(bsum["fuel_advances"]),
+                "personal_consumed": str(bsum["personal_consumed"]),
+                "work_consumed": str(bsum["work_consumed"]),
+                "net_balance": str(bsum["net_balance"]),
+            }
+        )
+
+    recent_entries = [
+        {
+            "id": e.id,
+            "entry_type": e.entry_type.value,
+            "amount_eur": str(e.amount_eur),
+            "description": e.description,
+            "entry_date": e.entry_date,
+            "is_reversed": e.is_reversed,
+            "budget_id": e.budget_id,
+            "budget_name": budgets_map[e.budget_id].name if e.budget_id in budgets_map else None,
+        }
+        for e in db.scalars(
+            select(AccountingEntry)
+            .where(AccountingEntry.user_id == user_id)
+            .order_by(AccountingEntry.entry_date.desc(), AccountingEntry.id.desc())
+            .limit(15)
+        )
+    ]
+
+    return {
+        "user": {
+            "id": user.id,
+            "full_name": user.full_name,
+            "email": user.email,
+            "role": user.role.value,
+        },
+        "global_summary": {
+            "net_balance": str(global_bal["net_balance"]),
+            "fuel_advances": str(global_bal["fuel_advances"]),
+            "personal_consumed": str(global_bal["personal_consumed"]),
+            "work_consumed": str(global_bal["work_consumed"]),
+            "reimbursements_received": str(global_bal["reimbursements_received"]),
+            "settlements_paid": str(global_bal["settlements_paid"]),
+            "settlements_received": str(global_bal["settlements_received"]),
+            "common_fund_deposits": str(global_bal["common_fund_deposits"]),
+            "personal_km": personal_km_total,
+            "work_km": work_km_total,
+        },
+        "by_group": by_group,
+        "recent_entries": recent_entries,
     }

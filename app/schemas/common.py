@@ -2,7 +2,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from app.models.enums import (
     BudgetCategory,
@@ -36,21 +36,36 @@ class OnboardingBootstrapIn(BaseModel):
 
 class UserCreateIn(BaseModel):
     full_name: str = Field(min_length=2, max_length=120)
-    email: EmailStr
+    email: EmailStr | None = None
     role: UserRole = UserRole.VOLUNTEER
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _empty_email_to_none(cls, v: Any) -> Any:
+        if isinstance(v, str) and not v.strip():
+            return None
+        return v
 
 
 class UserUpdateIn(BaseModel):
     full_name: str | None = Field(default=None, min_length=2, max_length=120)
+    email: EmailStr | None = None
     role: UserRole | None = None
     is_active: bool | None = None
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _empty_email_to_none(cls, v: Any) -> Any:
+        if isinstance(v, str) and not v.strip():
+            return None
+        return v
 
 
 class UserOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
     full_name: str
-    email: str
+    email: str | None = None
     role: UserRole
     is_active: bool
     created_at: datetime
@@ -65,6 +80,7 @@ class VehicleCreateIn(BaseModel):
     status: VehicleStatus = VehicleStatus.AVAILABLE
     insurance_expiry: date | None = None
     inspection_expiry: date | None = None
+    budget_id: int | None = None
     notes: str | None = Field(default=None, max_length=2000)
 
 
@@ -77,6 +93,7 @@ class VehicleUpdateIn(BaseModel):
     status: VehicleStatus | None = None
     insurance_expiry: date | None = None
     inspection_expiry: date | None = None
+    budget_id: int | None = None
     notes: str | None = Field(default=None, max_length=2000)
     is_active: bool | None = None
 
@@ -202,6 +219,7 @@ class SettlementCreateIn(BaseModel):
     to_user_id: int
     amount_eur: Decimal = Field(gt=0)
     payment_method: str = Field(default="Bonifico / Contanti", min_length=2, max_length=60)
+    budget_id: int | None = None
     notes: str | None = Field(default=None, max_length=500)
 
 
@@ -209,6 +227,7 @@ class AccountingAdjustmentIn(BaseModel):
     user_id: int
     amount_eur: Decimal = Field(gt=0)
     description: str = Field(min_length=3, max_length=300)
+    budget_id: int | None = None
 
 
 class IssueCreateIn(BaseModel):

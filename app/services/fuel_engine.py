@@ -384,7 +384,8 @@ def create_refuel(
     if not vehicle or not vehicle.is_active:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Veicolo non trovato")
 
-    budget_engine.validate_active_budget(db, budget_id)
+    eff_budget_id = budget_id if budget_id is not None else vehicle.budget_id
+    budget_engine.validate_active_budget(db, eff_budget_id)
 
     payer = db.get(User, payer_id)
     if not payer:
@@ -441,7 +442,7 @@ def create_refuel(
         refuel_type=refuel_type,
         status=RefuelStatus.ACTIVE,
         receipt_photo_id=receipt_photo_id,
-        budget_id=budget_id,
+        budget_id=eff_budget_id,
         notes=notes,
     )
     db.add(refuel)

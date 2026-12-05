@@ -10,36 +10,49 @@ from app.models.accounting import AccountingEntry, Settlement
 from app.models.enums import UserRole
 from app.models.user import User
 from app.schemas.common import AccountingAdjustmentIn, SettlementCreateIn
-from app.services import accounting_engine
+from app.services import accounting_engine, budget_engine
 
 router = APIRouter(prefix="/api/accounting", tags=["accounting"])
 
 
 @router.get("/my-summary")
 def my_summary(
+    budget_id: int | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict:
-    return accounting_engine.get_user_balance_summary(db, current_user.id)
+    return accounting_engine.get_user_balance_summary(db, current_user.id, budget_id=budget_id)
+
+
+@router.get("/personal-overview")
+def personal_overview(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    return accounting_engine.get_user_personal_overview(db, current_user.id)
 
 
 @router.get("/group-summary")
 def group_summary(
+    budget_id: int | None = None,
     db: Session = Depends(get_db),
     _current_user: User = Depends(get_current_user),
 ) -> dict:
-    return accounting_engine.get_group_balance_summary(db)
+    return accounting_engine.get_group_balance_summary(db, budget_id=budget_id)
 
 
 @router.get("/ledger")
 def list_ledger(
     user_id: int | None = None,
+    budget_id: int | None = None,
     limit: int = 100,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> list[dict]:
     users_map = {u.id: u.full_name for u in db.scalars(select(User))}
     stmt = select(AccountingEntry).order_by(AccountingEntry.entry_date.desc(), AccountingEntry.id.desc())
+    if budget_id is not None:
+        stmt = stmt.where(AccountingEntry.budget_id == budget_id)
     if user_id is not None:
         if user_id != current_user.id and current_user.role != UserRole.ADMIN:
             raise HTTPException(
@@ -65,6 +78,7 @@ def list_ledger(
             "refuel_id": e.refuel_id,
             "settlement_id": e.settlement_id,
             "reverses_entry_id": e.reverses_entry_id,
+            "budget_id": e.budget_id,
             "description": e.description,
             "is_reversed": e.is_reversed,
         }
@@ -74,11 +88,15 @@ def list_ledger(
 
 @router.get("/settlements")
 def list_settlements(
+    budget_id: int | None = None,
     db: Session = Depends(get_db),
     _current_user: User = Depends(get_current_user),
 ) -> list[dict]:
     users_map = {u.id: u.full_name for u in db.scalars(select(User))}
-    rows = db.scalars(select(Settlement).order_by(Settlement.settlement_date.desc(), Settlement.id.desc()).limit(100))
+    stmt = select(Settlement).order_by(Settlement.settlement_date.desc(), Settlement.id.desc())
+    if budget_id is not None:
+        stmt = stmt.where(Settlement.budget_id == budget_id)
+    rows = db.scalars(stmt.limit(100))
     return [
         {
             "id": s.id,
@@ -89,6 +107,7 @@ def list_settlements(
             "amount_eur": str(s.amount_eur),
             "settlement_date": s.settlement_date,
             "payment_method": s.payment_method,
+            "budget_id": s.budget_id,
             "notes": s.notes,
             "is_cancelled": s.is_cancelled,
         }
@@ -113,6 +132,9 @@ def create_settlement(
             detail="Un volontario può registrare solo pareggiamenti che lo riguardano direttamente",
         )
 
+    if payload.budget_id is not None:
+        budget_engine.validate_active_budget(db, payload.budget_id)
+
     try:
         settlement = accounting_engine.record_settlement(
             db,
@@ -122,6 +144,7 @@ def create_settlement(
             payment_method=payload.payment_method,
             notes=payload.notes,
             actor_id=current_user.id,
+            budget_id=payload.budget_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -148,6 +171,8 @@ def create_reimbursement(
     db: Session = Depends(get_db),
     admin_user: User = Depends(require_admin),
 ) -> dict:
+    if payload.budget_id is not None:
+        budget_engine.validate_active_budget(db, payload.budget_id)
     try:
         entry = accounting_engine.record_reimbursement(
             db,
@@ -155,6 +180,7 @@ def create_reimbursement(
             amount_eur=payload.amount_eur,
             description=payload.description,
             actor_id=admin_user.id,
+            budget_id=payload.budget_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -168,6 +194,8 @@ def create_common_fund_deposit(
     db: Session = Depends(get_db),
     admin_user: User = Depends(require_admin),
 ) -> dict:
+    if payload.budget_id is not None:
+        budget_engine.validate_active_budget(db, payload.budget_id)
     try:
         entry = accounting_engine.record_common_fund_deposit(
             db,
@@ -175,6 +203,7 @@ def create_common_fund_deposit(
             amount_eur=payload.amount_eur,
             description=payload.description,
             actor_id=admin_user.id,
+            budget_id=payload.budget_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

@@ -192,6 +192,7 @@ def start_trip(
             detail="Veicolo già prenotato da un altro utente in questo istante",
         ) from exc
 
+    seg_budget_id = budget_id if budget_id is not None else vehicle.budget_id
     seg = TripSegment(
         trip_id=trip.id,
         vehicle_id=vehicle_id,
@@ -205,7 +206,7 @@ def start_trip(
         start_photo_id=start_photo_id,
         status=SegmentStatus.ACTIVE,
         is_unattributed_gap=False,
-        budget_id=budget_id,
+        budget_id=seg_budget_id,
         cost_status=CostStatus.PROVISIONAL,
         notes=notes,
     )
@@ -297,6 +298,8 @@ def add_intermediate_stop(
     active_seg.end_photo_id = photo_id
     active_seg.status = SegmentStatus.COMPLETED
 
+    vehicle = db.get(Vehicle, trip.vehicle_id)
+    next_seg_budget_id = budget_id if budget_id is not None else (vehicle.budget_id if vehicle else None)
     next_seg = TripSegment(
         trip_id=trip.id,
         vehicle_id=trip.vehicle_id,
@@ -310,7 +313,7 @@ def add_intermediate_stop(
         start_photo_id=photo_id,
         status=SegmentStatus.ACTIVE,
         is_unattributed_gap=False,
-        budget_id=budget_id,
+        budget_id=next_seg_budget_id,
         cost_status=CostStatus.PROVISIONAL,
         notes=notes,
     )
@@ -319,7 +322,6 @@ def add_intermediate_stop(
 
     _attach_passengers(db, next_seg.id, next_passenger_ids or [], trip.driver_id)
 
-    vehicle = db.get(Vehicle, trip.vehicle_id)
     if vehicle and current_odometer > vehicle.current_odometer:
         vehicle.current_odometer = current_odometer
 
@@ -895,7 +897,7 @@ def create_retroactive_trip(
             end_photo_id=end_photo_id if idx == len(segments_data) else None,
             status=SegmentStatus.COMPLETED,
             is_unattributed_gap=False,
-            budget_id=s.get("budget_id"),
+            budget_id=s.get("budget_id") if s.get("budget_id") is not None else vehicle.budget_id,
             cost_status=CostStatus.PROVISIONAL,
             notes=s.get("notes"),
         )
@@ -1110,7 +1112,7 @@ def update_trip(
                 end_photo_id=seg_end_photo,
                 status=SegmentStatus.COMPLETED,
                 is_unattributed_gap=False,
-                budget_id=s.get("budget_id"),
+                budget_id=s.get("budget_id") if s.get("budget_id") is not None else vehicle.budget_id,
                 cost_status=CostStatus.PROVISIONAL,
                 notes=s.get("notes"),
             )

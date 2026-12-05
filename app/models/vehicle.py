@@ -38,6 +38,9 @@ class Vehicle(Base):
     )
     insurance_expiry: Mapped[date | None] = mapped_column(Date, nullable=True)
     inspection_expiry: Mapped[date | None] = mapped_column(Date, nullable=True)
+    budget_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("budgets.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(

@@ -162,14 +162,14 @@ def query_fuel_report_rows(
         )
     return rows
 
-def query_accounting_report_rows(db: Session) -> list[dict[str, Any]]:
-    summary = accounting_engine.get_group_balance_summary(db)
+def query_accounting_report_rows(db: Session, *, budget_id: int | None = None) -> list[dict[str, Any]]:
+    summary = accounting_engine.get_group_balance_summary(db, budget_id=budget_id)
     rows: list[dict[str, Any]] = []
     for u in summary["users"]:
         rows.append(
             {
                 "utente": u["full_name"],
-                "email": u["email"],
+                "email": u["email"] or "-",
                 "anticipi": f"{u['fuel_advances']:.2f}",
                 "consumi_personali": f"{u['personal_consumed']:.2f}",
                 "consumi_lavoro": f"{u['work_consumed']:.2f}",
@@ -291,7 +291,7 @@ def query_statement_report(
             )
         title = f"Estratto Conto Volontario — {user.full_name}"
         subtitle_lines = [
-            f"<b>Intestatario:</b> {user.full_name} ({user.email}) &nbsp;|&nbsp; <b>Stato:</b> {'Attivo' if user.is_active else 'Disattivato'}",
+            f"<b>Intestatario:</b> {user.full_name} ({user.email or 'Solo conti'}) &nbsp;|&nbsp; <b>Stato:</b> {'Attivo' if user.is_active else 'Disattivato'}",
             f"<b>Anticipi carburante:</b> {usum['fuel_advances']:.2f} € &nbsp;|&nbsp; <b>Consumi personali:</b> {usum['personal_consumed']:.2f} € &nbsp;|&nbsp; <b>Consumi lavoro (ente):</b> {usum['work_consumed']:.2f} €",
         ]
         closing_balance = running
@@ -601,7 +601,7 @@ def export_report(
         total_eur = sum((D(r["importo"]) for r in rows), ZERO)
         summary = [f"<b>Totale rifornimenti:</b> {len(rows)} — <b>Spesa complessiva:</b> {quantize_eur(total_eur):.2f} €"]
     elif kind == "accounting":
-        rows = query_accounting_report_rows(db)
+        rows = query_accounting_report_rows(db, budget_id=flt.get("budget_id"))
         headers = [
             ("Volontario", "utente"),
             ("Email", "email"),
@@ -614,14 +614,14 @@ def export_report(
             ("Saldo Netto €", "saldo_netto"),
         ]
         title = "Report Contabile e Saldi Volontari"
-        group_sum = accounting_engine.get_group_balance_summary(db)
+        group_sum = accounting_engine.get_group_balance_summary(db, budget_id=flt.get("budget_id"))
         summary = [
             f"<b>Totale anticipi:</b> {group_sum['total_fuel_advances']:.2f} € — "
             f"<b>Consumi personali:</b> {group_sum['total_personal_consumed']:.2f} € — "
             f"<b>Consumi lavorativi ente:</b> {group_sum['total_work_consumed']:.2f} €"
         ]
     elif kind == "admin":
-        rows = query_accounting_report_rows(db)
+        rows = query_accounting_report_rows(db, budget_id=flt.get("budget_id"))
         headers = [
             ("Volontario", "utente"),
             ("Anticipi €", "anticipi"),
@@ -631,9 +631,13 @@ def export_report(
             ("Saldo Netto €", "saldo_netto"),
         ]
         title = "Report Amministrativo Riepilogativo"
-        trips_rows = query_trips_report_rows(db, date_from=flt.get("date_from"), date_to=flt.get("date_to"))
-        fuel_rows = query_fuel_report_rows(db, date_from=flt.get("date_from"), date_to=flt.get("date_to"))
-        group_sum = accounting_engine.get_group_balance_summary(db)
+        trips_rows = query_trips_report_rows(
+            db, date_from=flt.get("date_from"), date_to=flt.get("date_to"), budget_id=flt.get("budget_id")
+        )
+        fuel_rows = query_fuel_report_rows(
+            db, date_from=flt.get("date_from"), date_to=flt.get("date_to"), budget_id=flt.get("budget_id")
+        )
+        group_sum = accounting_engine.get_group_balance_summary(db, budget_id=flt.get("budget_id"))
         summary = [
             f"<b>Segmenti registrati:</b> {len(trips_rows)} — <b>Rifornimenti:</b> {len(fuel_rows)}",
             f"<b>Totale anticipi:</b> {group_sum['total_fuel_advances']:.2f} € — "

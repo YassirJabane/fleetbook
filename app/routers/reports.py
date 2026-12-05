@@ -66,7 +66,7 @@ def preview_report(
             db, date_from=date_from, date_to=date_to, vehicle_id=vehicle_id, budget_id=budget_id
         )
     else:
-        rows = export_engine.query_accounting_report_rows(db)
+        rows = export_engine.query_accounting_report_rows(db, budget_id=budget_id)
 
     return {"kind": kind, "count": len(rows), "rows": rows}
 

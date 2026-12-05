@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.database import begin_immediate, get_db
@@ -12,7 +12,7 @@ from app.models.refuel import Refuel, RefuelCycle
 from app.models.user import User
 from app.models.vehicle import Vehicle
 from app.schemas.common import RefuelCreateIn, RefuelRectifyIn
-from app.services import accounting_engine, fuel_engine, trip_engine
+from app.services import accounting_engine, budget_engine, fuel_engine, trip_engine
 from app.services.audit_engine import log_audit
 
 router = APIRouter(prefix="/api/refuels", tags=["refuels"])
@@ -59,7 +59,16 @@ def list_refuels(
     if vehicle_id is not None:
         stmt = stmt.where(Refuel.vehicle_id == vehicle_id)
     if budget_id is not None:
-        stmt = stmt.where(Refuel.budget_id == budget_id)
+        owned_vids = set(db.scalars(select(Vehicle.id).where(Vehicle.budget_id == budget_id)))
+        if owned_vids:
+            stmt = stmt.where(
+                or_(
+                    Refuel.budget_id == budget_id,
+                    (Refuel.budget_id.is_(None) & Refuel.vehicle_id.in_(owned_vids)),
+                )
+            )
+        else:
+            stmt = stmt.where(Refuel.budget_id == budget_id)
     rows = []
     for r in db.scalars(stmt):
         if not include_voided and r.status.value != "ACTIVE":
@@ -71,6 +80,7 @@ def list_refuels(
 @router.get("/cycles")
 def list_cycles(
     vehicle_id: int | None = None,
+    budget_id: int | None = None,
     db: Session = Depends(get_db),
     _user: User = Depends(get_current_user),
 ) -> list[dict]:
@@ -78,6 +88,11 @@ def list_cycles(
     stmt = select(RefuelCycle).order_by(RefuelCycle.vehicle_id.asc(), RefuelCycle.start_odometer.desc(), RefuelCycle.id.desc())
     if vehicle_id is not None:
         stmt = stmt.where(RefuelCycle.vehicle_id == vehicle_id)
+    if budget_id is not None:
+        vids = budget_engine.get_budget_vehicle_ids(db, budget_id)
+        if not vids:
+            return []
+        stmt = stmt.where(RefuelCycle.vehicle_id.in_(vids))
     return [
         {
             "id": c.id,

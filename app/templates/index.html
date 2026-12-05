@@ -20,14 +20,14 @@
       <img src="/static/icons/fleetbook-banner.png?v=6" alt="{{ app_name }}" class="brand-banner-img" />
     </div>
 
-    <!-- Selettore Profilo Gruppo (stile Actual Budget) -->
+    <!-- Selettore Account Gruppo (stile Actual Budget) -->
     <div class="budget-switcher-box">
       <div class="budget-switcher-head">
-        <label class="budget-switcher-label" for="sidebar-budget-select">Profilo Gruppo</label>
+        <label class="budget-switcher-label" for="sidebar-budget-select">Account Gruppo</label>
         <button type="button" class="btn btn-xs" x-show="isAdmin" @click="openBudgetModal()" :title="`Crea ${nextGroupDefaultName()}`" x-text="`+ ${nextGroupDefaultName()}`"></button>
       </div>
       <select id="sidebar-budget-select" class="select" style="padding:7px 9px; font-size:12px;" x-model="activeBudgetId" @change="selectActiveBudget($event.target.value)">
-        <option value="">Tutti i gruppi (Flotta)</option>
+        <option value="">Vista globale (tutti)</option>
         <template x-for="b in budgets.filter(x => x.is_active)" :key="b.id">
           <option :value="String(b.id)" x-text="`${b.name}${b.vehicle_id ? ' • ' + b.vehicle_name : ''}`"></option>
         </template>
@@ -95,9 +95,9 @@
           </button>
         </div>
       </template>
-      <div class="nav-section-label">Account</div>
+      <div class="nav-section-label">Comune a tutti i gruppi</div>
       <button type="button" class="nav-item" :class="{active: tab==='profile'}" :aria-current="tab==='profile' ? 'page' : false" @click="switchTab('profile')">
-        <span x-html="icon('settings')"></span><span>Profilo &amp; Offline</span>
+        <span x-html="icon('user')"></span><span>Area Personale</span>
       </button>
     </nav>
 
@@ -106,7 +106,7 @@
         <div class="user-avatar" x-text="userInitials(user.full_name)"></div>
         <div style="min-width:0; flex:1;">
           <div style="font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" x-text="user.full_name"></div>
-          <div class="text-muted" style="font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" x-text="user.email"></div>
+          <div class="text-muted" style="font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" x-text="user.email || 'Solo conti'"></div>
         </div>
       </div>
       <div class="flex items-center justify-between">
@@ -124,7 +124,7 @@
     <header class="topbar">
       <div class="topbar-left">
         <span class="topbar-mobile-brand"><img src="/static/icons/icon-192.png" alt="{{ app_name }}" /></span>
-        <strong class="topbar-title" x-text="({dashboard:'Dashboard',fleet:'Flotta Veicoli',trips:'Registro Viaggi',refuels:'Rifornimenti & Cicli',photos:'Revisione Foto',accounting:'Contabilità & Saldi',reports:'Report & PDF',issues:'Manutenzione',admin:'Amministrazione',profile:'Profilo & Offline'})[tab]"></strong>
+        <strong class="topbar-title" x-text="({dashboard:'Dashboard',fleet:'Flotta Veicoli',trips:'Registro Viaggi',refuels:'Rifornimenti & Cicli',photos:'Revisione Foto',accounting:'Contabilità & Saldi',reports:'Report & PDF',issues:'Manutenzione',admin:'Amministrazione & Utenti',profile:'Area Personale'})[tab]"></strong>
         <span class="online-pill-mobile-dot status-dot" :class="online ? 'status-dot-success' : 'status-dot-danger'" x-show="online" title="Connesso"></span>
         <span class="badge badge-success online-pill-desktop" x-show="online">
           <span class="status-dot status-dot-success"></span><span>Connesso</span>
@@ -135,8 +135,8 @@
         </template>
       </div>
       <div class="topbar-right">
-        <select aria-label="Profilo Gruppo attivo" class="select topbar-budget-select" x-show="budgets.length > 0 || isAdmin" x-model="activeBudgetId" @change="selectActiveBudget($event.target.value)" title="Profilo Gruppo">
-          <option value="">Tutti i gruppi</option>
+        <select aria-label="Account Gruppo attivo" class="select topbar-budget-select" x-show="budgets.length > 0 || isAdmin" x-model="activeBudgetId" @change="selectActiveBudget($event.target.value)" title="Account Gruppo">
+          <option value="">Vista globale</option>
           <template x-for="b in budgets.filter(x => x.is_active)" :key="b.id">
             <option :value="String(b.id)" x-text="b.name"></option>
           </template>
@@ -159,14 +159,14 @@
 
     <main class="content-wrap">
 
-      <!-- Banner Contesto Profilo Gruppo Attivo -->
-      <template x-if="activeBudget">
+      <!-- Banner Contesto Account Gruppo Attivo (escluso sulle viste comuni Area Personale e Utenti) -->
+      <template x-if="activeBudget && tab !== 'profile' && tab !== 'admin'">
         <div class="budget-context-bar">
           <div>
             <div class="flex items-center gap-2 wrap">
-              <span class="badge badge-info">Profilo Gruppo</span>
+              <span class="badge badge-info">Account Gruppo</span>
               <strong style="font-size:15px;" x-text="activeBudget.name"></strong>
-              <span class="badge badge-neutral" x-text="activeBudget.vehicle_id ? `${activeBudget.vehicle_name}${activeBudget.vehicle_plate ? ' (' + activeBudget.vehicle_plate + ')' : ''}` : 'Tutta la flotta'"></span>
+              <span class="badge badge-neutral" x-text="activeBudget.vehicle_id ? `${activeBudget.vehicle_name}${activeBudget.vehicle_plate ? ' (' + activeBudget.vehicle_plate + ')' : ''}` : 'Nessun veicolo esclusivo'"></span>
               <span class="badge badge-success tabular" x-text="`${(activeBudget.member_ids || []).length} volontari`"></span>
             </div>
             <div class="text-muted mt-1" style="font-size:12px;">
@@ -175,13 +175,13 @@
               <template x-if="Number(activeBudget.effective_budget_eur) > 0">
                 <span> • Plafond: <strong class="tabular" x-text="fmtEur(activeBudget.effective_budget_eur)"></strong> • Residuo: <strong class="tabular" :class="Number(activeBudget.remaining_eur) < 0 ? 'text-danger' : 'text-success'" x-text="fmtEur(activeBudget.remaining_eur)"></strong> (<span class="tabular" x-text="activeBudget.usage_pct + '%'"></span>)</span>
               </template>
-              <span> • Filtro attivo su Viaggi, Rifornimenti e Report</span>
+              <span> • Account isolato (Area Personale e Utenti restano comuni)</span>
             </div>
           </div>
           <div class="flex gap-2 wrap">
             <button type="button" class="btn btn-sm" x-show="isAdmin" @click="openBudgetModal(activeBudget)">Rinomina / Modifica</button>
             <button type="button" class="btn btn-sm btn-primary" @click="downloadActiveBudgetStatementPdf()">Estratto Conto PDF</button>
-            <button type="button" class="btn btn-sm" @click="selectActiveBudget('')">Tutti i gruppi</button>
+            <button type="button" class="btn btn-sm" @click="selectActiveBudget('')">Vista globale</button>
           </div>
         </div>
       </template>
@@ -1156,13 +1156,16 @@
       <!-- TAB: ADMIN -->
       <section x-show="tab==='admin' && isAdmin">
         <div class="section-header">
-          <h2 class="section-title">Gestione Utenti &amp; Amministrazione</h2>
+          <div>
+            <h2 class="section-title">Gestione Utenti &amp; Amministrazione</h2>
+            <div class="section-sub">Gli utenti sono condivisi tra tutti gli account gruppo. L'email è opzionale per chi non effettua il login ma va incluso nei conti.</div>
+          </div>
           <button type="button" class="btn btn-primary btn-sm" @click="openUserModal()">+ Nuovo Utente</button>
         </div>
         <div class="card mb-4">
           <div class="table-wrap">
             <table>
-              <thead><tr><th>Nome</th><th>Email</th><th>Ruolo</th><th>Stato</th><th>Azioni</th></tr></thead>
+              <thead><tr><th>Nome</th><th>Accesso / Email</th><th>Ruolo</th><th>Stato</th><th>Azioni</th></tr></thead>
               <tbody>
                 <template x-if="allUsers.length === 0">
                   <tr><td colspan="5" class="empty-state">Nessun utente trovato.</td></tr>
@@ -1170,7 +1173,10 @@
                 <template x-for="u in allUsers" :key="u.id">
                   <tr>
                     <td x-text="u.full_name"></td>
-                    <td x-text="u.email"></td>
+                    <td>
+                      <span x-show="u.email" x-text="u.email"></span>
+                      <span class="badge badge-neutral" x-show="!u.email">Solo conti (nessun login)</span>
+                    </td>
                     <td><span class="badge" :class="u.role==='admin' ? 'badge-info' : 'badge-neutral'" x-text="roleLabel(u.role)"></span></td>
                     <td><span class="badge" :class="u.is_active ? 'badge-success' : 'badge-danger'" x-text="u.is_active ? 'Attivo' : 'Disattivato'"></span></td>
                     <td>
@@ -1325,17 +1331,98 @@
         </div>
       </section>
 
-      <!-- TAB: PROFILO & OFFLINE -->
+      <!-- TAB: AREA PERSONALE (Comune a tutti i gruppi) -->
       <section x-show="tab==='profile'">
         <div class="section-header">
-          <h2 class="section-title">Profilo, Tema &amp; Sincronizzazione Offline</h2>
+          <div>
+            <h2 class="section-title">Area Personale (Tutti i Gruppi)</h2>
+            <div class="section-sub">Riepilogo personale trasversale ai tuoi account gruppo, preferenze tema e sincronizzazione offline</div>
+          </div>
         </div>
+
+        <template x-if="personalOverview && personalOverview.global_summary">
+          <div class="mb-4">
+            <div class="kpi-grid mb-4">
+              <div class="card">
+                <div class="kpi-label">Saldo Netto Complessivo</div>
+                <div class="kpi-value" :class="Number(personalOverview.global_summary.net_balance) >= 0 ? 'text-success' : 'text-danger'" x-text="fmtEur(personalOverview.global_summary.net_balance)"></div>
+                <div class="hint" x-text="Number(personalOverview.global_summary.net_balance) >= 0 ? 'Credito netto totale' : 'Debito netto totale'"></div>
+              </div>
+              <div class="card">
+                <div class="kpi-label">Km Personali Totali</div>
+                <div class="kpi-value" x-text="(personalOverview.global_summary.personal_km || 0).toLocaleString('it-IT') + ' km'"></div>
+                <div class="hint tabular" x-text="'Consumo: ' + fmtEur(personalOverview.global_summary.personal_consumed)"></div>
+              </div>
+              <div class="card">
+                <div class="kpi-label">Km Lavorativi Totali</div>
+                <div class="kpi-value" x-text="(personalOverview.global_summary.work_km || 0).toLocaleString('it-IT') + ' km'"></div>
+                <div class="hint">Incarichi / Ente</div>
+              </div>
+              <div class="card">
+                <div class="kpi-label">Anticipi Carburante Totali</div>
+                <div class="kpi-value" x-text="fmtEur(personalOverview.global_summary.fuel_advances)"></div>
+                <div class="hint">Tutti gli account gruppo</div>
+              </div>
+            </div>
+
+            <div class="grid-2 mb-4">
+              <div class="card">
+                <div class="card-header"><h3 class="card-title">I Miei Saldi per Gruppo</h3></div>
+                <div class="table-wrap">
+                  <table>
+                    <thead><tr><th>Gruppo</th><th class="num">Km</th><th class="num">Anticipi</th><th class="num">Consumi</th><th class="num">Saldo</th><th></th></tr></thead>
+                    <tbody>
+                      <template x-if="!personalOverview.by_group || personalOverview.by_group.length === 0">
+                        <tr><td colspan="6" class="empty-state">Nessun gruppo collegato al tuo account.</td></tr>
+                      </template>
+                      <template x-for="g in personalOverview.by_group" :key="g.budget_id">
+                        <tr>
+                          <td>
+                            <strong x-text="g.budget_name"></strong>
+                            <span class="badge badge-neutral" x-show="!g.is_active">Archiviato</span>
+                          </td>
+                          <td class="num" x-text="((g.personal_km || 0) + (g.work_km || 0)) + ' km'"></td>
+                          <td class="num" x-text="fmtEur(g.fuel_advances)"></td>
+                          <td class="num" x-text="fmtEur(g.personal_consumed)"></td>
+                          <td class="num"><strong :class="Number(g.net_balance) >= 0 ? 'text-success' : 'text-danger'" x-text="fmtEur(g.net_balance)"></strong></td>
+                          <td><button type="button" class="btn btn-xs" x-show="g.is_active" @click="selectActiveBudget(String(g.budget_id)); switchTab('dashboard')">Apri</button></td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="card">
+                <div class="card-header"><h3 class="card-title">Ultimi Movimenti (Tutti i Gruppi)</h3></div>
+                <template x-if="!personalOverview.recent_entries || personalOverview.recent_entries.length === 0">
+                  <div class="empty-state">Nessun movimento registrato.</div>
+                </template>
+                <div class="stack-sm">
+                  <template x-for="e in (personalOverview.recent_entries || [])" :key="e.id">
+                    <div class="flex items-center justify-between gap-2" style="font-size:12px; padding-bottom:6px; border-bottom:1px solid var(--border);">
+                      <div>
+                        <div class="flex items-center gap-2 wrap">
+                          <span style="font-weight:600;" x-text="e.description"></span>
+                          <span class="badge badge-info" x-show="e.budget_name" x-text="e.budget_name"></span>
+                        </div>
+                        <div class="text-muted" x-text="fmtDate(e.entry_date) + (e.is_reversed ? ' (Stornato)' : '')"></div>
+                      </div>
+                      <strong class="tabular nowrap" :class="Number(e.amount_eur) >= 0 ? 'text-success' : 'text-danger'" x-text="fmtEur(e.amount_eur)"></strong>
+                    </div>
+                  </template>
+                </div>
+              </div>
+            </div>
+          </div>
+        </template>
+
         <div class="grid-2 mb-4">
           <div class="card">
             <div class="card-header"><h3 class="card-title">Profilo &amp; Preferenze</h3></div>
             <div class="kv-list">
               <div class="kv-row"><span class="kv-label">Nome</span><span class="kv-val" x-text="user.full_name"></span></div>
-              <div class="kv-row"><span class="kv-label">Email</span><span class="kv-val" x-text="user.email"></span></div>
+              <div class="kv-row"><span class="kv-label">Email</span><span class="kv-val" x-text="user.email || 'Solo conti'"></span></div>
               <div class="kv-row"><span class="kv-label">Ruolo</span><span class="kv-val" x-text="isAdmin ? 'Amministratore' : 'Volontario'"></span></div>
             </div>
             <div class="field mt-4">
@@ -1416,11 +1503,11 @@
         </div>
         <div class="field mb-3">
           <div class="flex items-center justify-between mb-1">
-            <label class="label" for="mobile-sheet-budget" style="margin:0;">Profilo Gruppo</label>
+            <label class="label" for="mobile-sheet-budget" style="margin:0;">Account Gruppo</label>
             <button type="button" class="btn btn-xs" x-show="isAdmin" @click="mobileMenuOpen=false; openBudgetModal()" x-text="`+ ${nextGroupDefaultName()}`"></button>
           </div>
           <select id="mobile-sheet-budget" class="select" x-model="activeBudgetId" @change="selectActiveBudget($event.target.value); mobileMenuOpen = false">
-            <option value="">Tutti i gruppi (Flotta)</option>
+            <option value="">Vista globale (tutti)</option>
             <template x-for="b in budgets.filter(x => x.is_active)" :key="b.id">
               <option :value="String(b.id)" x-text="`${b.name}${b.vehicle_id ? ' • ' + b.vehicle_name : ''}`"></option>
             </template>
@@ -1448,7 +1535,7 @@
             <span x-html="icon('users', 18)"></span><span>Utenti &amp; Audit</span>
           </button>
           <button type="button" class="mobile-more-item" :class="{active: tab==='profile'}" @click="switchTab('profile')">
-            <span x-html="icon('settings', 18)"></span><span>Profilo &amp; Offline</span>
+            <span x-html="icon('user', 18)"></span><span>Area Personale</span>
           </button>
         </div>
       </div>
@@ -2048,7 +2135,11 @@
             <div class="card-header"><h3 class="card-title" x-text="userForm.id ? 'Modifica Utente' : 'Nuovo Utente'"></h3><button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button></div>
             <div class="form-grid">
               <div class="field field-full"><label class="label">Nome e Cognome</label><input class="input" type="text" required x-model="userForm.full_name" /></div>
-              <div class="field field-full" x-show="!userForm.id"><label class="label">Email (Cloudflare Access)</label><input class="input" type="email" :required="!userForm.id" x-model="userForm.email" /></div>
+              <div class="field field-full">
+                <label class="label">Email (opzionale — necessaria solo per il login)</label>
+                <input class="input" type="email" placeholder="Lascia vuoto per utente solo conti (senza accesso)" x-model="userForm.email" />
+                <div class="hint">Gli utenti senza email possono essere selezionati come passeggeri, guidatori o pagatori nei conti, senza poter effettuare il login.</div>
+              </div>
               <div class="field field-full"><label class="label">Ruolo</label><select class="select" x-model="userForm.role"><option value="volunteer">Volontario</option><option value="admin">Amministratore</option></select></div>
               <div class="field field-full"><button class="btn btn-primary btn-block" :disabled="submitting" type="submit" x-text="submitting ? 'Salvataggio...' : 'Salva Utente'"></button></div>
             </div>
@@ -2151,6 +2242,15 @@
               <div class="field"><label class="label">Stato</label><select class="select" x-model="vehicleForm.status"><option value="AVAILABLE">Disponibile</option><option value="MAINTENANCE">Manutenzione</option><option value="UNAVAILABLE">Non disponibile</option></select></div>
               <div class="field"><label class="label">Scadenza Assicurazione</label><input class="input" type="date" x-model="vehicleForm.insurance_expiry" /></div>
               <div class="field"><label class="label">Scadenza Revisione</label><input class="input" type="date" x-model="vehicleForm.inspection_expiry" /></div>
+              <div class="field field-full" x-show="budgets.length > 0">
+                <label class="label">Account Gruppo proprietario (opzionale)</label>
+                <select class="select" x-model="vehicleForm.budget_id">
+                  <option value="">Condiviso / Nessun account esclusivo</option>
+                  <template x-for="b in budgets.filter(x => x.is_active)" :key="b.id">
+                    <option :value="b.id" x-text="b.name"></option>
+                  </template>
+                </select>
+              </div>
               <div class="field field-full"><label class="label">Note</label><textarea class="textarea" rows="2" x-model="vehicleForm.notes"></textarea></div>
               <div class="field field-full"><button class="btn btn-primary btn-block" :disabled="submitting" type="submit" x-text="submitting ? 'Salvataggio...' : 'Salva Veicolo'"></button></div>
             </div>
@@ -2288,11 +2388,11 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/vendor/chart.umd.min.js"></script>
-<script src="/static/js/icons.js?v=6"></script>
-<script src="/static/js/media.js?v=6"></script>
-<script src="/static/js/db.js?v=6"></script>
-<script src="/static/js/api.js?v=6"></script>
-<script src="/static/js/sync.js?v=6"></script>
-<script src="/static/js/app.js?v=6"></script>
+<script src="/static/js/icons.js?v=7"></script>
+<script src="/static/js/media.js?v=7"></script>
+<script src="/static/js/db.js?v=7"></script>
+<script src="/static/js/api.js?v=7"></script>
+<script src="/static/js/sync.js?v=7"></script>
+<script src="/static/js/app.js?v=7"></script>
 <script defer src="/static/js/vendor/alpine.min.js"></script>
 {% endblock %}
