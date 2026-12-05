@@ -69,6 +69,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     theme: localStorage.getItem("scu_theme") || "auto",
     online: navigator.onLine,
     loading: false,
+    _loadSeq: 0,
     initialLoading: true,
     nowTick: Date.now(),
     busyActionKey: null,
@@ -111,6 +112,8 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     // Modali e Form
     modal: null, // 'startTrip' | 'stopTrip' | 'endTrip' | 'cancelTrip' | 'forceCloseTrip' | 'refuel' | 'rectifyRefuel' | 'issue' | 'settlement' | 'user' | 'vehicle' | 'reconstruct' | 'photo' | 'vehicleDoc' | 'adjustment'
     mobileMenuOpen: false,
+    quickActionsOpen: false,
+    confirmDialog: null,
     photoPreviewUrl: null,
     photoModalError: "",
     photoBlobCache: {},
@@ -120,7 +123,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     endTripTarget: null,
     photoFocusNotes: false,
 
-    startForm: { vehicle_id: "", vehicle_label: "", driver_id: "", start_odometer: 0, trip_type: "WORK", origin: "Sede", destination: "", passenger_ids: [], budget_id: "", notes: "", photo: null },
+    startForm: { vehicle_id: "", vehicle_label: "", allowVehiclePick: false, driver_id: "", start_odometer: 0, trip_type: "WORK", origin: "Sede", destination: "", passenger_ids: [], budget_id: "", notes: "", photo: null },
     stopForm: { trip_id: null, current_odometer: 0, next_destination: "", next_trip_type: "WORK", next_passenger_ids: [], budget_id: "", notes: "", photo: null },
     endForm: { trip_id: null, end_odometer: 0, notes: "", report_issue: false, issue_category: "OTHER", issue_priority: "MEDIUM", issue_description: "", photo: null },
     retroForm: { vehicle_id: "", driver_id: "", started_at: "", ended_at: "", notes: "", start_photo: null, end_photo: null, segments: [] },
@@ -150,9 +153,11 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
       this.updateDocumentTitle(this.tab);
 
       window.addEventListener("popstate", (e) => {
+        if (this.confirmDialog) this.resolveConfirm(false);
         this.modal = null;
         this.photoFocusNotes = false;
         this.mobileMenuOpen = false;
+        this.quickActionsOpen = false;
         const targetTab = (e.state && e.state.tab) ? e.state.tab : this.tabFromPath(window.location.pathname);
         this.switchTab(targetTab, { pushHistory: false });
       });
@@ -217,6 +222,23 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
       this.$nextTick(() => this.renderCharts());
     },
 
+    openConfirm({ title, message, confirmLabel = "Elimina", cancelLabel = "Annulla", tone = "danger" }) {
+      if (this.confirmDialog && typeof this.confirmDialog.resolve === "function") {
+        this.confirmDialog.resolve(false);
+      }
+      return new Promise((resolve) => {
+        this.confirmDialog = { title, message, confirmLabel, cancelLabel, tone, resolve };
+      });
+    },
+
+    resolveConfirm(result) {
+      const dlg = this.confirmDialog;
+      this.confirmDialog = null;
+      if (dlg && typeof dlg.resolve === "function") {
+        dlg.resolve(Boolean(result));
+      }
+    },
+
     closeModal() {
       if (this.submitting) return;
       this.modal = null;
@@ -226,9 +248,15 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     handleKeydown(e) {
       if (!e) return;
       if (e.key === "Escape") {
-        if (this.modal !== null) {
+        if (this.confirmDialog !== null) {
+          e.preventDefault();
+          this.resolveConfirm(false);
+        } else if (this.modal !== null) {
           e.preventDefault();
           this.closeModal();
+        } else if (this.quickActionsOpen) {
+          e.preventDefault();
+          this.quickActionsOpen = false;
         } else if (this.mobileMenuOpen) {
           e.preventDefault();
           this.mobileMenuOpen = false;
@@ -575,6 +603,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         this.reportFilters.user_id = "";
       }
       await this.loadAll();
+      if (String(this.activeBudgetId || "") !== nextId) return;
       if (this.tab === "reports") {
         await this.loadReportPreview();
       }
@@ -616,6 +645,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         nextTab = "dashboard";
       }
       this.mobileMenuOpen = false;
+      this.quickActionsOpen = false;
       const targetPath = this.pathForTab(nextTab);
       if (pushHistory && (nextTab !== this.tab || window.location.pathname !== targetPath)) {
         try {
@@ -624,6 +654,9 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         try {
           window.scrollTo(0, 0);
         } catch (_) {}
+      }
+      if (nextTab !== "dashboard") {
+        this.destroyCharts();
       }
       this.tab = nextTab;
       this.updateDocumentTitle(nextTab);
@@ -651,6 +684,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     },
 
     async loadAll() {
+      const seq = ++this._loadSeq;
       this.loading = true;
       try {
         await Promise.all([
@@ -669,8 +703,10 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
           await Promise.all([this.loadAnomalies(), this.loadAdminData()]);
         }
       } finally {
-        this.loading = false;
-        this.initialLoading = false;
+        if (seq === this._loadSeq) {
+          this.loading = false;
+          this.initialLoading = false;
+        }
       }
     },
 
@@ -692,16 +728,22 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     },
 
     async loadDashboard() {
+      const reqBudgetId = String(this.activeBudgetId || "");
       try {
         const qs = this.budgetQs();
-        this.dashboard = await this.fetchWithCache("dashboard" + qs, "/api/dashboard" + qs);
+        const res = await this.fetchWithCache("dashboard" + qs, "/api/dashboard" + qs);
+        if (String(this.activeBudgetId || "") !== reqBudgetId) return;
+        this.dashboard = res;
         this.$nextTick(() => this.renderCharts());
       } catch (err) {
-        this.toast(err.message, "danger");
+        if (String(this.activeBudgetId || "") === reqBudgetId) {
+          this.toast(err.message, "danger");
+        }
       }
     },
 
     async loadFleet() {
+      const reqBudgetId = String(this.activeBudgetId || "");
       try {
         const extra = this.showArchivedVehicles ? { include_inactive: "true" } : {};
         let qs = "";
@@ -711,9 +753,13 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         } else {
           qs = this.budgetQs(extra);
         }
-        this.fleetVehicles = await this.fetchWithCache("fleet" + qs, "/api/vehicles" + qs);
+        const res = await this.fetchWithCache("fleet" + qs, "/api/vehicles" + qs);
+        if (String(this.activeBudgetId || "") !== reqBudgetId) return;
+        this.fleetVehicles = res;
       } catch (err) {
-        this.toast(err.message, "danger");
+        if (String(this.activeBudgetId || "") === reqBudgetId) {
+          this.toast(err.message, "danger");
+        }
       }
     },
 
@@ -736,6 +782,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     },
 
     async loadTrips() {
+      const reqBudgetId = String(this.activeBudgetId || "");
       try {
         const params = new URLSearchParams();
         if (this.tripFilters.vehicle_id) params.set("vehicle_id", this.tripFilters.vehicle_id);
@@ -743,34 +790,46 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         if (this.tripFilters.trip_type) params.set("trip_type", this.tripFilters.trip_type);
         if (this.activeBudgetId) params.set("budget_id", this.activeBudgetId);
         const qs = params.toString() ? `?${params.toString()}` : "";
-        this.trips = await this.fetchWithCache("trips" + qs, "/api/trips" + qs);
+        const res = await this.fetchWithCache("trips" + qs, "/api/trips" + qs);
+        if (String(this.activeBudgetId || "") !== reqBudgetId) return;
+        this.trips = res;
       } catch (err) {
-        this.toast(err.message, "danger");
+        if (String(this.activeBudgetId || "") === reqBudgetId) {
+          this.toast(err.message, "danger");
+        }
       }
     },
 
     async loadAnomalies() {
+      const reqBudgetId = String(this.activeBudgetId || "");
       try {
         const qs = this.budgetQs({ only_open: "true" });
-        this.anomalies = await this.fetchWithCache("anomalies" + qs, "/api/vehicles/anomalies" + qs);
+        const res = await this.fetchWithCache("anomalies" + qs, "/api/vehicles/anomalies" + qs);
+        if (String(this.activeBudgetId || "") !== reqBudgetId) return;
+        this.anomalies = res;
       } catch (_) {}
     },
 
     async loadRefuels() {
+      const reqBudgetId = String(this.activeBudgetId || "");
       try {
         const rq = this.budgetQs();
         const [r, c] = await Promise.all([
           this.fetchWithCache("refuels" + rq, "/api/refuels" + rq),
           this.fetchWithCache("cycles" + rq, "/api/refuels/cycles" + rq),
         ]);
+        if (String(this.activeBudgetId || "") !== reqBudgetId) return;
         this.refuels = r;
         this.cycles = c;
       } catch (err) {
-        this.toast(err.message, "danger");
+        if (String(this.activeBudgetId || "") === reqBudgetId) {
+          this.toast(err.message, "danger");
+        }
       }
     },
 
     async loadAccounting() {
+      const reqBudgetId = String(this.activeBudgetId || "");
       try {
         const bqs = this.showInactiveBudgets ? "?include_inactive=true" : "";
         const sqs = this.budgetQs();
@@ -780,9 +839,6 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
           this.fetchWithCache("settlements" + sqs, "/api/accounting/settlements" + sqs),
           this.fetchWithCache("budgets" + bqs, "/api/budgets" + bqs),
         ]);
-        this.groupSummary = gs;
-        this.ledger = led;
-        this.settlements = setts;
         this.budgets = bgs;
         const myActiveGroups = bgs
           .filter((b) => b.is_active && (b.member_ids || []).map(Number).includes(Number(this.user.id)))
@@ -800,12 +856,19 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         if (this.activeBudgetId && !this.reportFilters.budget_id) {
           this.reportFilters.budget_id = this.activeBudgetId;
         }
+        if (String(this.activeBudgetId || "") !== reqBudgetId) return;
+        this.groupSummary = gs;
+        this.ledger = led;
+        this.settlements = setts;
       } catch (err) {
-        this.toast(err.message, "danger");
+        if (String(this.activeBudgetId || "") === reqBudgetId) {
+          this.toast(err.message, "danger");
+        }
       }
     },
 
     async loadMedia() {
+      const reqBudgetId = String(this.activeBudgetId || "");
       try {
         const p = new URLSearchParams();
         if (this.activeBudgetId) p.set("budget_id", this.activeBudgetId);
@@ -815,19 +878,27 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         if (this.mediaFilters.uploaded_by_id) p.set("uploaded_by_id", this.mediaFilters.uploaded_by_id);
         const qs = p.toString() ? `?${p.toString()}` : "";
         const res = await this.fetchWithCache("media" + qs, "/api/media" + qs);
+        if (String(this.activeBudgetId || "") !== reqBudgetId) return;
         this.mediaItems = res.items || [];
         this.mediaCounts = res.counts || { total: 0, pending: 0, verified: 0, flagged: 0 };
       } catch (err) {
-        this.toast(err.message, "danger");
+        if (String(this.activeBudgetId || "") === reqBudgetId) {
+          this.toast(err.message, "danger");
+        }
       }
     },
 
     async loadIssues() {
+      const reqBudgetId = String(this.activeBudgetId || "");
       try {
         const qs = this.budgetQs();
-        this.issues = await this.fetchWithCache("issues" + qs, "/api/issues" + qs);
+        const res = await this.fetchWithCache("issues" + qs, "/api/issues" + qs);
+        if (String(this.activeBudgetId || "") !== reqBudgetId) return;
+        this.issues = res;
       } catch (err) {
-        this.toast(err.message, "danger");
+        if (String(this.activeBudgetId || "") === reqBudgetId) {
+          this.toast(err.message, "danger");
+        }
       }
     },
 
@@ -869,13 +940,20 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
       await this.refreshOutbox();
     },
 
-    renderCharts() {
-      const el = document.getElementById("kmChart");
-      if (!el || typeof Chart === "undefined") return;
+    destroyCharts() {
       if (this.chartInstance) {
-        this.chartInstance.destroy();
+        try {
+          this.chartInstance.destroy();
+        } catch (_) {}
         this.chartInstance = null;
       }
+    },
+
+    renderCharts() {
+      this.destroyCharts();
+      if (this.tab !== "dashboard") return;
+      const el = document.getElementById("kmChart");
+      if (!el || !el.isConnected || !el.offsetParent || typeof Chart === "undefined") return;
       const workKm = this.dashboard.charts?.km_split?.work || 0;
       const persKm = this.dashboard.charts?.km_split?.personal || 0;
       if (workKm === 0 && persKm === 0) return;
@@ -885,41 +963,46 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
       const persColor = cs.getPropertyValue("--success-solid").trim() || "#34C759";
       const bgCard = cs.getPropertyValue("--bg-elevated").trim() || "#FFFFFF";
       const fontSans = cs.getPropertyValue("--font-sans").trim() || "system-ui, sans-serif";
-      this.chartInstance = new Chart(el, {
-        type: "doughnut",
-        data: {
-          labels: ["Lavoro (km)", "Svago (km)"],
-          datasets: [{
-            data: [workKm, persKm],
-            backgroundColor: [workColor, persColor],
-            borderColor: bgCard,
-            borderWidth: 3,
-            borderRadius: 6,
-            hoverOffset: 4,
-          }],
-        },
-        options: {
-          responsive: true,
-          maintainAspectRatio: false,
-          cutout: "68%",
-          plugins: {
-            legend: {
-              position: "bottom",
-              labels: { color: textColor, usePointStyle: true, padding: 14, font: { family: fontSans, size: 12, weight: "600" } },
-            },
-            tooltip: {
-              callbacks: {
-                label(ctx) {
-                  const val = Number(ctx.parsed || 0);
-                  const total = (workKm + persKm) || 1;
-                  const pct = Math.round((val / total) * 100);
-                  return ` ${val.toLocaleString("it-IT")} km (${pct}%)`;
+      try {
+        this.chartInstance = new Chart(el, {
+          type: "doughnut",
+          data: {
+            labels: ["Lavoro (km)", "Svago (km)"],
+            datasets: [{
+              data: [workKm, persKm],
+              backgroundColor: [workColor, persColor],
+              borderColor: bgCard,
+              borderWidth: 3,
+              borderRadius: 6,
+              hoverOffset: 4,
+            }],
+          },
+          options: {
+            animation: false,
+            responsive: true,
+            maintainAspectRatio: false,
+            cutout: "68%",
+            plugins: {
+              legend: {
+                position: "bottom",
+                labels: { color: textColor, usePointStyle: true, padding: 14, font: { family: fontSans, size: 12, weight: "600" } },
+              },
+              tooltip: {
+                callbacks: {
+                  label(ctx) {
+                    const val = Number(ctx.parsed || 0);
+                    const total = (workKm + persKm) || 1;
+                    const pct = Math.round((val / total) * 100);
+                    return ` ${val.toLocaleString("it-IT")} km (${pct}%)`;
+                  },
                 },
               },
             },
           },
-        },
-      });
+        });
+      } catch (_) {
+        this.chartInstance = null;
+      }
     },
 
     // Gestione acquisizione + compressione foto cruscotto / scontrino
@@ -974,12 +1057,37 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     },
 
     // --- Apertura Modali ---
-    openStartTripModal(vehicle) {
+    availableVehicles() {
+      return this.orderedDashboardVehicles().filter((v) => v.status === "AVAILABLE");
+    },
+
+    openQuickAction(action) {
+      this.quickActionsOpen = false;
+      this.mobileMenuOpen = false;
+      if (action === "startTrip") return this.openStartTripModal();
+      if (action === "retroTrip") return this.openRetroTripModal();
+      if (action === "refuel") return this.openRefuelModal();
+      if (action === "issue") return this.openIssueModal();
+    },
+
+    openStartTripModal(vehicle = null) {
+      let target = vehicle;
+      let allowPick = false;
+      if (!target) {
+        const avail = this.availableVehicles();
+        if (avail.length === 0) {
+          this.toast("Nessun veicolo disponibile al momento.", "warning");
+          return;
+        }
+        target = avail[0];
+        allowPick = avail.length > 1;
+      }
       this.startForm = {
-        vehicle_id: vehicle.id,
-        vehicle_label: `${vehicle.name} (${vehicle.plate})`,
+        vehicle_id: String(target.id),
+        vehicle_label: `${target.name} (${target.plate})`,
+        allowVehiclePick: allowPick,
         driver_id: "",
-        start_odometer: vehicle.current_odometer,
+        start_odometer: target.current_odometer,
         trip_type: "WORK",
         origin: "Sede",
         destination: "",
@@ -989,6 +1097,13 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         photo: null,
       };
       this.modal = "startTrip";
+    },
+
+    onStartVehicleChange() {
+      const v = this.orderedDashboardVehicles().find((x) => String(x.id) === String(this.startForm.vehicle_id));
+      if (!v) return;
+      this.startForm.start_odometer = v.current_odometer;
+      this.startForm.vehicle_label = `${v.name} (${v.plate})`;
     },
 
     onStartDriverChange() {
@@ -1544,9 +1659,12 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     async deleteMedia(m) {
       if (this.busyActionKey) return;
       const title = m.context_title || `#${m.id}`;
-      if (!confirm(`Eliminare definitivamente "${title}" anche dal disco?\nVerrà scollegato dal viaggio o rifornimento associato.`)) {
-        return;
-      }
+      const ok = await this.openConfirm({
+        title: "Elimina foto",
+        message: `Eliminare definitivamente "${title}" anche dal disco? Verrà scollegata dal viaggio o rifornimento associato.`,
+        confirmLabel: "Elimina foto",
+      });
+      if (!ok) return;
       this.busyActionKey = `media:${m.id}`;
       try {
         await window.SCUApi.request("DELETE", `/api/media/${m.id}`);
@@ -1827,9 +1945,12 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
 
     async deleteTrip(t) {
       if (this.busyActionKey) return;
-      if (!confirm(`Eliminare definitivamente il Viaggio #${t.id} (${t.start_odometer} -> ${t.end_odometer ?? '...'} km)?\nI movimenti contabili collegati verranno stornati e i chilometri dell'auto ricalcolati.`)) {
-        return;
-      }
+      const ok = await this.openConfirm({
+        title: `Elimina Viaggio #${t.id}`,
+        message: `Eliminare definitivamente il viaggio (${t.start_odometer} → ${t.end_odometer ?? "..."} km)? I movimenti contabili collegati verranno stornati e i chilometri del veicolo ricalcolati.`,
+        confirmLabel: "Elimina viaggio",
+      });
+      if (!ok) return;
       this.busyActionKey = `trip:${t.id}`;
       try {
         await window.SCUApi.request("DELETE", `/api/trips/${t.id}`);
@@ -1844,9 +1965,12 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
 
     async deleteRefuel(r) {
       if (this.busyActionKey) return;
-      if (!confirm(`Eliminare il rifornimento #${r.id} (${r.amount_eur} € a ${r.odometer} km)?\nI cicli carburante e i saldi verranno ricalcolati.`)) {
-        return;
-      }
+      const ok = await this.openConfirm({
+        title: `Elimina Rifornimento #${r.id}`,
+        message: `Eliminare il rifornimento (${this.fmtEur(r.amount_eur)} a ${r.odometer} km)? I cicli carburante e i saldi verranno ricalcolati.`,
+        confirmLabel: "Elimina rifornimento",
+      });
+      if (!ok) return;
       this.busyActionKey = `refuel:${r.id}`;
       try {
         await window.SCUApi.request("DELETE", `/api/refuels/${r.id}`);
@@ -1861,9 +1985,12 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
 
     async deleteIssue(iss) {
       if (this.busyActionKey) return;
-      if (!confirm(`Eliminare la segnalazione #${iss.id}?`)) {
-        return;
-      }
+      const ok = await this.openConfirm({
+        title: `Elimina Segnalazione #${iss.id}`,
+        message: "Eliminare definitivamente questa segnalazione dal registro?",
+        confirmLabel: "Elimina",
+      });
+      if (!ok) return;
       this.busyActionKey = `issue:${iss.id}`;
       try {
         await window.SCUApi.request("DELETE", `/api/issues/${iss.id}`);
@@ -2162,9 +2289,12 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
 
     async deleteOrArchiveVehicle(v) {
       if (this.busyActionKey) return;
-      if (!confirm(`Rimuovere il veicolo "${v.name}" (${v.plate})?\nSe ha viaggi o rifornimenti registrati verrà archiviato preservando lo storico.`)) {
-        return;
-      }
+      const ok = await this.openConfirm({
+        title: `Rimuovi "${v.name}"`,
+        message: `Rimuovere "${v.name}" (${v.plate})? Se ha viaggi o rifornimenti registrati verrà archiviato preservando lo storico.`,
+        confirmLabel: "Rimuovi veicolo",
+      });
+      if (!ok) return;
       this.busyActionKey = `veh:${v.id}`;
       try {
         const res = await window.SCUApi.request("DELETE", `/api/vehicles/${v.id}`);
@@ -2271,9 +2401,12 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
 
     async deleteOrArchiveBudget(b) {
       if (this.busyActionKey) return;
-      if (!confirm(`Rimuovere il profilo gruppo "${b.name}"? Se ha movimenti collegati verrà archiviato.`)) {
-        return;
-      }
+      const ok = await this.openConfirm({
+        title: `Rimuovi "${b.name}"`,
+        message: `Rimuovere il gruppo "${b.name}"? Se ha movimenti collegati verrà archiviato preservando i dati contabili.`,
+        confirmLabel: "Rimuovi gruppo",
+      });
+      if (!ok) return;
       this.busyActionKey = `budget:${b.id}`;
       try {
         const res = await window.SCUApi.request("DELETE", `/api/budgets/${b.id}`);
