@@ -113,6 +113,7 @@ class VehicleDocumentIn(BaseModel):
 
 class TripStartIn(BaseModel):
     vehicle_id: int
+    driver_id: int | None = None
     start_odometer: int = Field(ge=0)
     trip_type: TripType
     origin: str = Field(default="Sede", min_length=1, max_length=200)
@@ -121,6 +122,10 @@ class TripStartIn(BaseModel):
     start_photo_id: int | None = None
     budget_id: int | None = None
     notes: str | None = Field(default=None, max_length=2000)
+
+
+class TripDriverUpdateIn(BaseModel):
+    driver_id: int
 
 
 class TripStopIn(BaseModel):

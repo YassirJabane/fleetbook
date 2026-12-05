@@ -244,14 +244,19 @@
                         <strong x-text="at.vehicle_name"></strong>
                         <span class="plate-badge" x-text="at.vehicle_plate"></span>
                       </div>
-                      <div class="text-muted mt-1" style="font-size:12px;">
-                        Guidatore: <span x-text="at.driver_name"></span> • Avviato da <span x-text="tripDuration(at.started_at)"></span>
+                      <div class="text-muted mt-1 flex items-center gap-2 wrap" style="font-size:12px;">
+                        <span>Guidatore:</span>
+                        <select :aria-label="`Guidatore viaggio #${at.id}`" class="select" style="width:auto; padding:3px 8px; font-size:12px;" :disabled="busyActionKey !== null" :value="at.driver_id ? String(at.driver_id) : ''" @change="changeTripDriver(at, $event.target.value)">
+                          <option value="">Seleziona...</option>
+                          <template x-for="u in activeUsers" :key="u.id"><option :value="String(u.id)" x-text="u.full_name"></option></template>
+                        </select>
+                        <span>• Avviato da <span x-text="tripDuration(at.started_at)"></span></span>
                       </div>
                     </div>
-                    <div class="flex gap-2 wrap" x-show="at.driver_id === user.id || isAdmin">
+                    <div class="flex gap-2 wrap">
                       <button type="button" class="btn btn-sm btn-primary" @click="openStopTripModal(at)"><span x-html="icon('route', 14)"></span><span>Tappa / Cambio passeggeri</span></button>
                       <button type="button" class="btn btn-sm btn-warning" @click="openEndTripModal(at)">Termina viaggio</button>
-                      <button type="button" class="btn btn-sm" @click="openCancelTripModal(at)">Annulla</button>
+                      <button type="button" class="btn btn-sm" x-show="at.driver_id === user.id || isAdmin" @click="openCancelTripModal(at)">Annulla</button>
                     </div>
                   </div>
                   <template x-for="seg in at.segments.filter(s => s.status==='ACTIVE')" :key="seg.id">
@@ -542,7 +547,7 @@
               <select id="trip-filter-type" class="select" x-model="tripFilters.trip_type" @change="loadTrips()">
                 <option value="">Tutte</option>
                 <option value="WORK">Lavoro</option>
-                <option value="PERSONAL">Personale</option>
+                <option value="PERSONAL">Svago</option>
                 <option value="UNATTRIBUTED">Non attribuito</option>
               </select>
             </div>
@@ -566,18 +571,28 @@
                       <span class="badge badge-warning">Gap non attribuito</span>
                     </template>
                   </div>
-                  <div class="card-sub">
-                    Guidatore: <strong x-text="t.driver_name"></strong> • Inizio: <span x-text="fmtDate(t.started_at)"></span>
+                  <div class="card-sub flex items-center gap-2 wrap">
+                    <span>Guidatore:</span>
+                    <template x-if="t.status!=='CANCELLED' && !t.is_placeholder">
+                      <select :aria-label="`Guidatore viaggio #${t.id}`" class="select" style="width:auto; padding:3px 8px; font-size:12px;" :disabled="busyActionKey !== null" :value="t.driver_id ? String(t.driver_id) : ''" @change="changeTripDriver(t, $event.target.value)">
+                        <option value="">Seleziona...</option>
+                        <template x-for="u in activeUsers" :key="u.id"><option :value="String(u.id)" x-text="u.full_name"></option></template>
+                      </select>
+                    </template>
+                    <template x-if="t.status==='CANCELLED' || t.is_placeholder">
+                      <strong x-text="t.driver_name"></strong>
+                    </template>
+                    <span>• Inizio: <span x-text="fmtDate(t.started_at)"></span></span>
                     <span x-show="t.ended_at"> • Fine: <span x-text="fmtDate(t.ended_at)"></span></span>
-                    • Km: <strong class="tabular" x-text="t.start_odometer"></strong> → <strong class="tabular" x-text="t.end_odometer ?? '...'"></strong>
+                    <span>• Km: <strong class="tabular" x-text="t.start_odometer"></strong> → <strong class="tabular" x-text="t.end_odometer ?? '...'"></strong></span>
                     <span class="tabular" x-show="t.total_km !== null" x-text="` (${t.total_km} km)`"></span>
                   </div>
                 </div>
                 <div class="flex gap-2 wrap">
                   <button type="button" class="btn btn-sm" x-show="t.start_photo_id" @click="viewPhoto(t.start_photo_id)">Foto inizio</button>
                   <button type="button" class="btn btn-sm" x-show="t.end_photo_id" @click="viewPhoto(t.end_photo_id)">Foto fine</button>
-                  <button type="button" class="btn btn-sm btn-primary" x-show="t.status==='ACTIVE' && (t.driver_id===user.id || isAdmin)" @click="openStopTripModal(t)">Tappa / Cambio</button>
-                  <button type="button" class="btn btn-sm btn-warning" x-show="t.status==='ACTIVE' && (t.driver_id===user.id || isAdmin)" @click="openEndTripModal(t)">Termina</button>
+                  <button type="button" class="btn btn-sm btn-primary" x-show="t.status==='ACTIVE'" @click="openStopTripModal(t)">Tappa / Cambio</button>
+                  <button type="button" class="btn btn-sm btn-warning" x-show="t.status==='ACTIVE'" @click="openEndTripModal(t)">Termina</button>
                   <button type="button" class="btn btn-sm btn-danger" x-show="t.status==='ACTIVE' && isAdmin" @click="openForceCloseModal(t)">Chiusura Admin</button>
                   <button type="button" class="btn btn-sm" x-show="t.status!=='ACTIVE' && t.status!=='CANCELLED' && !t.is_placeholder && (t.driver_id===user.id || isAdmin)" @click="openEditTripModal(t)"><span x-html="icon('edit', 13)"></span><span>Modifica</span></button>
                   <button type="button" class="btn btn-sm" x-show="t.status!=='CANCELLED' && (t.driver_id===user.id || isAdmin)" @click="openCancelTripModal(t)">Annulla</button>
@@ -1612,15 +1627,23 @@
             <div class="card-header"><h3 class="card-title">Inizia Nuovo Viaggio</h3><button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button></div>
             <div class="form-grid">
               <div class="field">
+                <label class="label">Guidatore (non automatico)</label>
+                <select class="select" required x-model="startForm.driver_id" @change="onStartDriverChange()">
+                  <option value="">-- Seleziona chi guida --</option>
+                  <template x-for="u in activeUsers" :key="u.id"><option :value="u.id" x-text="u.full_name"></option></template>
+                </select>
+              </div>
+              <div class="field">
                 <label class="label">Chilometraggio attuale cruscotto</label>
                 <input class="input" type="number" min="0" required x-model="startForm.start_odometer" />
               </div>
-              <div class="field">
-                <label class="label">Tipologia</label>
-                <select class="select" x-model="startForm.trip_type">
-                  <option value="WORK">Lavoro / Progetto</option>
-                  <option value="PERSONAL">Tempo libero (Personale)</option>
-                </select>
+              <div class="field field-full">
+                <label class="label">Modalità viaggio</label>
+                <div class="trip-type-slider" :class="{'is-personal': startForm.trip_type==='PERSONAL'}" role="radiogroup" aria-label="Modalità viaggio">
+                  <div class="trip-type-thumb" aria-hidden="true"></div>
+                  <button type="button" class="trip-type-opt" :class="{active: startForm.trip_type==='WORK'}" :aria-checked="startForm.trip_type==='WORK'" @click="startForm.trip_type='WORK'">Lavoro</button>
+                  <button type="button" class="trip-type-opt" :class="{active: startForm.trip_type==='PERSONAL'}" :aria-checked="startForm.trip_type==='PERSONAL'" @click="startForm.trip_type='PERSONAL'">Svago</button>
+                </div>
               </div>
               <div class="field">
                 <label class="label">Partenza</label>
@@ -1632,13 +1655,13 @@
               </div>
               <div class="field field-full">
                 <label class="label">Occupanti (segmento 1)</label>
-                <div class="hint mb-2">Guidatore: <strong x-text="user.full_name"></strong> (incluso automaticamente). Seleziona eventuali passeggeri (anche di altri gruppi):</div>
+                <div class="hint mb-2">Guidatore selezionato: <strong x-text="userNameById(startForm.driver_id)"></strong>. Seleziona manualmente eventuali passeggeri (anche di altri gruppi):</div>
                 <div class="flex gap-2 wrap">
-                  <template x-for="u in sortedPassengersFor(user.id)" :key="u.id">
+                  <template x-for="u in sortedPassengersFor(startForm.driver_id)" :key="u.id">
                     <button type="button" class="pax-chip" :class="{selected: startForm.passenger_ids.includes(u.id)}" :aria-pressed="startForm.passenger_ids.includes(u.id)" @click="togglePax(startForm.passenger_ids, u.id)" x-text="u.full_name + (!isMemberOfActiveGroup(u.id) ? ' (altro gruppo)' : '')"></button>
                   </template>
                 </div>
-                <div class="hint mt-1" x-show="activeUsers.filter(x => x.id !== user.id).length === 0">Nessun altro volontario attivo registrato.</div>
+                <div class="hint mt-1" x-show="sortedPassengersFor(startForm.driver_id).length === 0">Nessun altro volontario attivo registrato.</div>
               </div>
               <div class="field field-full" x-show="budgets.length > 0">
                 <label class="label">Profilo / Gruppo (opzionale)</label>
@@ -1686,11 +1709,12 @@
                 <input class="input" type="number" :min="stopTripTarget ? stopTripTarget.start_odometer : 0" required x-model="stopForm.current_odometer" />
               </div>
               <div class="field">
-                <label class="label">Tipologia segmento successivo</label>
-                <select class="select" x-model="stopForm.next_trip_type">
-                  <option value="WORK">Lavoro / Progetto</option>
-                  <option value="PERSONAL">Personale</option>
-                </select>
+                <label class="label">Modalità segmento successivo</label>
+                <div class="trip-type-slider" :class="{'is-personal': stopForm.next_trip_type==='PERSONAL'}" role="radiogroup" aria-label="Modalità segmento successivo">
+                  <div class="trip-type-thumb" aria-hidden="true"></div>
+                  <button type="button" class="trip-type-opt" :class="{active: stopForm.next_trip_type==='WORK'}" :aria-checked="stopForm.next_trip_type==='WORK'" @click="stopForm.next_trip_type='WORK'">Lavoro</button>
+                  <button type="button" class="trip-type-opt" :class="{active: stopForm.next_trip_type==='PERSONAL'}" :aria-checked="stopForm.next_trip_type==='PERSONAL'" @click="stopForm.next_trip_type='PERSONAL'">Svago</button>
+                </div>
               </div>
               <div class="field field-full">
                 <label class="label">Prossima destinazione</label>
@@ -1698,9 +1722,9 @@
               </div>
               <div class="field field-full">
                 <label class="label">Occupanti per il nuovo segmento</label>
-                <div class="hint mb-2">Guidatore: <strong x-text="stopTripTarget ? stopTripTarget.driver_name : user.full_name"></strong> (incluso automaticamente). Seleziona i passeggeri (anche di altri gruppi):</div>
+                <div class="hint mb-2">Guidatore: <strong x-text="stopTripTarget ? stopTripTarget.driver_name : 'Non attribuito'"></strong>. Seleziona manualmente i passeggeri (anche di altri gruppi):</div>
                 <div class="flex gap-2 wrap">
-                  <template x-for="u in sortedPassengersFor(stopTripTarget ? stopTripTarget.driver_id : user.id)" :key="u.id">
+                  <template x-for="u in sortedPassengersFor(stopTripTarget ? stopTripTarget.driver_id : null)" :key="u.id">
                     <button type="button" class="pax-chip" :class="{selected: stopForm.next_passenger_ids.includes(u.id)}" :aria-pressed="stopForm.next_passenger_ids.includes(u.id)" @click="togglePax(stopForm.next_passenger_ids, u.id)" x-text="u.full_name + (!isMemberOfActiveGroup(u.id) ? ' (altro gruppo)' : '')"></button>
                   </template>
                 </div>
@@ -1741,22 +1765,15 @@
                   </template>
                 </select>
               </div>
-              <template x-if="isAdmin">
-                <div class="field">
-                  <label class="label">Guidatore</label>
-                  <select class="select" required x-model="retroForm.driver_id" @change="onRetroDriverChange()">
-                    <template x-for="u in activeUsers" :key="u.id">
-                      <option :value="u.id" x-text="u.full_name"></option>
-                    </template>
-                  </select>
-                </div>
-              </template>
-              <template x-if="!isAdmin">
-                <div class="field">
-                  <label class="label">Guidatore</label>
-                  <input class="input" type="text" :value="user.full_name" disabled />
-                </div>
-              </template>
+              <div class="field">
+                <label class="label">Guidatore (non automatico)</label>
+                <select class="select" required x-model="retroForm.driver_id" @change="onRetroDriverChange()">
+                  <option value="">-- Seleziona chi ha guidato --</option>
+                  <template x-for="u in activeUsers" :key="u.id">
+                    <option :value="u.id" x-text="u.full_name"></option>
+                  </template>
+                </select>
+              </div>
               <div class="field">
                 <label class="label">Data/ora inizio</label>
                 <input class="input" type="datetime-local" required x-model="retroForm.started_at" />
@@ -1782,11 +1799,12 @@
                     </div>
                     <div class="form-grid">
                       <div class="field">
-                        <label class="label">Tipologia</label>
-                        <select class="select" x-model="seg.trip_type">
-                          <option value="WORK">Lavoro / Progetto</option>
-                          <option value="PERSONAL">Personale</option>
-                        </select>
+                        <label class="label">Modalità</label>
+                        <div class="trip-type-slider" :class="{'is-personal': seg.trip_type==='PERSONAL'}" role="radiogroup" aria-label="Modalità segmento">
+                          <div class="trip-type-thumb" aria-hidden="true"></div>
+                          <button type="button" class="trip-type-opt" :class="{active: seg.trip_type==='WORK'}" :aria-checked="seg.trip_type==='WORK'" @click="seg.trip_type='WORK'">Lavoro</button>
+                          <button type="button" class="trip-type-opt" :class="{active: seg.trip_type==='PERSONAL'}" :aria-checked="seg.trip_type==='PERSONAL'" @click="seg.trip_type='PERSONAL'">Svago</button>
+                        </div>
                       </div>
                       <div class="field">
                         <label class="label">Partenza</label>
@@ -1860,20 +1878,13 @@
                 <label class="label">Veicolo</label>
                 <input class="input" type="text" :value="editTripForm.vehicle_label" disabled />
               </div>
-              <template x-if="isAdmin">
-                <div class="field">
-                  <label class="label">Guidatore</label>
-                  <select class="select" required x-model="editTripForm.driver_id" @change="onEditTripDriverChange()">
-                    <template x-for="u in activeUsers" :key="u.id"><option :value="u.id" x-text="u.full_name"></option></template>
-                  </select>
-                </div>
-              </template>
-              <template x-if="!isAdmin">
-                <div class="field">
-                  <label class="label">Guidatore</label>
-                  <input class="input" type="text" :value="userNameById(editTripForm.driver_id)" disabled />
-                </div>
-              </template>
+              <div class="field">
+                <label class="label">Guidatore</label>
+                <select class="select" required x-model="editTripForm.driver_id" @change="onEditTripDriverChange()">
+                  <option value="">-- Seleziona guidatore --</option>
+                  <template x-for="u in activeUsers" :key="u.id"><option :value="u.id" x-text="u.full_name"></option></template>
+                </select>
+              </div>
               <div class="field">
                 <label class="label">Data/ora inizio</label>
                 <input class="input" type="datetime-local" required x-model="editTripForm.started_at" />
@@ -1899,11 +1910,12 @@
                     </div>
                     <div class="form-grid">
                       <div class="field">
-                        <label class="label">Tipologia</label>
-                        <select class="select" x-model="seg.trip_type">
-                          <option value="WORK">Lavoro / Progetto</option>
-                          <option value="PERSONAL">Personale</option>
-                        </select>
+                        <label class="label">Modalità</label>
+                        <div class="trip-type-slider" :class="{'is-personal': seg.trip_type==='PERSONAL'}" role="radiogroup" aria-label="Modalità segmento">
+                          <div class="trip-type-thumb" aria-hidden="true"></div>
+                          <button type="button" class="trip-type-opt" :class="{active: seg.trip_type==='WORK'}" :aria-checked="seg.trip_type==='WORK'" @click="seg.trip_type='WORK'">Lavoro</button>
+                          <button type="button" class="trip-type-opt" :class="{active: seg.trip_type==='PERSONAL'}" :aria-checked="seg.trip_type==='PERSONAL'" @click="seg.trip_type='PERSONAL'">Svago</button>
+                        </div>
                       </div>
                       <div class="field">
                         <label class="label">Partenza</label>
@@ -2383,7 +2395,14 @@
               <template x-if="!reconstructForm.dismiss">
                 <div class="field field-full form-grid">
                   <div class="field"><label class="label">Guidatore effettivo</label><select class="select" x-model="reconstructForm.driver_id"><template x-for="u in activeUsers" :key="u.id"><option :value="u.id" x-text="u.full_name"></option></template></select></div>
-                  <div class="field"><label class="label">Tipologia</label><select class="select" x-model="reconstructForm.trip_type"><option value="WORK">Lavoro</option><option value="PERSONAL">Personale</option></select></div>
+                  <div class="field">
+                    <label class="label">Modalità</label>
+                    <div class="trip-type-slider" :class="{'is-personal': reconstructForm.trip_type==='PERSONAL'}" role="radiogroup" aria-label="Modalità ricostruzione">
+                      <div class="trip-type-thumb" aria-hidden="true"></div>
+                      <button type="button" class="trip-type-opt" :class="{active: reconstructForm.trip_type==='WORK'}" :aria-checked="reconstructForm.trip_type==='WORK'" @click="reconstructForm.trip_type='WORK'">Lavoro</button>
+                      <button type="button" class="trip-type-opt" :class="{active: reconstructForm.trip_type==='PERSONAL'}" :aria-checked="reconstructForm.trip_type==='PERSONAL'" @click="reconstructForm.trip_type='PERSONAL'">Svago</button>
+                    </div>
+                  </div>
                   <div class="field field-full"><label class="label">Destinazione</label><input class="input" type="text" x-model="reconstructForm.destination" /></div>
                 </div>
               </template>
@@ -2459,11 +2478,11 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/vendor/chart.umd.min.js"></script>
-<script src="/static/js/icons.js?v=9"></script>
-<script src="/static/js/media.js?v=9"></script>
-<script src="/static/js/db.js?v=9"></script>
-<script src="/static/js/api.js?v=9"></script>
-<script src="/static/js/sync.js?v=9"></script>
-<script src="/static/js/app.js?v=9"></script>
+<script src="/static/js/icons.js?v=10"></script>
+<script src="/static/js/media.js?v=10"></script>
+<script src="/static/js/db.js?v=10"></script>
+<script src="/static/js/api.js?v=10"></script>
+<script src="/static/js/sync.js?v=10"></script>
+<script src="/static/js/app.js?v=10"></script>
 <script defer src="/static/js/vendor/alpine.min.js"></script>
 {% endblock %}

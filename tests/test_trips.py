@@ -238,26 +238,7 @@ def test_retroactive_trip_multistop_overlap_and_permissions(client: TestClient, 
         headers=headers_for("admin@example.com"),
     ).status_code == 201
 
-    # Volontario non può inserire viaggio a posteriori impostando un altro guidatore -> 403
-    r_forbidden = client.post(
-        "/api/trips/retroactive",
-        json={
-            "vehicle_id": v1.id,
-            "driver_id": vol_b.id,
-            "segments": [
-                {
-                    "trip_type": "WORK",
-                    "origin": "Sede",
-                    "destination": "Comune",
-                    "start_odometer": 50000,
-                    "end_odometer": 50040,
-                }
-            ],
-        },
-        headers=headers_for("vol_a@example.com"),
-    )
-    assert r_forbidden.status_code == 403
-
+    # Sovrapposizione intervallo km bloccata anche se creata per altro utente -> 409
     # Admin inserisce viaggio a posteriori multi-segmento per vol_a (50.000 -> 50.100 -> 50.160)
     r_ok = client.post(
         "/api/trips/retroactive",
@@ -322,6 +303,29 @@ def test_retroactive_trip_multistop_overlap_and_permissions(client: TestClient, 
         headers=headers_for("vol_b@example.com"),
     )
     assert r_overlap.status_code == 409
+
+    # Volontario può inserire viaggio a posteriori impostando un altro guidatore (50.160 -> 50.190)
+    r_vol_other_drv = client.post(
+        "/api/trips/retroactive",
+        json={
+            "vehicle_id": v1.id,
+            "driver_id": vol_b.id,
+            "started_at": (t0 + timedelta(hours=6)).isoformat(),
+            "ended_at": (t0 + timedelta(hours=7)).isoformat(),
+            "segments": [
+                {
+                    "trip_type": "WORK",
+                    "origin": "Ente",
+                    "destination": "Sede",
+                    "start_odometer": 50160,
+                    "end_odometer": 50190,
+                }
+            ],
+        },
+        headers=headers_for("vol_a@example.com"),
+    )
+    assert r_vol_other_drv.status_code == 201
+    assert r_vol_other_drv.json()["trip"]["driver_id"] == vol_b.id
 
 
 def test_edit_and_delete_trip_recalculates_accounting_and_odometer(
@@ -504,5 +508,80 @@ def test_edit_and_delete_trip_recalculates_accounting_and_odometer(
     audits = client.get("/api/admin/audit-logs", headers=headers_for("admin@example.com")).json()
     assert any(a["action"] == "TRIP_UPDATED" and a["entity_id"] == trip_id for a in audits)
     assert any(a["action"] == "TRIP_DELETED" and a["entity_id"] == trip_id for a in audits)
+
+
+def test_anyone_can_pick_and_change_trip_driver(client: TestClient, seeded_data):
+    v1 = seeded_data["v1"]
+    vol_b = seeded_data["vol_b"]
+    vol_c = seeded_data["vol_c"]
+
+    # Pieno iniziale a 50.000 km
+    assert client.post(
+        "/api/refuels",
+        json={"vehicle_id": v1.id, "odometer": 50000, "amount_eur": "40.00", "liters": "25.000", "refuel_type": "FULL"},
+        headers=headers_for("admin@example.com"),
+    ).status_code == 201
+
+    # 1. vol_a avvia un viaggio scegliendo esplicitamente vol_b come guidatore
+    r_start = client.post(
+        "/api/trips/start",
+        json={
+            "vehicle_id": v1.id,
+            "driver_id": vol_b.id,
+            "start_odometer": 50000,
+            "trip_type": "PERSONAL",
+            "destination": "Centro",
+            "passenger_ids": [],
+        },
+        headers=headers_for("vol_a@example.com"),
+    )
+    assert r_start.status_code == 201
+    trip = r_start.json()["trip"]
+    trip_id = trip["id"]
+    assert trip["driver_id"] == vol_b.id
+    assert trip["segments"][0]["driver_id"] == vol_b.id
+
+    # 2. vol_c (altro volontario) cambia il guidatore del viaggio attivo in vol_c
+    r_drv_active = client.patch(
+        f"/api/trips/{trip_id}/driver",
+        json={"driver_id": vol_c.id},
+        headers=headers_for("vol_c@example.com"),
+    )
+    assert r_drv_active.status_code == 200
+    assert r_drv_active.json()["trip"]["driver_id"] == vol_c.id
+    assert r_drv_active.json()["trip"]["segments"][0]["driver_id"] == vol_c.id
+
+    # 3. vol_a chiude il viaggio (anche se il guidatore è vol_c)
+    r_end = client.post(
+        f"/api/trips/{trip_id}/end",
+        json={"end_odometer": 50100},
+        headers=headers_for("vol_a@example.com"),
+    )
+    assert r_end.status_code == 200
+    assert r_end.json()["trip"]["status"] == "COMPLETED"
+
+    # Consolida ciclo Full-to-Full: 50.000 -> 50.200 (40.00 EUR / 200 km = 0.20 EUR/km -> 20.00 EUR per 100 km)
+    assert client.post(
+        "/api/refuels",
+        json={"vehicle_id": v1.id, "odometer": 50200, "amount_eur": "40.00", "liters": "20.000", "refuel_type": "FULL"},
+        headers=headers_for("admin@example.com"),
+    ).status_code == 201
+
+    sum_c_before = client.get("/api/accounting/my-summary", headers=headers_for("vol_c@example.com")).json()
+    assert Decimal(str(sum_c_before["personal_consumed"])) == Decimal("20.00")
+
+    # 4. vol_b sposta il guidatore del viaggio concluso su se stesso via PATCH /api/trips/{id} -> ricalcola ledger!
+    r_drv_done = client.patch(
+        f"/api/trips/{trip_id}",
+        json={"driver_id": vol_b.id},
+        headers=headers_for("vol_b@example.com"),
+    )
+    assert r_drv_done.status_code == 200
+    assert r_drv_done.json()["trip"]["driver_id"] == vol_b.id
+
+    sum_c_after = client.get("/api/accounting/my-summary", headers=headers_for("vol_c@example.com")).json()
+    sum_b_after = client.get("/api/accounting/my-summary", headers=headers_for("vol_b@example.com")).json()
+    assert Decimal(str(sum_c_after["personal_consumed"])) == Decimal("0.00")
+    assert Decimal(str(sum_b_after["personal_consumed"])) == Decimal("20.00")
 
 

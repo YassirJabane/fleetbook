@@ -49,6 +49,7 @@ def start_trip(
     *,
     vehicle_id: int,
     driver: User,
+    actor: User | None = None,
     start_odometer: int,
     trip_type: TripType,
     destination: str,
@@ -58,6 +59,7 @@ def start_trip(
     budget_id: int | None = None,
     notes: str | None = None,
 ) -> tuple[Trip, OdometerAnomaly | None]:
+    eff_actor = actor or driver
     if trip_type == TripType.UNATTRIBUTED:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -136,7 +138,7 @@ def start_trip(
 
         anomaly = OdometerAnomaly(
             vehicle_id=vehicle_id,
-            reported_by_id=driver.id,
+            reported_by_id=eff_actor.id,
             expected_odometer=vehicle.current_odometer,
             actual_odometer=start_odometer,
             gap_km=gap_km,
@@ -156,7 +158,7 @@ def start_trip(
                     f"({vehicle.current_odometer} -> {start_odometer} km)"
                 ),
                 odometer=start_odometer,
-                user_id=driver.id,
+                user_id=eff_actor.id,
             )
         )
         create_notification(
@@ -220,19 +222,20 @@ def start_trip(
         VehicleEvent(
             vehicle_id=vehicle_id,
             event_type="TRIP_STARTED",
-            description=f"Viaggio #{trip.id} avviato da {driver.full_name} verso {destination.strip()}",
+            description=f"Viaggio #{trip.id} avviato (guidatore {driver.full_name}) verso {destination.strip()}",
             odometer=start_odometer,
-            user_id=driver.id,
+            user_id=eff_actor.id,
         )
     )
     log_audit(
         db,
-        user_id=driver.id,
+        user_id=eff_actor.id,
         action="TRIP_STARTED",
         entity_type="trip",
         entity_id=trip.id,
         after={
             "vehicle_id": vehicle_id,
+            "driver_id": driver.id,
             "start_odometer": start_odometer,
             "trip_type": trip_type.value,
             "destination": destination.strip(),
@@ -277,8 +280,6 @@ def add_intermediate_stop(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Viaggio non trovato")
     if trip.status != TripStatus.ACTIVE:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Il viaggio non è attivo")
-    if trip.driver_id != actor.id and actor.role.value != "admin":
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Solo il guidatore o un admin può registrare una tappa")
 
     active_seg = db.scalar(
         select(TripSegment).where(TripSegment.trip_id == trip.id, TripSegment.status == SegmentStatus.ACTIVE)
@@ -366,8 +367,6 @@ def end_trip(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Viaggio non trovato")
     if trip.status != TripStatus.ACTIVE:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Il viaggio è già terminato o annullato")
-    if trip.driver_id != actor.id and actor.role.value != "admin":
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Solo il guidatore o un admin può terminare il viaggio")
 
     active_seg = db.scalar(
         select(TripSegment).where(TripSegment.trip_id == trip.id, TripSegment.status == SegmentStatus.ACTIVE)
@@ -967,6 +966,59 @@ def _unlink_trip_accounting_fks(db: Session, trip_id: int, segment_ids: list[int
     db.flush()
 
 
+def change_trip_driver(
+    db: Session,
+    *,
+    trip_id: int,
+    actor: User,
+    driver_id: int,
+) -> Trip:
+    """Consente a qualsiasi utente autenticato di aggiornare il guidatore di un viaggio."""
+    begin_immediate(db)
+    trip = db.get(Trip, trip_id)
+    if not trip:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Viaggio non trovato")
+    if trip.status == TripStatus.CANCELLED:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Impossibile modificare un viaggio annullato")
+    if trip.is_placeholder:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Usa la ricostruzione anomalie per i gap non attribuiti")
+
+    new_driver = db.get(User, driver_id)
+    if not new_driver or not new_driver.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Guidatore selezionato non valido o disattivato",
+        )
+
+    old_driver_id = trip.driver_id
+    if old_driver_id == new_driver.id:
+        return trip
+
+    trip.driver_id = new_driver.id
+    for s in trip.segments:
+        s.driver_id = new_driver.id
+        for p in list(s.passengers):
+            if p.user_id == new_driver.id:
+                db.delete(p)
+    db.flush()
+
+    if trip.status != TripStatus.ACTIVE:
+        fuel_engine.recalculate_vehicle_cycles(db, trip.vehicle_id, actor_id=actor.id)
+
+    log_audit(
+        db,
+        user_id=actor.id,
+        action="TRIP_DRIVER_CHANGED",
+        entity_type="trip",
+        entity_id=trip.id,
+        before={"driver_id": old_driver_id},
+        after={"driver_id": new_driver.id},
+    )
+    db.commit()
+    db.refresh(trip)
+    return trip
+
+
 def update_trip(
     db: Session,
     *,
@@ -985,7 +1037,22 @@ def update_trip(
     """
     Modifica un viaggio concluso (tratte, destinazione, tipologia, guidatore, passeggeri,
     profilo/budget, chilometri, date, note, foto) ricalcolando odometro, cicli e ledger.
+    La sola variazione del guidatore è consentita a tutti gli utenti autenticati anche su viaggi attivi.
     """
+    only_driver_change = (
+        driver_id is not None
+        and started_at is None
+        and ended_at is None
+        and notes is None
+        and start_photo_id is None
+        and end_photo_id is None
+        and not clear_start_photo
+        and not clear_end_photo
+        and segments_data is None
+    )
+    if only_driver_change and driver_id is not None:
+        return change_trip_driver(db, trip_id=trip_id, actor=actor, driver_id=driver_id)
+
     begin_immediate(db)
     trip = db.get(Trip, trip_id)
     if not trip:
@@ -1001,8 +1068,6 @@ def update_trip(
 
     new_driver_id = trip.driver_id
     if driver_id is not None and driver_id != trip.driver_id:
-        if actor.role.value != "admin":
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Solo un admin può cambiare il guidatore del viaggio")
         new_driver = db.get(User, driver_id)
         if not new_driver or not new_driver.is_active:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Guidatore selezionato non valido o disattivato")

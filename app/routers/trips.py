@@ -15,6 +15,7 @@ from app.models.vehicle import Vehicle
 from app.schemas.common import (
     AnomalyReconstructIn,
     TripCancelIn,
+    TripDriverUpdateIn,
     TripEndIn,
     TripForceCloseIn,
     TripRetroactiveIn,
@@ -189,10 +190,21 @@ def api_start_trip(
     if cached is not None:
         return cached
 
+    driver = current_user
+    if payload.driver_id is not None and payload.driver_id != current_user.id:
+        target_driver = db.get(User, payload.driver_id)
+        if not target_driver or not target_driver.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Guidatore selezionato non valido o disattivato",
+            )
+        driver = target_driver
+
     trip, anomaly = trip_engine.start_trip(
         db,
         vehicle_id=payload.vehicle_id,
-        driver=current_user,
+        driver=driver,
+        actor=current_user,
         start_odometer=payload.start_odometer,
         trip_type=payload.trip_type,
         destination=payload.destination,
@@ -235,14 +247,14 @@ def api_create_retroactive_trip(
 
     driver = current_user
     if payload.driver_id is not None and payload.driver_id != current_user.id:
-        if current_user.role != UserRole.ADMIN:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Solo un amministratore può registrare un viaggio a posteriori per un altro guidatore",
-            )
         target_driver = db.get(User, payload.driver_id)
         if not target_driver:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Guidatore non trovato")
+        if not target_driver.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Guidatore selezionato disattivato",
+            )
         driver = target_driver
 
     trip, anomaly = trip_engine.create_retroactive_trip(
@@ -400,6 +412,22 @@ def api_reconstruct_anomaly(
         "status": anomaly.status.value,
         "resolution_notes": anomaly.resolution_notes,
     }
+
+
+@router.patch("/{trip_id}/driver")
+def api_change_trip_driver(
+    trip_id: int,
+    payload: TripDriverUpdateIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    trip = trip_engine.change_trip_driver(
+        db,
+        trip_id=trip_id,
+        actor=current_user,
+        driver_id=payload.driver_id,
+    )
+    return {"trip": serialize_trip(db, trip)}
 
 
 @router.patch("/{trip_id}")

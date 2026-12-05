@@ -67,11 +67,11 @@ window.scuApp = function(initialUser) {
     endTripTarget: null,
     photoFocusNotes: false,
 
-    startForm: { vehicle_id: "", start_odometer: 0, trip_type: "WORK", origin: "Sede", destination: "", passenger_ids: [], budget_id: "", notes: "", photo: null },
+    startForm: { vehicle_id: "", driver_id: "", start_odometer: 0, trip_type: "WORK", origin: "Sede", destination: "", passenger_ids: [], budget_id: "", notes: "", photo: null },
     stopForm: { trip_id: null, current_odometer: 0, next_destination: "", next_trip_type: "WORK", next_passenger_ids: [], budget_id: "", notes: "", photo: null },
     endForm: { trip_id: null, end_odometer: 0, notes: "", report_issue: false, issue_category: "OTHER", issue_priority: "MEDIUM", issue_description: "", photo: null },
-    retroForm: { vehicle_id: "", driver_id: initialUser.id, started_at: "", ended_at: "", notes: "", start_photo: null, end_photo: null, segments: [] },
-    editTripForm: { id: null, vehicle_id: "", vehicle_label: "", driver_id: initialUser.id, started_at: "", ended_at: "", notes: "", start_photo: null, end_photo: null, clear_start_photo: false, clear_end_photo: false, has_start_photo: false, has_end_photo: false, segments: [] },
+    retroForm: { vehicle_id: "", driver_id: "", started_at: "", ended_at: "", notes: "", start_photo: null, end_photo: null, segments: [] },
+    editTripForm: { id: null, vehicle_id: "", vehicle_label: "", driver_id: "", started_at: "", ended_at: "", notes: "", start_photo: null, end_photo: null, clear_start_photo: false, clear_end_photo: false, has_start_photo: false, has_end_photo: false, segments: [] },
     cancelForm: { trip_id: null, reason: "" },
     forceCloseForm: { trip_id: null, end_odometer: 0, reason: "" },
     refuelForm: { vehicle_id: "", payer_id: initialUser.id, odometer: 0, amount_eur: "", liters: "", refuel_type: "FULL", budget_id: "", notes: "", photo: null },
@@ -220,7 +220,7 @@ window.scuApp = function(initialUser) {
     },
 
     tripTypeLabel(t) {
-      return { WORK: "Lavoro", PERSONAL: "Personale", UNATTRIBUTED: "Non attribuito" }[t] || t;
+      return { WORK: "Lavoro", PERSONAL: "Svago", UNATTRIBUTED: "Non attribuito" }[t] || t;
     },
 
     issueCategoryLabel(c) {
@@ -365,8 +365,8 @@ window.scuApp = function(initialUser) {
     },
 
     sortedPassengersFor(driverId) {
-      const dId = Number(driverId);
-      const list = (this.activeUsers || []).filter((x) => Number(x.id) !== dId);
+      const dId = driverId ? Number(driverId) : null;
+      const list = (this.activeUsers || []).filter((x) => dId === null || Number(x.id) !== dId);
       const ab = this.activeBudget;
       if (!ab || !Array.isArray(ab.member_ids) || ab.member_ids.length === 0) return list;
       const mset = new Set(ab.member_ids.map(Number));
@@ -720,8 +720,9 @@ window.scuApp = function(initialUser) {
     },
 
     userNameById(uid) {
+      if (!uid) return "Nessuno selezionato";
       const found = this.activeUsers.find((u) => Number(u.id) === Number(uid));
-      return found ? found.full_name : this.user.full_name;
+      return found ? found.full_name : "Nessuno selezionato";
     },
 
     toLocalInputDT(d = new Date()) {
@@ -747,6 +748,7 @@ window.scuApp = function(initialUser) {
     openStartTripModal(vehicle) {
       this.startForm = {
         vehicle_id: vehicle.id,
+        driver_id: "",
         start_odometer: vehicle.current_odometer,
         trip_type: "WORK",
         origin: "Sede",
@@ -759,12 +761,18 @@ window.scuApp = function(initialUser) {
       this.modal = "startTrip";
     },
 
+    onStartDriverChange() {
+      const drvId = Number(this.startForm.driver_id);
+      if (!drvId) return;
+      this.startForm.passenger_ids = (this.startForm.passenger_ids || []).filter((id) => Number(id) !== drvId);
+    },
+
     openStopTripModal(trip) {
       const seg = trip.segments[trip.segments.length - 1];
       this.stopTripTarget = {
         id: trip.id,
-        driver_id: trip.driver_id || this.user.id,
-        driver_name: trip.driver_name || this.user.full_name,
+        driver_id: trip.driver_id || "",
+        driver_name: trip.driver_name || "Non attribuito",
         origin: seg ? seg.origin : "",
         destination: seg ? seg.destination : "",
         start_odometer: seg ? Number(seg.start_odometer) : Number(trip.start_odometer),
@@ -774,7 +782,7 @@ window.scuApp = function(initialUser) {
         current_odometer: seg ? seg.start_odometer : trip.start_odometer,
         next_destination: "",
         next_trip_type: seg ? seg.trip_type : "WORK",
-        next_passenger_ids: seg ? [...seg.passenger_ids] : [],
+        next_passenger_ids: [],
         budget_id: seg && seg.budget_id ? String(seg.budget_id) : (this.activeBudgetId ? String(this.activeBudgetId) : ""),
         notes: "",
         photo: null,
@@ -812,7 +820,7 @@ window.scuApp = function(initialUser) {
       const nowStr = this.toLocalInputDT(new Date());
       this.retroForm = {
         vehicle_id: v ? v.id : "",
-        driver_id: this.user.id,
+        driver_id: "",
         started_at: nowStr,
         ended_at: nowStr,
         notes: "",
@@ -843,6 +851,7 @@ window.scuApp = function(initialUser) {
 
     onRetroDriverChange() {
       const drvId = Number(this.retroForm.driver_id);
+      if (!drvId) return;
       this.retroForm.segments.forEach((seg) => {
         seg.passenger_ids = seg.passenger_ids.filter((id) => Number(id) !== drvId);
       });
@@ -857,7 +866,7 @@ window.scuApp = function(initialUser) {
         destination: "",
         start_odometer: nextStart,
         end_odometer: nextStart,
-        passenger_ids: prev ? [...prev.passenger_ids] : [],
+        passenger_ids: [],
         budget_id: prev ? prev.budget_id : (this.activeBudgetId ? String(this.activeBudgetId) : ""),
       });
     },
@@ -889,7 +898,7 @@ window.scuApp = function(initialUser) {
         id: t.id,
         vehicle_id: t.vehicle_id,
         vehicle_label: `${t.vehicle_name} (${t.vehicle_plate})`,
-        driver_id: t.driver_id || this.user.id,
+        driver_id: t.driver_id ? String(t.driver_id) : "",
         started_at: this.isoToLocalInputDT(t.started_at),
         ended_at: this.isoToLocalInputDT(t.ended_at || t.started_at),
         notes: t.notes || "",
@@ -922,7 +931,7 @@ window.scuApp = function(initialUser) {
         destination: "",
         start_odometer: nextStart,
         end_odometer: nextStart,
-        passenger_ids: prev ? [...prev.passenger_ids] : [],
+        passenger_ids: [],
         budget_id: prev ? prev.budget_id : (this.activeBudgetId ? String(this.activeBudgetId) : ""),
         notes: "",
       });
@@ -935,6 +944,7 @@ window.scuApp = function(initialUser) {
 
     onEditTripDriverChange() {
       const drvId = Number(this.editTripForm.driver_id);
+      if (!drvId) return;
       this.editTripForm.segments.forEach((seg) => {
         seg.passenger_ids = (seg.passenger_ids || []).filter((id) => Number(id) !== drvId);
       });
@@ -1023,7 +1033,7 @@ window.scuApp = function(initialUser) {
             period_end: "",
             alert_threshold_pct: 80,
             auto_track_work_costs: false,
-            auto_track_members_personal: true,
+            auto_track_members_personal: false,
             member_ids: [],
             notes: "",
           };
@@ -1130,7 +1140,7 @@ window.scuApp = function(initialUser) {
             full_name: "",
             email: "",
             role: "volunteer",
-            budget_ids: this.activeBudgetId ? [Number(this.activeBudgetId)] : [],
+            budget_ids: [],
           };
       this.modal = "user";
     },
@@ -1316,11 +1326,32 @@ window.scuApp = function(initialUser) {
     },
 
     // --- Azioni ---
+    async changeTripDriver(trip, newDriverId) {
+      if (this.busyActionKey || !newDriverId) return;
+      const nextId = Number(newDriverId);
+      if (trip.driver_id && Number(trip.driver_id) === nextId) return;
+      this.busyActionKey = `tripDriver:${trip.id}`;
+      try {
+        await window.SCUApi.request("PATCH", `/api/trips/${trip.id}/driver`, { driver_id: nextId });
+        this.toast(`Guidatore aggiornato: ${this.userNameById(nextId)}`, "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.busyActionKey = null;
+      }
+    },
+
     async submitStartTrip() {
+      if (!this.startForm.driver_id) {
+        this.toast("Seleziona chi guida prima di avviare il viaggio", "warning");
+        return;
+      }
       this.submitting = true;
       try {
         const payload = {
           vehicle_id: Number(this.startForm.vehicle_id),
+          driver_id: Number(this.startForm.driver_id),
           start_odometer: Number(this.startForm.start_odometer),
           trip_type: this.startForm.trip_type,
           origin: this.startForm.origin || "Sede",
@@ -1438,11 +1469,15 @@ window.scuApp = function(initialUser) {
     },
 
     async submitRetroTrip() {
+      if (!this.retroForm.driver_id) {
+        this.toast("Seleziona il guidatore del viaggio", "warning");
+        return;
+      }
       this.submitting = true;
       try {
         const payload = {
           vehicle_id: Number(this.retroForm.vehicle_id),
-          driver_id: this.isAdmin ? Number(this.retroForm.driver_id) : null,
+          driver_id: Number(this.retroForm.driver_id),
           started_at: this.retroForm.started_at ? new Date(this.retroForm.started_at).toISOString() : null,
           ended_at: this.retroForm.ended_at ? new Date(this.retroForm.ended_at).toISOString() : null,
           notes: this.retroForm.notes || null,
@@ -1515,7 +1550,7 @@ window.scuApp = function(initialUser) {
       this.submitting = true;
       try {
         const payload = {
-          driver_id: this.isAdmin ? Number(this.editTripForm.driver_id) : null,
+          driver_id: this.editTripForm.driver_id ? Number(this.editTripForm.driver_id) : null,
           started_at: this.editTripForm.started_at ? new Date(this.editTripForm.started_at).toISOString() : null,
           ended_at: this.editTripForm.ended_at ? new Date(this.editTripForm.ended_at).toISOString() : null,
           notes: this.editTripForm.notes,
