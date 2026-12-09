@@ -38,6 +38,9 @@ class Vehicle(Base):
     )
     insurance_expiry: Mapped[date | None] = mapped_column(Date, nullable=True)
     inspection_expiry: Mapped[date | None] = mapped_column(Date, nullable=True)
+    rental_start_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    rental_daily_km_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rental_start_odometer: Mapped[int | None] = mapped_column(Integer, nullable=True)
     budget_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("budgets.id", ondelete="SET NULL"), nullable=True, index=True
     )

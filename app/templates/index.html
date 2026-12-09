@@ -306,6 +306,7 @@
                       <span class="plate-badge" x-text="v.plate"></span>
                       <span class="badge badge-info" x-show="vehicleGroupLabel(v)" x-text="vehicleGroupLabel(v)"></span>
                       <span class="badge badge-neutral" x-show="!vehicleGroupLabel(v) && activeBudget">Non assegnato</span>
+                      <span class="badge tabular" x-show="v.rental_km" :class="v.rental_km ? rentalChipBadge(v.rental_km).cls : ''" :title="v.rental_km ? rentalChipBadge(v.rental_km).title : ''" x-text="v.rental_km ? rentalChipBadge(v.rental_km).text : ''"></span>
                     </div>
                     <div class="card-sub" x-text="`${v.make} ${v.model}`"></div>
                   </div>
@@ -459,6 +460,7 @@
                     <span class="plate-badge" x-text="v.plate"></span>
                     <span class="badge badge-info" x-show="vehicleGroupLabel(v)" x-text="vehicleGroupLabel(v)"></span>
                     <span class="badge badge-neutral" x-show="!vehicleGroupLabel(v)">Condiviso (nessun gruppo)</span>
+                    <span class="badge tabular" x-show="v.rental_km" :class="v.rental_km ? rentalChipBadge(v.rental_km).cls : ''" :title="v.rental_km ? rentalChipBadge(v.rental_km).title : ''" x-text="v.rental_km ? rentalChipBadge(v.rental_km).text : ''"></span>
                   </div>
                   <div class="card-sub" x-text="`${v.make} ${v.model}`"></div>
                 </div>
@@ -469,6 +471,13 @@
               </div>
               <div class="stack-sm text-md">
                 <div>Chilometraggio attuale: <strong class="tabular" x-text="v.current_odometer.toLocaleString('it-IT') + ' km'"></strong></div>
+                <template x-if="v.rental_km">
+                  <div class="tabular">
+                    Contratto rent: dal <strong x-text="fmtShortIsoDate(v.rental_km.rental_start_date)"></strong> •
+                    <strong x-text="`${Number(v.rental_km.daily_km_limit).toLocaleString('it-IT')} km/g`"></strong> •
+                    percorsi <strong x-text="`${Number(v.rental_km.driven_km).toLocaleString('it-IT')} / ${Number(v.rental_km.allowed_km).toLocaleString('it-IT')} km`"></strong>
+                  </div>
+                </template>
                 <div>Assicurazione: <strong x-text="v.insurance_expiry || 'Non impostata'"></strong></div>
                 <div>Revisione: <strong x-text="v.inspection_expiry || 'Non impostata'"></strong></div>
                 <div class="text-muted" x-show="v.notes" x-text="v.notes"></div>
@@ -2708,6 +2717,13 @@
               <div class="field"><label class="label">Stato</label><select class="select" x-model="vehicleForm.status"><option value="AVAILABLE">Disponibile</option><option value="MAINTENANCE">Manutenzione</option><option value="UNAVAILABLE">Non disponibile</option></select></div>
               <div class="field"><label class="label">Scadenza Assicurazione</label><input class="input" type="date" x-model="vehicleForm.insurance_expiry" /></div>
               <div class="field"><label class="label">Scadenza Revisione</label><input class="input" type="date" x-model="vehicleForm.inspection_expiry" /></div>
+              <div class="field"><label class="label">Data inizio rent (opz.)</label><input class="input" type="date" x-model="vehicleForm.rental_start_date" /></div>
+              <div class="field"><label class="label">Km giornalieri contratto (opz.)</label><input class="input" type="number" min="1" max="5000" placeholder="es. 100" x-model="vehicleForm.rental_daily_km_limit" /></div>
+              <div class="field field-full">
+                <label class="label">Km iniziali noleggio (opz.)</label>
+                <input class="input" type="number" min="0" placeholder="Auto dal 1° viaggio" x-model="vehicleForm.rental_start_odometer" />
+                <div class="hint">Se lasciato vuoto, i km iniziali vengono presi automaticamente dal primo viaggio dalla data di inizio rent.</div>
+              </div>
               <div class="field field-full" x-show="budgets.length > 0">
                 <label class="label">Account Gruppo proprietario (opzionale)</label>
                 <select class="select" x-model="vehicleForm.budget_id" x-effect="budgets.length; vehicleForm.budget_id; $nextTick(() => { $el.value = String(vehicleForm.budget_id || ''); })">
@@ -2734,6 +2750,23 @@
                 <button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button>
               </div>
             </div>
+            <template x-if="selectedVehicleDetail.rental_km">
+              <div class="card-nested mb-3 text-sm stack-sm">
+                <div class="flex items-center justify-between wrap gap-2">
+                  <strong>Contratto Noleggio &amp; Soglia Km</strong>
+                  <span class="badge tabular" :class="rentalChipBadge(selectedVehicleDetail.rental_km).cls" x-text="rentalChipBadge(selectedVehicleDetail.rental_km).text"></span>
+                </div>
+                <div class="tabular text-muted">
+                  Inizio rent: <strong x-text="fmtShortIsoDate(selectedVehicleDetail.rental_km.rental_start_date)"></strong> •
+                  Soglia: <strong x-text="`${Number(selectedVehicleDetail.rental_km.daily_km_limit).toLocaleString('it-IT')} km/giorno`"></strong> •
+                  Giorni trascorsi: <strong x-text="selectedVehicleDetail.rental_km.elapsed_days"></strong>
+                </div>
+                <div class="tabular text-muted">
+                  Km iniziali (<span x-text="selectedVehicleDetail.rental_km.start_odometer_auto ? 'auto' : 'manuali'"></span>): <strong x-text="Number(selectedVehicleDetail.rental_km.start_odometer).toLocaleString('it-IT') + ' km'"></strong> •
+                  Percorsi / Max consentiti: <strong x-text="`${Number(selectedVehicleDetail.rental_km.driven_km).toLocaleString('it-IT')} / ${Number(selectedVehicleDetail.rental_km.allowed_km).toLocaleString('it-IT')} km`"></strong>
+                </div>
+              </div>
+            </template>
             <h4 class="modal-section-title">Documenti Allegati</h4>
             <template x-if="!selectedVehicleDetail.documents || selectedVehicleDetail.documents.length === 0">
               <div class="empty-state empty-state-compact">Nessun documento allegato al veicolo.</div>
@@ -2882,11 +2915,11 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/vendor/chart.umd.min.js"></script>
-<script src="/static/js/icons.js?v=18"></script>
-<script src="/static/js/media.js?v=18"></script>
-<script src="/static/js/db.js?v=18"></script>
-<script src="/static/js/api.js?v=18"></script>
-<script src="/static/js/sync.js?v=18"></script>
-<script src="/static/js/app.js?v=18"></script>
+<script src="/static/js/icons.js?v=19"></script>
+<script src="/static/js/media.js?v=19"></script>
+<script src="/static/js/db.js?v=19"></script>
+<script src="/static/js/api.js?v=19"></script>
+<script src="/static/js/sync.js?v=19"></script>
+<script src="/static/js/app.js?v=19"></script>
 <script defer src="/static/js/vendor/alpine.min.js"></script>
 {% endblock %}

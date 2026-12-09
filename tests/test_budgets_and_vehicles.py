@@ -1,7 +1,9 @@
+from datetime import timedelta
 from decimal import Decimal
 
 from fastapi.testclient import TestClient
 
+from app.utils.time import now_rome
 from tests.conftest import headers_for
 
 
@@ -388,3 +390,107 @@ def test_group_profile_without_cap_rename_and_cross_group_passenger(client: Test
     # Filtro viaggi per ciascun profilo mostra il viaggio ad entrambi i gruppi coinvolti
     assert any(t["id"] == t_id for t in client.get(f"/api/trips?budget_id={g1_id}", headers=headers_for("vol_a@example.com")).json())
     assert any(t["id"] == t_id for t in client.get(f"/api/trips?budget_id={g2_id}", headers=headers_for("vol_b@example.com")).json())
+
+
+def test_vehicle_rental_contract_remaining_warning_excess_and_auto_fallback(client: TestClient, seeded_data):
+    v1 = seeded_data["v1"]
+    v2 = seeded_data["v2"]
+    today = now_rome().date()
+
+    # 1. Contratto con soglia OK (5 giorni inclusivi * 100 km/g = 500 km max, percorsi 200 km -> 300 km rimasti)
+    r_ok = client.patch(
+        f"/api/vehicles/{v1.id}",
+        json={
+            "rental_start_date": (today - timedelta(days=4)).isoformat(),
+            "rental_daily_km_limit": 100,
+            "rental_start_odometer": 49800,
+        },
+        headers=headers_for("admin@example.com"),
+    )
+    assert r_ok.status_code == 200
+    rk_ok = r_ok.json()["rental_km"]
+    assert rk_ok["elapsed_days"] == 5
+    assert rk_ok["allowed_km"] == 500
+    assert rk_ok["driven_km"] == 200
+    assert rk_ok["remaining_km"] == 300
+    assert rk_ok["excess_km"] == 0
+    assert rk_ok["status"] == "OK"
+    assert rk_ok["start_odometer_auto"] is False
+
+    # 2. Soglia WARNING (>= 85%: percorsi 450 km su 500 km max -> 50 km rimasti)
+    r_warn = client.patch(
+        f"/api/vehicles/{v1.id}",
+        json={"current_odometer": 50250},
+        headers=headers_for("admin@example.com"),
+    )
+    assert r_warn.status_code == 200
+    rk_warn = r_warn.json()["rental_km"]
+    assert rk_warn["driven_km"] == 450
+    assert rk_warn["remaining_km"] == 50
+    assert rk_warn["excess_km"] == 0
+    assert rk_warn["status"] == "WARNING"
+
+    # 3. Soglia EXCEEDED (percorsi 620 km su 500 km max -> Eccedenza +120 km)
+    r_exc = client.patch(
+        f"/api/vehicles/{v1.id}",
+        json={"current_odometer": 50420},
+        headers=headers_for("admin@example.com"),
+    )
+    assert r_exc.status_code == 200
+    rk_exc = r_exc.json()["rental_km"]
+    assert rk_exc["driven_km"] == 620
+    assert rk_exc["remaining_km"] == 0
+    assert rk_exc["excess_km"] == 120
+    assert rk_exc["status"] == "EXCEEDED"
+
+    # 4. Contratto non ancora iniziato (data futura) -> NOT_STARTED
+    r_future = client.patch(
+        f"/api/vehicles/{v1.id}",
+        json={"rental_start_date": (today + timedelta(days=3)).isoformat()},
+        headers=headers_for("admin@example.com"),
+    )
+    assert r_future.status_code == 200
+    assert r_future.json()["rental_km"]["status"] == "NOT_STARTED"
+
+    # 5. Pulizia campi contratto -> rental_km torna None
+    r_clear = client.patch(
+        f"/api/vehicles/{v1.id}",
+        json={"rental_start_date": "", "rental_daily_km_limit": "", "rental_start_odometer": ""},
+        headers=headers_for("admin@example.com"),
+    )
+    assert r_clear.status_code == 200
+    assert r_clear.json()["rental_km"] is None
+
+    # 6. Auto-fallback rental_start_odometer dal primo viaggio dalla data di inizio rent
+    r_start = client.post(
+        "/api/trips/start",
+        json={"vehicle_id": v2.id, "start_odometer": 12000, "trip_type": "WORK", "destination": "Test Rent"},
+        headers=headers_for("vol_b@example.com"),
+    )
+    assert r_start.status_code == 201
+    t_id = r_start.json()["trip"]["id"]
+    r_end = client.post(
+        f"/api/trips/{t_id}/end",
+        json={"end_odometer": 12150},
+        headers=headers_for("vol_b@example.com"),
+    )
+    assert r_end.status_code == 200
+
+    r_auto = client.patch(
+        f"/api/vehicles/{v2.id}",
+        json={"rental_start_date": (today - timedelta(days=1)).isoformat(), "rental_daily_km_limit": 100},
+        headers=headers_for("admin@example.com"),
+    )
+    assert r_auto.status_code == 200
+    rk_auto = r_auto.json()["rental_km"]
+    assert rk_auto["start_odometer_auto"] is True
+    assert rk_auto["start_odometer"] == 12000
+    assert rk_auto["driven_km"] == 150
+    assert rk_auto["allowed_km"] == 200
+    assert rk_auto["remaining_km"] == 50
+    assert rk_auto["status"] == "OK"
+
+    # Dashboard espone lo stesso oggetto rental_km sul veicolo
+    dash = client.get("/api/dashboard", headers=headers_for("admin@example.com")).json()
+    v2_dash = next(x for x in dash["vehicles"] if x["id"] == v2.id)
+    assert v2_dash["rental_km"]["remaining_km"] == 50

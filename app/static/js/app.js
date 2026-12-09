@@ -139,7 +139,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     settlementForm: { from_user_id: initialUser.id, to_user_id: "", amount_eur: "", payment_method: "Bonifico / Contanti", budget_id: "", notes: "" },
     adjustmentForm: { kind: "reimbursement", user_id: "", amount_eur: "", budget_id: "", description: "" },
     userForm: { id: null, full_name: "", email: "", role: "volunteer", budget_ids: [] },
-    vehicleForm: { id: null, name: "", make: "", model: "", plate: "", current_odometer: 0, status: "AVAILABLE", insurance_expiry: "", inspection_expiry: "", budget_id: "", notes: "" },
+    vehicleForm: { id: null, name: "", make: "", model: "", plate: "", current_odometer: 0, status: "AVAILABLE", insurance_expiry: "", inspection_expiry: "", rental_start_date: "", rental_daily_km_limit: "", rental_start_odometer: "", budget_id: "", notes: "" },
     vehicleDocForm: { vehicle_id: null, title: "", doc_type: "ASSICURAZIONE", expiry_date: "", notes: "", file: null },
     reconstructForm: { anomaly_id: null, driver_id: "", trip_type: "WORK", destination: "", passenger_ids: [], resolution_notes: "", dismiss: false },
     photoModalUrl: "",
@@ -442,6 +442,42 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         FLAGGED: { cls: "badge-danger", label: "Segnalata" },
       };
       return map[st] || { cls: "badge-neutral", label: st };
+    },
+
+    fmtShortIsoDate(isoDate) {
+      if (!isoDate) return "-";
+      const parts = String(isoDate).split("T")[0].split("-");
+      if (parts.length !== 3) return isoDate;
+      return `${parts[2]}/${parts[1]}/${parts[0]}`;
+    },
+
+    rentalChipBadge(rk) {
+      if (!rk) return { cls: "badge-neutral", text: "", title: "" };
+      const startIt = this.fmtShortIsoDate(rk.rental_start_date);
+      const startCompact = startIt.slice(0, 5);
+      if (rk.status === "NOT_STARTED") {
+        return {
+          cls: "badge-neutral",
+          text: `Rent dal ${startCompact}`,
+          title: `Contratto rent attivo dal ${startIt} (${Number(rk.daily_km_limit).toLocaleString("it-IT")} km/g)`,
+        };
+      }
+      const allowedStr = Number(rk.allowed_km || 0).toLocaleString("it-IT");
+      const drivenStr = Number(rk.driven_km || 0).toLocaleString("it-IT");
+      const dailyStr = Number(rk.daily_km_limit || 0).toLocaleString("it-IT");
+      const title = `Rent dal ${startIt} • ${rk.elapsed_days} gg × ${dailyStr} km/g = ${allowedStr} km max • Percorsi: ${drivenStr} km`;
+      if (rk.status === "EXCEEDED") {
+        return {
+          cls: "badge-danger",
+          text: `Eccedenza +${Number(rk.excess_km || 0).toLocaleString("it-IT")} km`,
+          title,
+        };
+      }
+      return {
+        cls: rk.status === "WARNING" ? "badge-warning" : "badge-success",
+        text: `${Number(rk.remaining_km || 0).toLocaleString("it-IT")} km rimasti`,
+        title,
+      };
     },
 
     get activeBudget() {
@@ -1522,6 +1558,9 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
             status: v.status,
             insurance_expiry: v.insurance_expiry || "",
             inspection_expiry: v.inspection_expiry || "",
+            rental_start_date: v.rental_start_date || "",
+            rental_daily_km_limit: v.rental_daily_km_limit !== null && v.rental_daily_km_limit !== undefined ? String(v.rental_daily_km_limit) : "",
+            rental_start_odometer: v.rental_start_odometer !== null && v.rental_start_odometer !== undefined ? String(v.rental_start_odometer) : "",
             budget_id: v.budget_id ? String(v.budget_id) : "",
             notes: v.notes || "",
           }
@@ -1535,6 +1574,9 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
             status: "AVAILABLE",
             insurance_expiry: "",
             inspection_expiry: "",
+            rental_start_date: "",
+            rental_daily_km_limit: "",
+            rental_start_odometer: "",
             budget_id: this.activeBudgetId ? String(this.activeBudgetId) : "",
             notes: "",
           };
@@ -2287,6 +2329,9 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
           status: this.vehicleForm.status,
           insurance_expiry: this.vehicleForm.insurance_expiry || null,
           inspection_expiry: this.vehicleForm.inspection_expiry || null,
+          rental_start_date: this.vehicleForm.rental_start_date || null,
+          rental_daily_km_limit: this.vehicleForm.rental_daily_km_limit !== "" ? Number(this.vehicleForm.rental_daily_km_limit) : null,
+          rental_start_odometer: this.vehicleForm.rental_start_odometer !== "" ? Number(this.vehicleForm.rental_start_odometer) : null,
           budget_id: this.vehicleForm.budget_id ? Number(this.vehicleForm.budget_id) : null,
           notes: this.vehicleForm.notes || null,
         };

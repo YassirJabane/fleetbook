@@ -13,8 +13,75 @@ from app.models.vehicle import Vehicle, VehicleDocument, VehicleEvent
 from app.schemas.common import VehicleCreateIn, VehicleDocumentIn, VehicleUpdateIn
 from app.services import budget_engine
 from app.services.audit_engine import log_audit
+from app.utils.time import now_rome, to_rome
 
 router = APIRouter(prefix="/api/vehicles", tags=["vehicles"])
+
+
+def _compute_rental_km_status(db: Session, v: Vehicle) -> dict | None:
+    """Calcola la soglia km contrattuale accumulata e l'eventuale residuo o eccedenza."""
+    if not v.rental_start_date or not v.rental_daily_km_limit or v.rental_daily_km_limit <= 0:
+        return None
+
+    today = now_rome().date()
+    start_odometer_auto = v.rental_start_odometer is None
+    if v.rental_start_odometer is not None:
+        start_odometer = v.rental_start_odometer
+    else:
+        first_trip = None
+        for trip in db.scalars(
+            select(Trip)
+            .where(Trip.vehicle_id == v.id, Trip.status != TripStatus.CANCELLED)
+            .order_by(Trip.started_at.asc(), Trip.id.asc())
+        ):
+            trip_local = to_rome(trip.started_at)
+            if trip_local and trip_local.date() >= v.rental_start_date:
+                first_trip = trip
+                break
+        start_odometer = first_trip.start_odometer if first_trip else v.current_odometer
+
+    if today < v.rental_start_date:
+        return {
+            "rental_start_date": v.rental_start_date,
+            "daily_km_limit": v.rental_daily_km_limit,
+            "start_odometer": start_odometer,
+            "start_odometer_auto": start_odometer_auto,
+            "elapsed_days": 0,
+            "allowed_km": 0,
+            "driven_km": 0,
+            "remaining_km": 0,
+            "excess_km": 0,
+            "usage_pct": 0.0,
+            "status": "NOT_STARTED",
+        }
+
+    elapsed_days = (today - v.rental_start_date).days + 1
+    allowed_km = elapsed_days * v.rental_daily_km_limit
+    driven_km = max(0, v.current_odometer - start_odometer)
+    delta = allowed_km - driven_km
+    remaining_km = delta if delta >= 0 else 0
+    excess_km = abs(delta) if delta < 0 else 0
+    usage_pct = round((driven_km / allowed_km) * 100, 1) if allowed_km > 0 else 0.0
+    if excess_km > 0:
+        rental_status = "EXCEEDED"
+    elif usage_pct >= 85.0:
+        rental_status = "WARNING"
+    else:
+        rental_status = "OK"
+
+    return {
+        "rental_start_date": v.rental_start_date,
+        "daily_km_limit": v.rental_daily_km_limit,
+        "start_odometer": start_odometer,
+        "start_odometer_auto": start_odometer_auto,
+        "elapsed_days": elapsed_days,
+        "allowed_km": allowed_km,
+        "driven_km": driven_km,
+        "remaining_km": remaining_km,
+        "excess_km": excess_km,
+        "usage_pct": usage_pct,
+        "status": rental_status,
+    }
 
 
 def _serialize_vehicle(db: Session, v: Vehicle) -> dict:
@@ -51,6 +118,10 @@ def _serialize_vehicle(db: Session, v: Vehicle) -> dict:
         "status": v.status.value,
         "insurance_expiry": v.insurance_expiry,
         "inspection_expiry": v.inspection_expiry,
+        "rental_start_date": v.rental_start_date,
+        "rental_daily_km_limit": v.rental_daily_km_limit,
+        "rental_start_odometer": v.rental_start_odometer,
+        "rental_km": _compute_rental_km_status(db, v),
         "budget_id": v.budget_id,
         "budget_name": budget.name if budget else None,
         "notes": v.notes,
@@ -213,6 +284,9 @@ def create_vehicle(
         status=payload.status,
         insurance_expiry=payload.insurance_expiry,
         inspection_expiry=payload.inspection_expiry,
+        rental_start_date=payload.rental_start_date,
+        rental_daily_km_limit=payload.rental_daily_km_limit,
+        rental_start_odometer=payload.rental_start_odometer,
         budget_id=payload.budget_id,
         notes=payload.notes,
     )
@@ -278,6 +352,12 @@ def update_vehicle(
         v.insurance_expiry = payload.insurance_expiry
     if payload.inspection_expiry is not None:
         v.inspection_expiry = payload.inspection_expiry
+    if "rental_start_date" in payload.model_fields_set:
+        v.rental_start_date = payload.rental_start_date
+    if "rental_daily_km_limit" in payload.model_fields_set:
+        v.rental_daily_km_limit = payload.rental_daily_km_limit
+    if "rental_start_odometer" in payload.model_fields_set:
+        v.rental_start_odometer = payload.rental_start_odometer
     if "budget_id" in payload.model_fields_set:
         if payload.budget_id is not None:
             target_budget = budget_engine.validate_active_budget(db, payload.budget_id)
@@ -314,6 +394,9 @@ def update_vehicle(
             "plate": v.plate,
             "current_odometer": v.current_odometer,
             "status": v.status.value,
+            "rental_start_date": v.rental_start_date.isoformat() if v.rental_start_date else None,
+            "rental_daily_km_limit": v.rental_daily_km_limit,
+            "rental_start_odometer": v.rental_start_odometer,
             "budget_id": v.budget_id,
         },
     )

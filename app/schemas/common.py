@@ -85,8 +85,18 @@ class VehicleCreateIn(BaseModel):
     status: VehicleStatus = VehicleStatus.AVAILABLE
     insurance_expiry: date | None = None
     inspection_expiry: date | None = None
+    rental_start_date: date | None = None
+    rental_daily_km_limit: int | None = Field(default=None, ge=1, le=5000)
+    rental_start_odometer: int | None = Field(default=None, ge=0)
     budget_id: int | None = None
     notes: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("rental_start_date", "rental_daily_km_limit", "rental_start_odometer", mode="before")
+    @classmethod
+    def _empty_rental_to_none(cls, v: Any) -> Any:
+        if isinstance(v, str) and not v.strip():
+            return None
+        return v
 
 
 class VehicleUpdateIn(BaseModel):
@@ -98,9 +108,19 @@ class VehicleUpdateIn(BaseModel):
     status: VehicleStatus | None = None
     insurance_expiry: date | None = None
     inspection_expiry: date | None = None
+    rental_start_date: date | None = None
+    rental_daily_km_limit: int | None = Field(default=None, ge=1, le=5000)
+    rental_start_odometer: int | None = Field(default=None, ge=0)
     budget_id: int | None = None
     notes: str | None = Field(default=None, max_length=2000)
     is_active: bool | None = None
+
+    @field_validator("rental_start_date", "rental_daily_km_limit", "rental_start_odometer", mode="before")
+    @classmethod
+    def _empty_rental_to_none(cls, v: Any) -> Any:
+        if isinstance(v, str) and not v.strip():
+            return None
+        return v
 
 
 class VehicleDocumentIn(BaseModel):
