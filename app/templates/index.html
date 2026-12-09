@@ -101,6 +101,7 @@
       <div class="nav-section-label">Comune a tutti i gruppi</div>
       <a href="/profilo" class="nav-item" :class="{active: tab==='profile'}" :aria-current="tab==='profile' ? 'page' : false" @click="navigateTab($event, 'profile')">
         <span x-html="icon('user')"></span><span>Area Personale</span>
+        <span class="badge badge-danger badge-compact ml-auto" x-show="unreadNotificationsCount > 0" x-text="unreadNotificationsCount"></span>
       </a>
     </nav>
 
@@ -1677,6 +1678,63 @@
           <div class="card">
             <div class="card-header">
               <div>
+                <h3 class="card-title">Notifiche Push (PWA)</h3>
+                <div class="card-sub">Avvisi su telefono e PC per guasti, viaggi dimenticati, anomalie km e pareggiamenti</div>
+              </div>
+              <span class="badge" :class="pushState.subscribed ? 'badge-success' : 'badge-neutral'" x-text="pushState.subscribed ? 'Attive' : 'Non attive'"></span>
+            </div>
+            <div class="alert alert-warning alert-compact mb-3" x-show="pushState.isIosNeedsInstall">
+              <span>Su iPhone/iPad le notifiche funzionano solo dopo aver premuto <strong>Condividi → Aggiungi alla schermata Home</strong> e riaperto l'app dall'icona Home.</span>
+            </div>
+            <div class="alert alert-neutral alert-compact mb-3" x-show="!pushState.supported && !pushState.isIosNeedsInstall">
+              <span>Notifiche Push non supportate su questo browser. Su Android installa l'app da Chrome / Samsung Internet per riceverle.</span>
+            </div>
+            <div class="flex gap-2 wrap">
+              <button type="button" class="btn btn-sm btn-primary" x-show="pushState.supported && !pushState.subscribed" :disabled="pushState.busy || !online" @click="enablePushNotifications()">
+                <span x-html="icon('bell', 14)"></span><span>Attiva notifiche</span>
+              </button>
+              <button type="button" class="btn btn-sm" x-show="pushState.subscribed" :disabled="pushState.busy || !online" @click="sendTestPush()">
+                <span x-html="icon('bell', 14)"></span><span>Invia notifica di test</span>
+              </button>
+              <button type="button" class="btn btn-sm btn-danger-soft" x-show="pushState.subscribed" :disabled="pushState.busy || !online" @click="disablePushNotifications()">Disattiva</button>
+              <button type="button" class="btn btn-sm" @click="modal = 'userGuide'">
+                <span x-html="icon('book', 14)"></span><span>Guida Rapida all'Uso</span>
+              </button>
+            </div>
+            <div class="hint mt-2" x-show="pushState.subscribedCount > 0" x-text="`Dispositivi associati al tuo profilo: ${pushState.subscribedCount}`"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">Notifiche Recenti</h3>
+                <div class="card-sub" x-text="unreadNotificationsCount > 0 ? `${unreadNotificationsCount} non lette` : 'Tutte lette'"></div>
+              </div>
+              <button type="button" class="btn btn-sm" x-show="unreadNotificationsCount > 0 && online" @click="markAllNotificationsRead()">Segna tutte lette</button>
+            </div>
+            <template x-if="notifications.length === 0">
+              <div class="empty-state empty-state-compact">Nessuna notifica recente.</div>
+            </template>
+            <div class="stack-sm">
+              <template x-for="n in notifications" :key="n.id">
+                <div class="list-row flex items-start justify-between gap-2">
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-2 wrap">
+                      <span class="status-dot" :class="n.severity === 'CRITICAL' ? 'status-dot-danger' : (n.severity === 'WARNING' ? 'status-dot-warning' : 'status-dot-info')" x-show="!n.is_read"></span>
+                      <strong x-text="n.title"></strong>
+                      <span class="text-xs text-muted tabular" x-text="fmtDate(n.created_at)"></span>
+                    </div>
+                    <div class="text-sm text-muted mt-1" x-text="n.message"></div>
+                  </div>
+                  <button type="button" class="btn btn-xs shrink-0" x-show="!n.is_read && online" @click="markNotificationRead(n.id)">Segna letta</button>
+                </div>
+              </template>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
                 <h3 class="card-title">Coda Sincronizzazione Offline</h3>
                 <div class="card-sub">Le modifiche allo stato dei veicoli diventano definitive solo dopo conferma del server</div>
               </div>
@@ -1723,7 +1781,7 @@
     <button type="button" class="bottom-nav-btn" :class="{active: mobileMenuOpen || ['fleet','refuels','photos','reports','issues','admin','profile'].includes(tab)}" :aria-expanded="mobileMenuOpen" @click="quickActionsOpen = false; mobileMenuOpen = !mobileMenuOpen">
       <span class="bottom-nav-icon">
         <span x-html="icon('more', 19)"></span>
-        <span class="nav-dot" x-show="mediaCounts.pending > 0" aria-hidden="true"></span>
+        <span class="nav-dot" x-show="(mediaCounts.pending + unreadNotificationsCount) > 0" aria-hidden="true"></span>
       </span>
       <span>Altro</span>
     </button>
@@ -1820,7 +1878,8 @@
             <span x-html="icon('users', 18)"></span><span>Utenti &amp; Audit</span>
           </a>
           <a href="/profilo" class="mobile-more-item" :class="{active: tab==='profile'}" :aria-current="tab==='profile' ? 'page' : false" @click="navigateTab($event, 'profile')">
-            <span x-html="icon('user', 18)"></span><span>Area Personale</span>
+            <span x-html="icon('user', 18)"></span>
+            <span>Area Personale <span class="badge badge-danger badge-compact" x-show="unreadNotificationsCount > 0" x-text="unreadNotificationsCount"></span></span>
           </a>
         </div>
       </div>
@@ -2888,6 +2947,52 @@
           </div>
         </template>
 
+        <!-- Modale Guida Utente -->
+        <template x-if="modal==='userGuide'">
+          <div>
+            <div class="card-header">
+              <h3 class="card-title">Guida Rapida FleetBook</h3>
+              <button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button>
+            </div>
+            <div class="stack text-sm">
+              <div class="card-nested">
+                <strong>1. Installa l'app e attiva le notifiche</strong>
+                <div class="text-muted mt-1">
+                  • <strong>Android (Chrome/Samsung):</strong> menu ⋮ → <em>Aggiungi a schermata Home</em> / <em>Installa app</em>.<br/>
+                  • <strong>iPhone (Safari):</strong> pulsante <em>Condividi</em> → <em>Aggiungi alla schermata Home</em>.<br/>
+                  • Poi in <strong>Area Personale → Notifiche Push (PWA)</strong> premi <strong>Attiva notifiche</strong>.
+                </div>
+              </div>
+              <div class="card-nested">
+                <strong>2. Inizia, Tappa e Termina Viaggio</strong>
+                <div class="text-muted mt-1">
+                  Usa il pulsante centrale <strong>+</strong> (su mobile) oppure <strong>Inizia viaggio</strong> sulla card auto.<br/>
+                  • Scegli sempre manualmente il <strong>Guidatore</strong> (o premi <strong>Io</strong>) e i passeggeri.<br/>
+                  • Seleziona <strong>Lavoro</strong> (zero addebito personale) oppure <strong>Svago</strong> (costo diviso equamente tra chi è a bordo).<br/>
+                  • Per scattare o allegare foto usa <strong>Scatta foto</strong> (fotocamera) oppure <strong>Galleria</strong> (foto già salvate).<br/>
+                  • Se cambi passeggeri o meta a metà giro, usa <strong>Tappa / Cambio passeggeri</strong> senza chiudere il viaggio.
+                </div>
+              </div>
+              <div class="card-nested">
+                <strong>3. Rifornimenti Full-to-Full, Gruppi &amp; Saldi</strong>
+                <div class="text-muted mt-1">
+                  • Ogni volta che fai il <strong>Pieno completo</strong> si chiude un ciclo e si calcola il €/km reale dell'auto; i rabbocchi vengono inclusi al pieno successivo.<br/>
+                  • Dal menu in alto puoi cambiare <strong>Account Gruppo</strong> (es. <em>Stellenbosch</em> o <em>Vista globale</em>), mentre in <strong>Area Personale</strong> vedi il tuo saldo complessivo.<br/>
+                  • Su ogni auto con contratto rent configurato vedi il chip verde (<strong>km rimasti</strong>) o rosso (<strong>Eccedenza km</strong>).
+                </div>
+              </div>
+              <div class="card-nested">
+                <strong>4. Viaggi dimenticati &amp; Offline</strong>
+                <div class="text-muted mt-1">
+                  • Se un giro è già stato fatto, usa <strong>+ Viaggio a posteriori</strong>.<br/>
+                  • Se non c'è campo in auto, i dati restano in <strong>Coda Sincronizzazione</strong> su Area Personale e si inviano al ritorno online.
+                </div>
+              </div>
+              <button type="button" class="btn btn-primary btn-block" @click="closeModal()">Ho capito</button>
+            </div>
+          </div>
+        </template>
+
       </div>
     </div>
   </template>
@@ -2915,11 +3020,11 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/vendor/chart.umd.min.js"></script>
-<script src="/static/js/icons.js?v=19"></script>
-<script src="/static/js/media.js?v=19"></script>
-<script src="/static/js/db.js?v=19"></script>
-<script src="/static/js/api.js?v=19"></script>
-<script src="/static/js/sync.js?v=19"></script>
-<script src="/static/js/app.js?v=19"></script>
+<script src="/static/js/icons.js?v=20"></script>
+<script src="/static/js/media.js?v=20"></script>
+<script src="/static/js/db.js?v=20"></script>
+<script src="/static/js/api.js?v=20"></script>
+<script src="/static/js/sync.js?v=20"></script>
+<script src="/static/js/app.js?v=20"></script>
 <script defer src="/static/js/vendor/alpine.min.js"></script>
 {% endblock %}

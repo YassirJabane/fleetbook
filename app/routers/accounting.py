@@ -7,10 +7,11 @@ from app.database import get_db
 from app.middleware.idempotency import check_idempotency, save_idempotency_result
 from app.middleware.permissions import get_current_user, require_admin
 from app.models.accounting import AccountingEntry, Settlement
-from app.models.enums import UserRole
+from app.models.enums import NotificationSeverity, UserRole
 from app.models.user import User
 from app.schemas.common import AccountingAdjustmentIn, SettlementCreateIn
 from app.services import accounting_engine, budget_engine
+from app.services.notification_engine import create_notification
 
 router = APIRouter(prefix="/api/accounting", tags=["accounting"])
 
@@ -148,6 +149,22 @@ def create_settlement(
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    from_u = db.get(User, payload.from_user_id)
+    to_u = db.get(User, payload.to_user_id)
+    target_uid = payload.to_user_id if current_user.id == payload.from_user_id else payload.from_user_id
+    create_notification(
+        db,
+        user_id=target_uid,
+        title="Nuovo pareggiamento registrato",
+        message=(
+            f"{from_u.full_name if from_u else 'Volontario'} → {to_u.full_name if to_u else 'Volontario'}: "
+            f"{payload.amount_eur} € ({payload.payment_method})"
+        ),
+        severity=NotificationSeverity.INFO,
+        entity_type="settlement",
+        entity_id=settlement.id,
+    )
 
     db.commit()
     db.refresh(settlement)

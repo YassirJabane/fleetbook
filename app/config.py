@@ -35,6 +35,9 @@ class Settings(BaseSettings):
 
     telegram_bot_token: str = ""
     telegram_chat_ID: str = ""
+    vapid_public_key: str = ""
+    vapid_private_key: str = ""
+    vapid_subject: str = "mailto:admin@fleetbook.local"
 
     backup_retention_days: int = 30
     forgotten_trip_hours: int = 12

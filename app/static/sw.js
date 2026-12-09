@@ -1,16 +1,16 @@
-const CACHE_NAME = "fleetbook-static-v19";
+const CACHE_NAME = "fleetbook-static-v20";
 const STATIC_ASSETS = [
   "/",
   "/manifest.json",
-  "/static/css/app.css?v=19",
+  "/static/css/app.css?v=20",
   "/static/js/vendor/alpine.min.js",
   "/static/js/vendor/chart.umd.min.js",
-  "/static/js/icons.js?v=19",
-  "/static/js/media.js?v=19",
-  "/static/js/db.js?v=19",
-  "/static/js/api.js?v=19",
-  "/static/js/sync.js?v=19",
-  "/static/js/app.js?v=19",
+  "/static/js/icons.js?v=20",
+  "/static/js/media.js?v=20",
+  "/static/js/db.js?v=20",
+  "/static/js/api.js?v=20",
+  "/static/js/sync.js?v=20",
+  "/static/js/app.js?v=20",
   "/static/icons/icon-192.png",
   "/static/icons/icon-512.png",
   "/static/icons/fleetbook-banner.png?v=6",
@@ -84,4 +84,56 @@ self.addEventListener("fetch", (event) => {
       fetch(req).catch(() => caches.match("/"))
     );
   }
+});
+
+self.addEventListener("push", (event) => {
+  let payload = {
+    title: "FleetBook",
+    body: "Nuovo aggiornamento nella flotta",
+    url: "/",
+    tag: "fleetbook-alert",
+  };
+  if (event.data) {
+    try {
+      const parsed = event.data.json();
+      if (parsed && typeof parsed === "object") {
+        payload = { ...payload, ...parsed };
+      }
+    } catch (_) {
+      const txt = event.data.text();
+      if (txt) payload.body = txt;
+    }
+  }
+  event.waitUntil(
+    self.registration.showNotification(payload.title || "FleetBook", {
+      body: payload.body || "",
+      icon: "/static/icons/icon-192.png",
+      badge: "/static/icons/icon-192.png",
+      tag: payload.tag || "fleetbook-alert",
+      renotify: true,
+      data: { url: payload.url || "/" },
+    })
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const targetUrl = (event.notification.data && event.notification.data.url) || "/";
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clientList) => {
+      for (const client of clientList) {
+        if ("focus" in client) {
+          client.focus();
+          if ("navigate" in client && targetUrl) {
+            return client.navigate(targetUrl).catch(() => client);
+          }
+          return client;
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
+      return null;
+    })
+  );
 });

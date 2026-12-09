@@ -2,68 +2,104 @@
 
 # FleetBook
 
-Applicazione web progressiva (PWA) self-hosted per sostituire il registro cartaceo dei viaggi, dei segmenti, dei rifornimenti e della contabilità condivisa dei veicoli utilizzati dai volontari del **Servizio Civile Universale (SCU)**.
+Self-hosted, mobile-first Progressive Web App (PWA) designed to replace paper logbooks for shared vehicle fleets—managing multi-segment trips, dashboard/receipt photos, Full-to-Full fuel cost accounting, rental mileage allowances, push notifications, and deterministic group settlements.
+
+Designed with an **Apple iOS 27 / macOS 27 Liquid Glass** interface (Translucent Navigation Layer + high-contrast Content Layer in Light, Dark, and System Auto modes).
 
 ---
 
-## 1. Caratteristiche Principali
-- **Autenticazione Zero Trust**: delegata a Cloudflare Access con verifica crittografica del JWT tramite JWKS (`Cf-Access-Jwt-Assertion`).
-- **Gestione Flotta**: pensata per 2 veicoli condivisi, scalabile a N veicoli senza modifiche al database, con blocco atomico per evitare doppie prenotazioni simultanee, onboarding con chilometraggio iniziale reale e creazione/archiviazione/ripristino veicoli.
-- **Viaggi Multi-Segmento e Retroattivi**: funzione **"TAPPA / CAMBIO PASSEGGERI"** per chiudere un segmento e aprirne immediatamente uno successivo variando passeggeri, destinazione e tipologia (`Lavoro` / `Personale`), più registrazione viaggi multi-segmento a posteriori.
-- **Discrepanze Chilometriche**: rilevamento automatico dei chilometri mancanti con creazione di segmento placeholder non attribuito e flusso di ricostruzione amministrativa.
-- **Foto Cruscotto e Scontrini**: acquisizione mobile (`capture="environment"`), compressione lato client e server (max 1200 px, WebP/JPEG), archiviazione privata dietro endpoint autenticati.
-- **Motore Contabile Full-to-Full**: calcolo del costo chilometrico effettivo tra pieni completi consecutivi con `Decimal`, inclusione dei rifornimenti parziali, costi provvisori in attesa del pieno, gestione anomalie e ripartizione deterministica al centesimo tra guidatore e passeggeri nei segmenti personali (zero addebito personale nei segmenti lavorativi).
-- **Ledger Immutabile e Multi-Budget per Gruppi**: movimenti contabili append-only con storni tracciati, ricostruzione saldi, pareggiamenti tra volontari, rimborsi, cassa comune e budget separati per due gruppi con gestione automatica degli utenti condivisi.
-- **PWA Installabile & Coda Offline**: cache asset statici via Service Worker, consultazione offline via IndexedDB, coda operazioni offline con chiavi di idempotenza e stati espliciti (*Salvato sul dispositivo*, *In attesa di sincronizzazione*, *Sincronizzato*, *Errore di sincronizzazione*).
-- **Reportistica CSV / PDF & Estratto Conto**: esportazioni filtrate per viaggi, carburante, saldi, riepilogo amministrativo ed **Estratto Conto** PDF in stile bancario con saldo progressivo per singolo volontario, budget/gruppo o flotta generale.
+## 1. Key Features
+
+- **Zero Trust Authentication**: Delegated to **Cloudflare Access** with cryptographic JWT verification via JWKS (`Cf-Access-Jwt-Assertion`), plus mock auth mode (`ENV=dev`) for local development.
+- **Liquid Glass Cross-Platform UI**:
+  - **Mobile-first**: 5-slot floating glass bottom bar with a centered `+` Quick Action Sheet (*Start Trip*, *Retroactive Trip*, *Log Refuel*, *Report Issue*), compact one-handed modals, iOS Inset Grouped stacked lists (`<= 768px`), and custom iOS Alert / Action Sheets (`role="alertdialog"`).
+  - **Desktop (macOS 27 style)**: Floating rounded glass sidebar (`24px` radius), capsule toolbar, full tables, Chart.js analytics, and full accessibility fallbacks (`prefers-reduced-transparency`, `prefers-contrast`, `prefers-reduced-motion`).
+  - Browser history subpage routing (`/`, `/flotta`, `/viaggi`, `/rifornimenti`, `/foto`, `/contabilita`, `/report`, `/manutenzione`, `/utenti`, `/profilo`).
+- **Multi-Group Workspaces & Offline ("Accounting-Only") Users**:
+  - Isolated **Group Accounts** (trips, assigned vehicles, refuels, budgets, settlements, and group PDF statements) with seamless switching and a **Vista globale (Global View)**.
+  - Shared **Personal Overview** (`Area Personale`) aggregating net balances and mileage across all groups.
+  - Users can be created **without an email** ("accounting-only") so passengers/drivers without portal access are still tracked accurately in cost splits, with color-coded dropdown/chip badges distinguishing same-group vs. cross-group members.
+- **Multi-Segment & Retroactive Trips**:
+  - Atomic vehicle locking (`AVAILABLE` / `IN_USE`) preventing concurrent double bookings.
+  - Explicit manual **Driver** selection (never silently auto-assigned; editable afterward) and passenger chip selection.
+  - Work/Personal slider toggle: **Work** (`WORK`) incurs zero personal charge; **Personal** (`PERSONAL`) splits fuel cost to the cent across occupants.
+  - **"Tappa / Cambio passeggeri"** (Mid-trip Stop) splits an active trip cleanly across route/passenger/type changes; multi-segment retroactive trips catch forgotten drives.
+- **Per-Vehicle Rental Contract Mileage Tracking**:
+  - Optional `rental_start_date`, `rental_daily_km_limit`, and `rental_start_odometer` (auto-inferred from the first trip on/after the start date if omitted).
+  - Real-time smart status chip on every vehicle card showing remaining km (`OK` green / `WARNING` amber at `>= 85%`) or contract overage (`EXCEEDED` red `+... km`).
+- **Odometer Discrepancy Detection & Admin Reconstruction**:
+  - Automatically flags missing odometer gaps, creates unattributed placeholder segments, and supports admin attribution/reconstruction or dismissal.
+- **Dual Camera + Gallery Photo Capture**:
+  - Every photo upload provides side-by-side **Camera** (`capture="environment"`) and **Gallery / File Library** (no `capture`, compatible with Android/Samsung One UI, iOS, and desktop) buttons, client-side WebP/JPEG compression (`<= 1200 px`), quick removal, private authenticated serving, and admin photo verification gallery (`PENDING` / `VERIFIED` / `FLAGGED`).
+- **Full-to-Full Fuel Accounting Engine & Immutable Ledger**:
+  - Calculates actual `Decimal` cost per km between consecutive full tank refuels (folding in partial top-ups), provisional estimates for open cycles, anomaly checks, deterministic cent-level split (`<= 1c` remainder distribution), append-only ledger with audited reversals, settlements, reimbursements, and common fund adjustments.
+- **Installable PWA, Offline Outbox & Native Web Push Notifications**:
+  - Service Worker asset caching, IndexedDB read cache, and idempotent offline queue (`X-Idempotency-Key`).
+  - Zero-config **RFC 8291 (`aes128gcm`) + RFC 8292 (ES256 VAPID)** Web Push delivery via background workers with automatic VAPID keypair generation persisted in DB (`app_settings`), supporting Android PWAs, iOS 16.4+ Home Screen PWAs, and desktop browsers—even behind Cloudflare Access—plus optional Telegram alerts.
+- **CSV / PDF Exports & Bank-Style Statements**:
+  - Filtered CSV/PDF exports for trips, fuel cycles, accounting, admin logs, and per-user/per-group running-balance **Statement PDFs** via ReportLab.
 
 ---
 
-## 2. Architettura
-- **Backend**: Python 3.12, FastAPI, SQLAlchemy 2, Pydantic 2, Alembic, SQLite in modalità WAL (`BEGIN IMMEDIATE` per transazioni critiche).
-- **Frontend**: HTML5, CSS design system locale (tema Chiaro / Scuro / Automatico), Alpine.js e Chart.js serviti localmente (zero dipendenze CDN a runtime).
-- **Infrastruttura**: singolo container Docker non-root esposto solo su `127.0.0.1:8000` e pubblicato tramite `cloudflared` (Cloudflare Tunnel + Cloudflare Access).
+## 2. User Guide
 
-### Ipotesi Contabili Documentate
-1. **Ripartizione ai centesimi**: la divisione di un importo tra `N` occupanti (`1 guidatore + passeggeri`) ordina gli ID utente in modo ascendente e assegna gli eventuali centesimi residui (`1 centesimo` ciascuno) ai primi `r` utenti, garantendo che la somma delle quote coincida sempre con il totale del segmento.
-2. **Segmenti a cavallo di due pieni completi**: se un segmento di viaggio attraversa il chilometraggio di un pieno completo, il motore calcola la quota proporzionale dei chilometri su ciascun ciclo consolidato; se uno dei cicli interessati è in stato `ANOMALY`, l'intero segmento viene segnalato come `ANOMALY` senza generare addebiti falsamente esatti.
-3. **Segmenti lavorativi (`WORK`)**: vengono registrati nel ledger con `user_id = NULL` (`WORK_CONSUMPTION`) e `reference_user_id = driver_id`, così da contabilizzare la spesa dell'ente senza generare crediti o debiti personali automatici verso i volontari.
+A complete end-user manual in Italian (Cloudflare OTP login, Android/iOS PWA installation, enabling Push Notifications, logging trips/refuels/photos, groups, rental chips, and offline mode) is available in:
+
+- **[docs/GUIDA_UTENTE.md](docs/GUIDA_UTENTE.md)** *(and inside the app under **Area Personale → Guida Rapida all'Uso**)*
 
 ---
 
-## 3. Requisiti
-- Server Linux con Docker Engine 24+ e Docker Compose v2 (per deploy in produzione).
-- Account Cloudflare con **Cloudflare Tunnel** (`cloudflared`) e **Cloudflare Zero Trust Access** (piano Free sufficiente).
-- Per sviluppo/test locale: Python 3.12.
+## 3. Architecture & Tech Stack
+
+- **Backend**: Python 3.12, FastAPI, SQLAlchemy 2, Pydantic 2, Alembic (`0001`–`0007`), SQLite in WAL mode (`BEGIN IMMEDIATE` for critical write transactions).
+- **Push & Security**: `cryptography`, `PyJWT[crypto]`, `httpx` (pure RFC 8291/8292 Web Push with no extra third-party push dependency).
+- **Frontend**: Jinja2 HTML templates, local CSS Liquid Glass design system, Alpine.js, Chart.js, Service Worker + IndexedDB (zero external runtime CDN dependencies).
+- **Infrastructure**: Non-root Docker container exposed only locally (`8000`) and published securely via `cloudflared` (Cloudflare Tunnel + Cloudflare Access).
+
+### Accounting Guarantees
+1. **Deterministic cent splitting**: Dividing a cost across `N` occupants (`1 driver + passengers`) orders user IDs ascending and distributes any 1-cent remainder deterministically so segment totals always reconcile to the exact cent.
+2. **Segments spanning a full refuel**: Segments crossing a `FULL` refuel odometer are split proportionally across their respective consolidated cycles; if either cycle is `ANOMALY`, the segment is flagged cleanly without fabricating costs.
+3. **Work segments (`WORK`)**: Recorded with `user_id = NULL` (`WORK_CONSUMPTION`) and `reference_user_id = driver_id` to track organizational usage without creating personal credits or debts.
 
 ---
 
-## 4. Installazione e Configurazione
+## 4. Requirements
 
-### 4.1 Preparazione File Ambiente
+- **Production**: Linux host with Docker Engine 24+ and Docker Compose v2 (or Arcane), plus a Cloudflare account with **Cloudflare Tunnel** (`cloudflared`) and **Cloudflare Zero Trust Access**.
+- **Local Development / Testing**: Python 3.12+.
+
+---
+
+## 5. Installation & Configuration
+
+### 5.1 Environment File
 ```bash
 cp .env.example .env
 ```
-Modificare `.env` impostando almeno:
-- `ENV=production`
-- `SECRET_KEY` (stringa casuale robusta)
-- `CF_ACCESS_TEAM_DOMAIN` (es. `tuoteam.cloudflareaccess.com`)
-- `CF_ACCESS_AUD` (Application Audience Tag copiato da Cloudflare Zero Trust)
-- Opzionale: `TELEGRAM_BOT_TOKEN` e `TELEGRAM_CHAT_ID` per avvisi su Telegram.
 
-Esempio `.env` di produzione:
+Set at least the following required production variables in `.env`:
+- `ENV=production`
+- `SECRET_KEY` (strong 64+ character random string)
+- `CF_ACCESS_TEAM_DOMAIN` (e.g., `yourteam.cloudflareaccess.com`)
+- `CF_ACCESS_AUD` (Application Audience Tag from Cloudflare Zero Trust Access)
+- Optional notifications:
+  - `VAPID_SUBJECT` (e.g., `mailto:admin@yourdomain.com`; VAPID P-256 keys are generated and persisted automatically in SQLite if `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` are omitted)
+  - `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` for mirror alerts on Telegram
+
+Production `.env` example:
 ```ini
 ENV=production
 APP_NAME=FleetBook
-ORG_NAME=Associazione Volontari SCU
-PROJECT_NAME=Progetto Mobilità 2026
-SECRET_KEY=sostituisci-con-chiave-casuale-64-caratteri
+ORG_NAME=Your Organization
+PROJECT_NAME=Fleet Management 2026
+SECRET_KEY=replace-with-strong-64-char-random-secret
 DATABASE_URL=sqlite:////data/fleet.db
 DATA_DIR=/data
 MEDIA_DIR=/media
 TZ=Europe/Rome
-CF_ACCESS_TEAM_DOMAIN=mioente.cloudflareaccess.com
+CF_ACCESS_TEAM_DOMAIN=yourteam.cloudflareaccess.com
 CF_ACCESS_AUD=a1b2c3d4e5f6...
+VAPID_SUBJECT=mailto:admin@yourdomain.com
 MAX_UPLOAD_SIZE=10485760
 BACKUP_RETENTION_DAYS=30
 FORGOTTEN_TRIP_HOURS=12
@@ -71,119 +107,108 @@ FORGOTTEN_TRIP_HOURS=12
 
 ---
 
-## 5. Avvio con Docker Compose (o Arcane su Ubuntu)
+## 6. Deployment (Docker Compose / Ubuntu + Arcane)
 
-Per il deploy completo su server **Ubuntu tramite Arcane** (`getarcane.app`) con pubblicazione automatica su **GitHub + GHCR** tramite [`.github/workflows/ci-publish.yml`](.github/workflows/ci-publish.yml) e [`compose.arcane.yaml`](compose.arcane.yaml), segui la guida dedicata: **[DEPLOY_ARCANE_UBUNTU.md](DEPLOY_ARCANE_UBUNTU.md)**.
+For full **Ubuntu + Arcane** (`getarcane.app`) deployment with GitHub Actions CI publishing to **GitHub Container Registry (GHCR)** ([`.github/workflows/ci-publish.yml`](.github/workflows/ci-publish.yml) & [`compose.arcane.yaml`](compose.arcane.yaml)), see **[DEPLOY_ARCANE_UBUNTU.md](DEPLOY_ARCANE_UBUNTU.md)**.
 
-Per avvio locale / standard con build diretta sull'host:
+For standard local Docker Compose builds:
 ```bash
 mkdir -p data/backups media
 docker compose up -d --build
 ```
-Verifica stato e healthcheck:
+
+Verify container health:
 ```bash
 docker compose ps
 curl -s http://127.0.0.1:8000/health
 ```
-Nota di sicurezza: `docker-compose.yml` mappa la porta esclusivamente su `127.0.0.1:8000` per impedire accessi diretti dall'esterno bypassando Cloudflare Access.
+
+> **Security Note:** `docker-compose.yml` binds `127.0.0.1:8000` to localhost only so external requests cannot bypass Cloudflare Access. In `compose.arcane.yaml`, place the service on your private tunnel Docker network (e.g. `cloudflare_tunnels_default`).
 
 ---
 
-## 6. Configurazione Cloudflare Tunnel e Cloudflare Access
+## 7. Cloudflare Tunnel & Zero Trust Access Setup
 
-### 6.1 Cloudflare Tunnel (`cloudflared`)
-Nel pannello Cloudflare Zero Trust → **Networks → Tunnels**, creare un Public Hostname (es. `flotta.tuodominio.it`) puntando a:
-- Tipo: `HTTP`
-- URL: `http://127.0.0.1:8000` (se `cloudflared` gira sull'host) oppure `http://fleetbook:8000` (se sulla stessa rete Docker).
-
-### 6.2 Cloudflare Zero Trust Access
-1. Andare in **Access → Applications → Add an application → Self-hosted**.
-2. Impostare il dominio `flotta.tuodominio.it`.
-3. Creare una Policy (es. *Include → Emails* o *Email Domain* con l'elenco delle email dei volontari SCU autorizzati).
-4. Attivare il metodo di login **One-time PIN (OTP Email)**.
-5. Copiare **Application Audience (AUD) Tag** in `CF_ACCESS_AUD` e il dominio team (`<team>.cloudflareaccess.com`) in `CF_ACCESS_TEAM_DOMAIN`.
-6. Riavviare il container: `docker compose up -d`.
+1. **Cloudflare Tunnel (`cloudflared`)**: Create a Public Hostname (e.g., `fleetbook.yourdomain.com`) pointing `HTTP` traffic to `http://127.0.0.1:8000` (host mode) or `http://fleetbook:8000` (Docker network).
+2. **Cloudflare Access**:
+   - Navigate to **Zero Trust → Access → Applications → Self-hosted** and set the domain to `fleetbook.yourdomain.com`.
+   - Attach an **Allow** policy listing authorized volunteer emails and enable **One-time PIN (Email OTP)**.
+   - Copy the **AUD** tag into `CF_ACCESS_AUD` and your team domain into `CF_ACCESS_TEAM_DOMAIN`, then restart the container.
 
 ---
 
-## 7. Creazione Primo Amministratore (Onboarding)
-1. Al primo avvio con database vuoto, aprire `https://flotta.tuodominio.it/` dopo aver superato il login Cloudflare OTP.
-2. L'applicazione riconosce automaticamente l'email verificata e mostra la schermata di **Configurazione Iniziale Sistema**.
-3. Inserire Nome e Cognome, nome Organizzazione/Progetto e scegliere se creare i 2 veicoli condivisi iniziali.
-4. Una volta completato l'onboarding, l'endpoint di bootstrap viene bloccato permanentemente (`409 Conflict`). Da quel momento l'amministratore aggiunge gli altri volontari dalla sezione **Utenti & Audit**.
+## 8. First-Run Onboarding
+
+1. On first launch with an empty database, open your public URL and pass Cloudflare Access OTP.
+2. FleetBook recognizes the verified email and presents **Initial System Setup**.
+3. Enter the first Admin's full name, organization/project name, and initial vehicles with real starting odometers.
+4. Once completed, `/api/onboarding/bootstrap` permanently locks (`409 Conflict`), and the admin manages users/groups from **Utenti & Audit**.
 
 ---
 
-## 8. Backup e Ripristino
+## 9. Backup, Restore & Database Migrations
 
-### 8.1 Esecuzione Backup Manuale
-Sul server (o dentro il container):
+### Online Backup & Verification
 ```bash
+# Inside running container
 docker compose exec fleetbook /app/backup/backup.sh
-```
-Oppure dall'host (con `sqlite3` installato):
-```bash
+
+# Or directly on host
 DATA_DIR=./data MEDIA_DIR=./media ./backup/backup.sh
 ```
-Lo script esegue `sqlite3 .backup` (sicuro con WAL attivo), verifica `PRAGMA integrity_check`, archivia `fleet.db`, i file in `MEDIA_DIR` e `.env` in `/data/backups/fleetbook_backup_YYYYMMDD_HHMMSS.tar.gz`, genera il file `.sha256` e applica la retention (`BACKUP_RETENTION_DAYS`).
+Uses SQLite `.backup` (safe under WAL), runs `PRAGMA integrity_check`, archives `fleet.db`, `MEDIA_DIR`, and `.env` into `/data/backups/fleetbook_backup_YYYYMMDD_HHMMSS.tar.gz` with `.sha256` checksum and automatic retention cleanup (`BACKUP_RETENTION_DAYS`).
 
-### 8.2 Backup Automatico Giornaliero (cron sull'host)
-Aggiungere con `crontab -e` (es. ogni notte alle 02:30):
+Daily cron example (`crontab -e`):
 ```cron
 30 2 * * * cd /opt/stacks/fleetbook && docker compose exec -T fleetbook /app/backup/backup.sh >> /opt/stacks/fleetbook/data/backups/cron.log 2>&1
 ```
 
-### 8.3 Ripristino
+### Restore
 ```bash
 docker compose stop fleetbook
 DATA_DIR=./data MEDIA_DIR=./media ./backup/restore.sh ./data/backups/fleetbook_backup_YYYYMMDD_HHMMSS.tar.gz
 docker compose start fleetbook
 ```
-Lo script richiede conferma digitando `RIPRISTINA` (o `--yes`), esegue prima uno snapshot preventivo dei dati correnti e verifica `PRAGMA integrity_check` prima e dopo la copia.
 
----
-
-## 9. Aggiornamenti e Migrazioni Alembic
-```bash
-git pull
-docker compose build
-docker compose up -d
-```
-All'avvio del container, l'entrypoint esegue automaticamente `alembic upgrade head`.
-Per eseguire migrazioni manualmente in locale:
+### Alembic Migrations
+Container startup automatically runs `alembic upgrade head` (migrations `0001_initial_schema` through `0007_push_subscriptions`). To run locally:
 ```bash
 alembic upgrade head
 ```
 
 ---
 
-## 10. Documentazione Sintetica API
-- `GET /health`: stato applicativo e connessione DB.
-- `GET /api/onboarding/status`, `POST /api/onboarding/bootstrap`: stato e bootstrap iniziale primo admin.
-- `GET /api/me`: profilo utente corrente autenticato.
-- `GET /api/dashboard`: stato flotta live, riepilogo personale, avvisi, riepilogo globale admin.
-- `GET/POST /api/vehicles`, `PATCH /api/vehicles/{id}`, `DELETE /api/vehicles/{id}`, `POST /api/vehicles/{id}/restore`, `POST /api/vehicles/{id}/documents`, `GET /api/vehicles/anomalies`.
-- `GET/POST /api/trips/start`, `POST /api/trips/retroactive`, `POST /api/trips/{id}/stop`, `POST /api/trips/{id}/end`, `POST /api/trips/{id}/cancel`, `POST /api/trips/{id}/force-close`, `POST /api/trips/anomalies/{id}/reconstruct`.
-- `GET/POST /api/refuels`, `GET /api/refuels/cycles`, `POST /api/refuels/{id}/rectify`.
-- `GET /api/accounting/my-summary`, `GET /api/accounting/group-summary`, `GET /api/accounting/ledger`, `POST /api/accounting/settlements`, `POST /api/accounting/reimbursements`, `POST /api/accounting/common-fund`.
-- `GET/POST /api/budgets`, `PATCH/DELETE /api/budgets/{id}`, `POST /api/budgets/{id}/movements`.
-- `GET/POST /api/issues`, `PATCH /api/issues/{id}`.
-- `POST /api/media/upload`, `GET /api/media/{id}`.
-- `GET /api/reports/{kind}` e `GET /api/reports/{kind}/{csv|pdf}` (`trips`, `fuel`, `accounting`, `statement`, `admin`).
-- `GET /api/admin/audit-logs`, `GET /api/admin/notifications`, `GET/PUT /api/admin/settings`, `POST /api/admin/check-forgotten`.
+## 10. API Overview
 
-In modalità `ENV=dev`, la documentazione interattiva OpenAPI è disponibile su `/api/docs`.
+- `GET /health`: Health & DB check.
+- `GET /api/onboarding/status`, `POST /api/onboarding/bootstrap`: One-time initial admin & fleet setup.
+- `GET /api/me`: Authenticated user profile and assigned group budgets.
+- `GET /api/dashboard`: Live fleet state, personal KPIs, alerts, and admin global summary.
+- `GET/POST /api/vehicles`, `PATCH/DELETE /api/vehicles/{id}`, `POST /api/vehicles/{id}/restore`, `POST /api/vehicles/{id}/documents`, `GET /api/vehicles/anomalies`: Fleet CRUD, documents, discrepancies, and rental mileage contract status (`rental_km`).
+- `GET/POST /api/trips/start`, `POST /api/trips/retroactive`, `PATCH /api/trips/{id}`, `DELETE /api/trips/{id}`, `POST /api/trips/{id}/stop`, `POST /api/trips/{id}/end`, `POST /api/trips/{id}/cancel`, `POST /api/trips/{id}/force-close`, `POST /api/trips/anomalies/{id}/reconstruct`.
+- `GET/POST /api/refuels`, `GET /api/refuels/cycles`, `POST /api/refuels/{id}/rectify`, `DELETE /api/refuels/{id}`.
+- `GET /api/accounting/my-summary`, `GET /api/accounting/personal-overview`, `GET /api/accounting/group-summary`, `GET /api/accounting/ledger`, `POST /api/accounting/settlements`, `POST /api/accounting/reimbursements`, `POST /api/accounting/common-fund`.
+- `GET/POST /api/budgets`, `PATCH/DELETE /api/budgets/{id}`, `POST /api/budgets/{id}/movements`: Group accounts and budgets.
+- `GET/POST /api/issues`, `PATCH/DELETE /api/issues/{id}`: Vehicle maintenance issues.
+- `GET /api/media`, `POST /api/media/upload`, `GET/DELETE /api/media/{id}`, `POST /api/media/{id}/review`.
+- `GET /api/notifications`, `POST /api/notifications/read-all`, `POST /api/notifications/{id}/read`, `GET /api/notifications/push/config`, `POST /api/notifications/push/subscribe`, `POST /api/notifications/push/unsubscribe`, `POST /api/notifications/push/test`.
+- `GET /api/reports/{kind}`, `GET /api/reports/{kind}/{csv|pdf}` (`trips`, `fuel`, `accounting`, `statement`, `admin`).
+- `GET /api/admin/audit-logs`, `GET/PUT /api/admin/settings`, `POST /api/admin/check-forgotten`.
+
+In `ENV=dev`, interactive OpenAPI docs are served at `/api/docs`.
 
 ---
 
-## 11. Sviluppo Locale ed Esecuzione Test
+## 11. Local Development & Testing
+
 ```bash
 python -m venv .venv
-# Windows: .venv\Scripts\activate  | Linux/macOS: source .venv/bin/activate
+# Windows: .venv\Scripts\activate  |  Linux/macOS: source .venv/bin/activate
 pip install -r requirements.txt
 pytest -v
 ```
-Per avviare il server in locale con utente mock (solo `ENV=dev`):
+
+Run the local dev server with a mock user (`ENV=dev` only):
 ```bash
 ENV=dev MOCK_USER_EMAIL=admin@example.com DATABASE_URL=sqlite:///./data/fleet.db DATA_DIR=./data uvicorn app.main:app --reload
 ```
@@ -191,6 +216,8 @@ ENV=dev MOCK_USER_EMAIL=admin@example.com DATABASE_URL=sqlite:///./data/fleet.db
 ---
 
 ## 12. Troubleshooting
-- **Errore 401 "Autenticazione Cloudflare Access richiesta"**: in produzione il backend rifiuta chiamate dirette prive di `Cf-Access-Jwt-Assertion` valido. Verificare che l'accesso avvenga tramite dominio Cloudflare Access e che `CF_ACCESS_AUD` / `CF_ACCESS_TEAM_DOMAIN` siano corretti.
-- **Errore 403 "Utente autenticato non censito"**: il volontario ha superato l'OTP Cloudflare ma non è ancora stato aggiunto nella scheda **Utenti & Audit** dall'amministratore.
-- **Database locked in picchi concorrenti**: SQLite usa `WAL` e `busy_timeout=10000` ms + `BEGIN IMMEDIATE` sulle scritture critiche; verificare che il volume `./data` risieda su filesystem locale Linux (evitare NFS/SMB per file SQLite).
+
+- **401 "Autenticazione Cloudflare Access richiesta"**: In production, direct requests without a valid `Cf-Access-Jwt-Assertion` header are rejected. Ensure requests enter through Cloudflare Access and verify `CF_ACCESS_AUD` / `CF_ACCESS_TEAM_DOMAIN`.
+- **403 "Utente autenticato non censito"**: The user passed Cloudflare OTP, but their email is not yet linked to an active user in **Utenti & Audit**.
+- **iOS PWA Notifications Not Appearing**: On iOS/iPadOS, Safari only permits Web Push after installing via **Share → Add to Home Screen** and launching from the Home Screen icon.
+- **SQLite Lock Under Load**: Ensure `./data` resides on a local Linux filesystem (not NFS/SMB) so SQLite WAL mode works reliably.

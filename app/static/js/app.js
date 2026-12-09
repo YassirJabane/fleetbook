@@ -103,6 +103,9 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     auditLogs: [],
     settingsData: { org_name: "", project_name: "", forgotten_trip_hours: 12 },
     outbox: [],
+    notifications: [],
+    unreadNotificationsCount: 0,
+    pushState: { supported: false, permission: "default", subscribed: false, subscribedCount: 0, busy: false, isIosNeedsInstall: false },
     reportPreview: { kind: "trips", rows: [], count: 0, statement: null },
     reportFilters: { kind: "trips", vehicle_id: "", driver_id: "", user_id: "", budget_id: initialBudgetId, trip_type: "", destination: "", date_from: "", date_to: "" },
     tripFilters: { vehicle_id: "", status: "", trip_type: "" },
@@ -715,7 +718,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
       } else if (nextTab === "admin" && this.isAdmin) {
         await this.loadAdminData();
       } else if (nextTab === "profile") {
-        await Promise.all([this.refreshOutbox(), this.loadPersonalOverview()]);
+        await Promise.all([this.refreshOutbox(), this.loadPersonalOverview(), this.loadNotifications(), this.initPushState()]);
       }
     },
 
@@ -734,7 +737,9 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
           this.loadRefuels(),
           this.loadIssues(),
           this.loadMedia(),
+          this.loadNotifications(),
         ]);
+        this.initPushState();
         if (this.isAdmin) {
           await Promise.all([this.loadAnomalies(), this.loadAdminData()]);
         }
@@ -935,6 +940,144 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         if (String(this.activeBudgetId || "") === reqBudgetId) {
           this.toast(err.message, "danger");
         }
+      }
+    },
+
+    async loadNotifications() {
+      try {
+        const res = await this.fetchWithCache("notifications", "/api/notifications");
+        this.notifications = res.items || [];
+        this.unreadNotificationsCount = Number(res.unread_count || 0);
+      } catch (_) {}
+    },
+
+    async markNotificationRead(id) {
+      if (!this.online) return;
+      try {
+        await window.SCUApi.request("POST", `/api/notifications/${id}/read`);
+        await this.loadNotifications();
+      } catch (_) {}
+    },
+
+    async markAllNotificationsRead() {
+      if (!this.online) return;
+      try {
+        await window.SCUApi.request("POST", "/api/notifications/read-all");
+        await this.loadNotifications();
+        this.toast("Tutte le notifiche segnate come lette", "success");
+      } catch (err) {
+        this.toast(err.message, "danger");
+      }
+    },
+
+    urlBase64ToUint8Array(base64String) {
+      const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+      const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+      const rawData = window.atob(base64);
+      const outputArray = new Uint8Array(rawData.length);
+      for (let i = 0; i < rawData.length; ++i) {
+        outputArray[i] = rawData.charCodeAt(i);
+      }
+      return outputArray;
+    },
+
+    async initPushState() {
+      const ua = navigator.userAgent || "";
+      const isIos = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+      const isStandalone = window.matchMedia?.("(display-mode: standalone)").matches || window.navigator.standalone === true;
+      const supported = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+      this.pushState.isIosNeedsInstall = isIos && !isStandalone;
+      this.pushState.supported = supported;
+      this.pushState.permission = "Notification" in window ? Notification.permission : "unsupported";
+      if (!supported) return;
+      try {
+        const reg = await navigator.serviceWorker.ready;
+        const sub = await reg.pushManager.getSubscription();
+        this.pushState.subscribed = Boolean(sub);
+      } catch (_) {
+        this.pushState.subscribed = false;
+      }
+      if (this.online) {
+        try {
+          const cfg = await window.SCUApi.request("GET", "/api/notifications/push/config");
+          this.pushState.subscribedCount = Number(cfg.subscribed_count || 0);
+        } catch (_) {}
+      }
+    },
+
+    async enablePushNotifications() {
+      if (this.pushState.busy) return;
+      if (!this.pushState.supported) {
+        this.toast("Push non supportate su questo browser. Installa la PWA o usa Chrome/Safari aggiornati.", "warning");
+        return;
+      }
+      this.pushState.busy = true;
+      try {
+        const perm = await Notification.requestPermission();
+        this.pushState.permission = perm;
+        if (perm !== "granted") {
+          this.toast("Permesso notifiche negato sul dispositivo", "warning");
+          return;
+        }
+        const cfg = await window.SCUApi.request("GET", "/api/notifications/push/config");
+        const reg = await navigator.serviceWorker.ready;
+        let sub = await reg.pushManager.getSubscription();
+        if (!sub) {
+          sub = await reg.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: this.urlBase64ToUint8Array(cfg.vapid_public_key),
+          });
+        }
+        const json = sub.toJSON();
+        await window.SCUApi.request("POST", "/api/notifications/push/subscribe", {
+          endpoint: sub.endpoint,
+          keys: {
+            p256dh: json.keys?.p256dh || "",
+            auth: json.keys?.auth || "",
+          },
+        });
+        this.pushState.subscribed = true;
+        await this.initPushState();
+        this.toast("Notifiche PWA attivate su questo dispositivo", "success");
+      } catch (err) {
+        this.toast("Attivazione notifiche fallita: " + err.message, "danger");
+      } finally {
+        this.pushState.busy = false;
+      }
+    },
+
+    async disablePushNotifications() {
+      if (this.pushState.busy) return;
+      this.pushState.busy = true;
+      try {
+        const reg = await navigator.serviceWorker.ready;
+        const sub = await reg.pushManager.getSubscription();
+        if (sub) {
+          await window.SCUApi.request("POST", "/api/notifications/push/unsubscribe", {
+            endpoint: sub.endpoint,
+          }).catch(() => {});
+          await sub.unsubscribe();
+        }
+        this.pushState.subscribed = false;
+        await this.initPushState();
+        this.toast("Notifiche PWA disattivate su questo dispositivo", "info");
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.pushState.busy = false;
+      }
+    },
+
+    async sendTestPush() {
+      if (this.pushState.busy) return;
+      this.pushState.busy = true;
+      try {
+        const res = await window.SCUApi.request("POST", "/api/notifications/push/test");
+        this.toast(`Notifica di prova inviata (${res.sent} dispositivo/i raggiunti)`, "success");
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.pushState.busy = false;
       }
     },
 

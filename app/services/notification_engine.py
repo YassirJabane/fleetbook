@@ -4,9 +4,23 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.models.enums import NotificationSeverity
 from app.models.system import Notification
+from app.services.push_engine import dispatch_push_for_notification
 from app.utils.logging import get_logger
 
 logger = get_logger("notifications")
+
+
+def _notification_url(entity_type: str | None) -> str:
+    et = (entity_type or "").lower()
+    if et in {"issue", "vehicle_issue"}:
+        return "/manutenzione"
+    if et in {"trip", "trip_segment", "odometer_anomaly", "anomaly"}:
+        return "/viaggi"
+    if et in {"refuel", "refuel_cycle"}:
+        return "/rifornimenti"
+    if et in {"settlement", "accounting", "budget"}:
+        return "/contabilita"
+    return "/"
 
 
 def send_telegram_alert(title: str, message: str) -> bool:
@@ -39,6 +53,7 @@ def create_notification(
     entity_type: str | None = None,
     entity_id: int | None = None,
     notify_telegram: bool = False,
+    notify_push: bool = True,
 ) -> Notification:
     notif = Notification(
         user_id=user_id,
@@ -53,4 +68,17 @@ def create_notification(
     db.flush()
     if notify_telegram:
         send_telegram_alert(title, message)
+    if notify_push:
+        try:
+            dispatch_push_for_notification(
+                db,
+                title=title,
+                body=message,
+                url=_notification_url(entity_type),
+                tag=f"fleetbook-{entity_type or 'alert'}-{entity_id or notif.id}",
+                user_id=user_id,
+                target_role=target_role,
+            )
+        except Exception as exc:
+            logger.warning("Dispatch Web Push fallito", extra={"extra_data": {"error": str(exc)}})
     return notif

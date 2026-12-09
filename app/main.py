@@ -16,6 +16,7 @@ from app.routers import (
     health,
     issues,
     media,
+    notifications,
     onboarding,
     pages,
     refuels,
@@ -100,6 +101,7 @@ def create_app() -> FastAPI:
     application.include_router(media.router)
     application.include_router(reports.router)
     application.include_router(admin.router)
+    application.include_router(notifications.router)
     application.include_router(pages.router)
 
     return application
