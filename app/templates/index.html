@@ -1836,7 +1836,7 @@
             <div class="form-grid">
               <div class="field field-full" x-show="startForm.allowVehiclePick">
                 <label class="label">Veicolo</label>
-                <select class="select" required x-model="startForm.vehicle_id" @change="onStartVehicleChange()">
+                <select class="select" required x-model="startForm.vehicle_id" x-effect="availableVehicles().length; startForm.vehicle_id; $nextTick(() => { $el.value = String(startForm.vehicle_id || ''); })" @change="onStartVehicleChange()">
                   <template x-for="v in availableVehicles()" :key="v.id">
                     <option :value="String(v.id)" x-text="`${v.name} (${v.plate})`"></option>
                   </template>
@@ -1845,9 +1845,9 @@
               <div class="field">
                 <label class="label">Guidatore</label>
                 <div class="flex items-center gap-2">
-                  <select class="select flex-1" :class="selectUserGroupClass(startForm.driver_id)" required x-model="startForm.driver_id" @change="onStartDriverChange()">
+                  <select class="select flex-1" :class="selectUserGroupClass(startForm.driver_id)" required x-model="startForm.driver_id" x-effect="activeUsers.length; startForm.driver_id; $nextTick(() => { $el.value = String(startForm.driver_id || ''); })" @change="onStartDriverChange()">
                     <option value="">Seleziona chi guida</option>
-                    <template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="u.id" x-text="userOptionLabel(u)"></option></template>
+                    <template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="String(u.id)" x-text="userOptionLabel(u)"></option></template>
                   </select>
                   <button type="button" class="btn btn-sm" @click="startForm.driver_id = String(user.id); onStartDriverChange()" title="Imposta te stesso come guidatore">Io</button>
                 </div>
@@ -1907,10 +1907,10 @@
                   <div class="form-grid mt-2">
                     <div class="field field-full" x-show="budgets.length > 0">
                       <label class="label">Gruppo / Budget (opzionale)</label>
-                      <select class="select" x-model="startForm.budget_id">
+                      <select class="select" x-model="startForm.budget_id" x-effect="budgets.length; startForm.budget_id; $nextTick(() => { $el.value = String(startForm.budget_id || ''); })">
                         <option value="">Auto-rilevato dai membri del viaggio</option>
                         <template x-for="b in budgets.filter(x => x.is_active)" :key="b.id">
-                          <option :value="b.id" x-text="budgetOptionLabel(b)"></option>
+                          <option :value="String(b.id)" x-text="budgetOptionLabel(b)"></option>
                         </template>
                       </select>
                     </div>
@@ -1992,10 +1992,10 @@
                   <div class="form-grid mt-2">
                     <div class="field field-full" x-show="budgets.length > 0">
                       <label class="label">Gruppo / Budget (opzionale)</label>
-                      <select class="select" x-model="stopForm.budget_id">
+                      <select class="select" x-model="stopForm.budget_id" x-effect="budgets.length; stopForm.budget_id; $nextTick(() => { $el.value = String(stopForm.budget_id || ''); })">
                         <option value="">Auto-rilevato dai membri</option>
                         <template x-for="b in budgets.filter(x => x.is_active)" :key="b.id">
-                          <option :value="b.id" x-text="budgetOptionLabel(b)"></option>
+                          <option :value="String(b.id)" x-text="budgetOptionLabel(b)"></option>
                         </template>
                       </select>
                     </div>
@@ -2020,19 +2020,19 @@
             <div class="form-grid">
               <div class="field">
                 <label class="label">Veicolo</label>
-                <select class="select" required x-model="retroForm.vehicle_id" @change="onRetroVehicleChange()">
-                  <template x-for="v in dashboard.vehicles" :key="v.id">
-                    <option :value="v.id" x-text="`${v.name} (${v.plate})`"></option>
+                <select class="select" required x-model="retroForm.vehicle_id" x-effect="dashboard.vehicles.length; retroForm.vehicle_id; $nextTick(() => { $el.value = String(retroForm.vehicle_id || ''); })" @change="onRetroVehicleChange()">
+                  <template x-for="v in orderedDashboardVehicles()" :key="v.id">
+                    <option :value="String(v.id)" x-text="`${v.name} (${v.plate})`"></option>
                   </template>
                 </select>
               </div>
               <div class="field">
                 <label class="label">Guidatore</label>
                 <div class="flex items-center gap-2">
-                  <select class="select flex-1" :class="selectUserGroupClass(retroForm.driver_id)" required x-model="retroForm.driver_id" @change="onRetroDriverChange()">
+                  <select class="select flex-1" :class="selectUserGroupClass(retroForm.driver_id)" required x-model="retroForm.driver_id" x-effect="activeUsers.length; retroForm.driver_id; $nextTick(() => { $el.value = String(retroForm.driver_id || ''); })" @change="onRetroDriverChange()">
                     <option value="">Seleziona chi ha guidato</option>
                     <template x-for="u in sortedActiveUsers()" :key="u.id">
-                      <option :class="userOptionClass(u)" :value="u.id" x-text="userOptionLabel(u)"></option>
+                      <option :class="userOptionClass(u)" :value="String(u.id)" x-text="userOptionLabel(u)"></option>
                     </template>
                   </select>
                   <button type="button" class="btn btn-sm" @click="retroForm.driver_id = String(user.id); onRetroDriverChange()" title="Imposta te stesso come guidatore">Io</button>
@@ -2097,10 +2097,10 @@
                       </div>
                       <div class="field field-full" x-show="budgets.length > 0">
                         <label class="label">Gruppo / Budget segmento (opzionale)</label>
-                        <select class="select" x-model="seg.budget_id">
+                        <select class="select" x-model="seg.budget_id" x-effect="budgets.length; seg.budget_id; $nextTick(() => { $el.value = String(seg.budget_id || ''); })">
                           <option value="">Auto-rilevato dai membri</option>
                           <template x-for="b in budgets.filter(x => x.is_active)" :key="b.id">
-                            <option :value="b.id" x-text="budgetOptionLabel(b)"></option>
+                            <option :value="String(b.id)" x-text="budgetOptionLabel(b)"></option>
                           </template>
                         </select>
                       </div>
@@ -2172,9 +2172,9 @@
               </div>
               <div class="field">
                 <label class="label">Guidatore</label>
-                <select class="select" :class="selectUserGroupClass(editTripForm.driver_id)" required x-model="editTripForm.driver_id" @change="onEditTripDriverChange()">
+                <select class="select" :class="selectUserGroupClass(editTripForm.driver_id)" required x-model="editTripForm.driver_id" x-effect="activeUsers.length; editTripForm.driver_id; $nextTick(() => { $el.value = String(editTripForm.driver_id || ''); })" @change="onEditTripDriverChange()">
                   <option value="">Seleziona guidatore</option>
-                  <template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="u.id" x-text="userOptionLabel(u)"></option></template>
+                  <template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="String(u.id)" x-text="userOptionLabel(u)"></option></template>
                 </select>
               </div>
               <div class="field">
@@ -2236,10 +2236,10 @@
                       </div>
                       <div class="field field-full" x-show="budgets.length > 0">
                         <label class="label">Gruppo / Budget segmento (opzionale)</label>
-                        <select class="select" x-model="seg.budget_id">
+                        <select class="select" x-model="seg.budget_id" x-effect="budgets.length; seg.budget_id; $nextTick(() => { $el.value = String(seg.budget_id || ''); })">
                           <option value="">Auto-rilevato dai membri</option>
                           <template x-for="b in budgets.filter(x => x.is_active)" :key="b.id">
-                            <option :value="b.id" x-text="budgetOptionLabel(b)"></option>
+                            <option :value="String(b.id)" x-text="budgetOptionLabel(b)"></option>
                           </template>
                         </select>
                       </div>
@@ -2415,8 +2415,8 @@
             <div class="form-grid">
               <div class="field">
                 <label class="label">Veicolo</label>
-                <select class="select" required x-model="refuelForm.vehicle_id" @change="onRefuelVehicleChange()">
-                  <template x-for="v in dashboard.vehicles" :key="v.id"><option :value="v.id" x-text="v.name"></option></template>
+                <select class="select" required x-model="refuelForm.vehicle_id" x-effect="dashboard.vehicles.length; refuelForm.vehicle_id; $nextTick(() => { $el.value = String(refuelForm.vehicle_id || ''); })" @change="onRefuelVehicleChange()">
+                  <template x-for="v in orderedDashboardVehicles()" :key="v.id"><option :value="String(v.id)" x-text="`${v.name} (${v.plate})`"></option></template>
                 </select>
               </div>
               <div class="field">
@@ -2443,8 +2443,8 @@
               <template x-if="isAdmin">
                 <div class="field">
                   <label class="label">Pagatore</label>
-                  <select class="select" :class="selectUserGroupClass(refuelForm.payer_id)" x-model="refuelForm.payer_id">
-                    <template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="u.id" x-text="userOptionLabel(u)"></option></template>
+                  <select class="select" :class="selectUserGroupClass(refuelForm.payer_id)" x-model="refuelForm.payer_id" x-effect="activeUsers.length; refuelForm.payer_id; $nextTick(() => { $el.value = String(refuelForm.payer_id || ''); })">
+                    <template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="String(u.id)" x-text="userOptionLabel(u)"></option></template>
                   </select>
                 </div>
               </template>
@@ -2472,10 +2472,10 @@
                   <summary class="disclosure-summary">+ Opzioni avanzate (Gruppo)</summary>
                   <div class="field mt-2">
                     <label class="label">Gruppo / Budget (opzionale)</label>
-                    <select class="select" x-model="refuelForm.budget_id">
+                    <select class="select" x-model="refuelForm.budget_id" x-effect="budgets.length; refuelForm.budget_id; $nextTick(() => { $el.value = String(refuelForm.budget_id || ''); })">
                       <option value="">Nessun gruppo specifico</option>
                       <template x-for="b in budgets.filter(x => x.is_active)" :key="b.id">
-                        <option :value="b.id" x-text="budgetOptionLabel(b)"></option>
+                        <option :value="String(b.id)" x-text="budgetOptionLabel(b)"></option>
                       </template>
                     </select>
                   </div>
@@ -2514,7 +2514,7 @@
           <form @submit.prevent="submitIssue()">
             <div class="card-header"><h3 class="card-title">Nuova Segnalazione</h3><button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button></div>
             <div class="form-grid">
-              <div class="field"><label class="label">Veicolo</label><select class="select" required x-model="issueForm.vehicle_id"><template x-for="v in dashboard.vehicles" :key="v.id"><option :value="v.id" x-text="v.name"></option></template></select></div>
+              <div class="field"><label class="label">Veicolo</label><select class="select" required x-model="issueForm.vehicle_id" x-effect="dashboard.vehicles.length; issueForm.vehicle_id; $nextTick(() => { $el.value = String(issueForm.vehicle_id || ''); })"><template x-for="v in orderedDashboardVehicles()" :key="v.id"><option :value="String(v.id)" x-text="`${v.name} (${v.plate})`"></option></template></select></div>
               <div class="field"><label class="label">Categoria</label><select class="select" x-model="issueForm.category"><option value="DAMAGE">Danno</option><option value="MECHANICAL">Meccanica</option><option value="WARNING_LIGHT">Spia accesa</option><option value="TIRES">Pneumatici</option><option value="CLEANING">Pulizia</option><option value="OTHER">Altro</option></select></div>
               <div class="field"><label class="label">Priorità</label><select class="select" x-model="issueForm.priority"><option value="LOW">Bassa</option><option value="MEDIUM">Media</option><option value="HIGH">Alta</option><option value="CRITICAL">Critica</option></select></div>
               <div class="field field-full"><label class="label">Descrizione</label><textarea class="textarea" required x-model="issueForm.description"></textarea></div>
@@ -2560,8 +2560,8 @@
           <form @submit.prevent="submitSettlement()">
             <div class="card-header"><h3 class="card-title">Registra Pareggiamento</h3><button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button></div>
             <div class="form-grid">
-              <div class="field"><label class="label">Chi paga</label><select class="select" required :class="selectUserGroupClass(settlementForm.from_user_id)" x-model="settlementForm.from_user_id"><template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="u.id" x-text="userOptionLabel(u)"></option></template></select></div>
-              <div class="field"><label class="label">Chi riceve</label><select class="select" required :class="selectUserGroupClass(settlementForm.to_user_id)" x-model="settlementForm.to_user_id"><template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="u.id" x-text="userOptionLabel(u)"></option></template></select></div>
+              <div class="field"><label class="label">Chi paga</label><select class="select" required :class="selectUserGroupClass(settlementForm.from_user_id)" x-model="settlementForm.from_user_id" x-effect="activeUsers.length; settlementForm.from_user_id; $nextTick(() => { $el.value = String(settlementForm.from_user_id || ''); })"><template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="String(u.id)" x-text="userOptionLabel(u)"></option></template></select></div>
+              <div class="field"><label class="label">Chi riceve</label><select class="select" required :class="selectUserGroupClass(settlementForm.to_user_id)" x-model="settlementForm.to_user_id" x-effect="activeUsers.length; settlementForm.to_user_id; $nextTick(() => { $el.value = String(settlementForm.to_user_id || ''); })"><template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="String(u.id)" x-text="userOptionLabel(u)"></option></template></select></div>
               <div class="field"><label class="label">Importo (€)</label><input class="input" type="number" step="0.01" min="0.01" required x-model="settlementForm.amount_eur" /></div>
               <div class="field"><label class="label">Modalità</label><input class="input" type="text" required x-model="settlementForm.payment_method" /></div>
               <div class="field field-full"><label class="label">Note</label><input class="input" type="text" x-model="settlementForm.notes" /></div>
@@ -2575,7 +2575,7 @@
           <form @submit.prevent="submitAdjustment()">
             <div class="card-header"><h3 class="card-title" x-text="adjustmentForm.kind==='reimbursement' ? 'Registra Rimborso Ente' : 'Versamento Cassa Comune'"></h3><button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button></div>
             <div class="form-grid">
-              <div class="field"><label class="label">Volontario</label><select class="select" required :class="selectUserGroupClass(adjustmentForm.user_id)" x-model="adjustmentForm.user_id"><template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="u.id" x-text="userOptionLabel(u)"></option></template></select></div>
+              <div class="field"><label class="label">Volontario</label><select class="select" required :class="selectUserGroupClass(adjustmentForm.user_id)" x-model="adjustmentForm.user_id" x-effect="activeUsers.length; adjustmentForm.user_id; $nextTick(() => { $el.value = String(adjustmentForm.user_id || ''); })"><template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="String(u.id)" x-text="userOptionLabel(u)"></option></template></select></div>
               <div class="field"><label class="label">Importo (€)</label><input class="input" type="number" step="0.01" min="0.01" required x-model="adjustmentForm.amount_eur" /></div>
               <div class="field field-full"><label class="label">Descrizione</label><input class="input" type="text" required x-model="adjustmentForm.description" /></div>
               <div class="field field-full"><button class="btn btn-primary btn-block" :disabled="submitting" type="submit" x-text="submitting ? 'Salvataggio...' : 'Conferma'"></button></div>
@@ -2710,10 +2710,10 @@
               <div class="field"><label class="label">Scadenza Revisione</label><input class="input" type="date" x-model="vehicleForm.inspection_expiry" /></div>
               <div class="field field-full" x-show="budgets.length > 0">
                 <label class="label">Account Gruppo proprietario (opzionale)</label>
-                <select class="select" x-model="vehicleForm.budget_id">
+                <select class="select" x-model="vehicleForm.budget_id" x-effect="budgets.length; vehicleForm.budget_id; $nextTick(() => { $el.value = String(vehicleForm.budget_id || ''); })">
                   <option value="">Condiviso / Nessun account esclusivo</option>
                   <template x-for="b in budgets.filter(x => x.is_active)" :key="b.id">
-                    <option :value="b.id" x-text="b.name"></option>
+                    <option :value="String(b.id)" x-text="b.name"></option>
                   </template>
                 </select>
               </div>
@@ -2779,7 +2779,7 @@
               <div class="field field-full"><label class="check-label"><input type="checkbox" x-model="reconstructForm.dismiss" /><span>Archivia come non attribuibile (nessun addebito)</span></label></div>
               <template x-if="!reconstructForm.dismiss">
                 <div class="field field-full form-grid">
-                  <div class="field"><label class="label">Guidatore effettivo</label><select class="select" required :class="selectUserGroupClass(reconstructForm.driver_id)" x-model="reconstructForm.driver_id"><template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="u.id" x-text="userOptionLabel(u)"></option></template></select></div>
+                  <div class="field"><label class="label">Guidatore effettivo</label><select class="select" required :class="selectUserGroupClass(reconstructForm.driver_id)" x-model="reconstructForm.driver_id" x-effect="activeUsers.length; reconstructForm.driver_id; $nextTick(() => { $el.value = String(reconstructForm.driver_id || ''); })"><template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="String(u.id)" x-text="userOptionLabel(u)"></option></template></select></div>
                   <div class="field">
                     <label class="label">Modalità</label>
                     <div class="trip-type-slider" :class="{'is-personal': reconstructForm.trip_type==='PERSONAL'}" role="radiogroup" aria-label="Modalità ricostruzione">
@@ -2882,11 +2882,11 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/vendor/chart.umd.min.js"></script>
-<script src="/static/js/icons.js?v=17"></script>
-<script src="/static/js/media.js?v=17"></script>
-<script src="/static/js/db.js?v=17"></script>
-<script src="/static/js/api.js?v=17"></script>
-<script src="/static/js/sync.js?v=17"></script>
-<script src="/static/js/app.js?v=17"></script>
+<script src="/static/js/icons.js?v=18"></script>
+<script src="/static/js/media.js?v=18"></script>
+<script src="/static/js/db.js?v=18"></script>
+<script src="/static/js/api.js?v=18"></script>
+<script src="/static/js/sync.js?v=18"></script>
+<script src="/static/js/app.js?v=18"></script>
 <script defer src="/static/js/vendor/alpine.min.js"></script>
 {% endblock %}

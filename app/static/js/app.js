@@ -1172,12 +1172,13 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     openRetroTripModal(vehicle = null) {
       const ab = this.activeBudget;
       const primaryId = ab ? (ab.vehicle_id || (Array.isArray(ab.vehicle_ids) && ab.vehicle_ids[0])) : null;
-      const groupVeh = primaryId ? this.dashboard.vehicles.find((x) => Number(x.id) === Number(primaryId)) : null;
-      const v = vehicle || groupVeh || this.dashboard.vehicles[0];
+      const ordered = this.orderedDashboardVehicles();
+      const groupVeh = primaryId ? ordered.find((x) => Number(x.id) === Number(primaryId)) : null;
+      const v = vehicle || groupVeh || ordered[0];
       const baseKm = v ? v.current_odometer : 0;
       const nowStr = this.toLocalInputDT(new Date());
       this.retroForm = {
-        vehicle_id: v ? v.id : "",
+        vehicle_id: v ? String(v.id) : "",
         driver_id: "",
         started_at: nowStr,
         ended_at: nowStr,
@@ -1200,7 +1201,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     },
 
     onRetroVehicleChange() {
-      const v = this.dashboard.vehicles.find((x) => Number(x.id) === Number(this.retroForm.vehicle_id));
+      const v = this.orderedDashboardVehicles().find((x) => String(x.id) === String(this.retroForm.vehicle_id));
       if (v && this.retroForm.segments.length === 1) {
         this.retroForm.segments[0].start_odometer = v.current_odometer;
         this.retroForm.segments[0].end_odometer = v.current_odometer;
@@ -1312,7 +1313,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     },
 
     onRefuelVehicleChange() {
-      const v = this.dashboard.vehicles.find((x) => Number(x.id) === Number(this.refuelForm.vehicle_id));
+      const v = this.orderedDashboardVehicles().find((x) => String(x.id) === String(this.refuelForm.vehicle_id));
       if (v) {
         this.refuelForm.odometer = v.current_odometer;
       }
@@ -1338,11 +1339,12 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     openRefuelModal(vehicle = null) {
       const ab = this.activeBudget;
       const primaryId = ab ? (ab.vehicle_id || (Array.isArray(ab.vehicle_ids) && ab.vehicle_ids[0])) : null;
-      const groupVeh = primaryId ? this.dashboard.vehicles.find((x) => Number(x.id) === Number(primaryId)) : null;
-      const v = vehicle || groupVeh || this.dashboard.vehicles[0];
+      const ordered = this.orderedDashboardVehicles();
+      const groupVeh = primaryId ? ordered.find((x) => Number(x.id) === Number(primaryId)) : null;
+      const v = vehicle || groupVeh || ordered[0];
       this.refuelForm = {
-        vehicle_id: v ? v.id : "",
-        payer_id: this.user.id,
+        vehicle_id: v ? String(v.id) : "",
+        payer_id: this.user.id ? String(this.user.id) : "",
         odometer: v ? v.current_odometer : 0,
         amount_eur: "",
         liters: "",
@@ -1442,9 +1444,10 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     },
 
     openIssueModal(vehicle = null) {
-      const v = vehicle || this.dashboard.vehicles[0];
+      const ordered = this.orderedDashboardVehicles();
+      const v = vehicle || ordered[0];
       this.issueForm = {
-        vehicle_id: v ? v.id : "",
+        vehicle_id: v ? String(v.id) : "",
         category: "MECHANICAL",
         priority: "MEDIUM",
         description: "",
@@ -1466,8 +1469,8 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     openSettlementModal() {
       const other = this.activeUsers.find((u) => u.id !== this.user.id);
       this.settlementForm = {
-        from_user_id: this.user.id,
-        to_user_id: other ? other.id : "",
+        from_user_id: this.user.id ? String(this.user.id) : "",
+        to_user_id: other ? String(other.id) : "",
         amount_eur: "",
         payment_method: "Bonifico / Contanti",
         budget_id: this.activeBudgetId ? String(this.activeBudgetId) : "",
@@ -1480,7 +1483,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
       const firstUser = this.activeUsers[0];
       this.adjustmentForm = {
         kind,
-        user_id: firstUser ? firstUser.id : "",
+        user_id: firstUser ? String(firstUser.id) : "",
         amount_eur: "",
         budget_id: this.activeBudgetId ? String(this.activeBudgetId) : "",
         description: kind === "reimbursement" ? "Rimborso spese carburante" : "Versamento cassa comune",
@@ -1556,7 +1559,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
       const first = this.activeUsers[0];
       this.reconstructForm = {
         anomaly_id: anom.id,
-        driver_id: first ? first.id : "",
+        driver_id: first ? String(first.id) : "",
         trip_type: "WORK",
         destination: "Ricostruzione amministrativa",
         passenger_ids: [],
