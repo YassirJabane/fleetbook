@@ -21,7 +21,7 @@ from app.models.trip import Trip, TripPassenger, TripSegment
 from app.models.user import User
 from app.models.vehicle import Vehicle
 from app.services import accounting_engine, budget_engine
-from app.utils.money import ZERO, D, quantize_eur
+from app.utils.money import ZERO, D, quantize_eur, quantize_liters
 from app.utils.time import format_it_date, format_it_dt, now_rome, to_rome
 
 
@@ -137,14 +137,42 @@ def query_fuel_report_rows(
     if budget_id is not None:
         stmt = stmt.where(Refuel.budget_id == budget_id)
 
+    refuels_list = list(db.scalars(stmt))
+    vids = sorted({r.vehicle_id for r in refuels_list})
+    delta_map: dict[int, int | None] = {}
+    if vids:
+        all_active = list(
+            db.scalars(
+                select(Refuel)
+                .where(Refuel.vehicle_id.in_(vids), Refuel.status == RefuelStatus.ACTIVE)
+                .order_by(Refuel.vehicle_id.asc(), Refuel.odometer.asc(), Refuel.refuel_date.asc(), Refuel.id.asc())
+            )
+        )
+        prev_by_vid: dict[int, Refuel] = {}
+        for ar in all_active:
+            prev_r = prev_by_vid.get(ar.vehicle_id)
+            if prev_r is None:
+                v_obj = vehicles_map.get(ar.vehicle_id)
+                if v_obj and v_obj.rental_start_odometer is not None and v_obj.rental_start_odometer < ar.odometer:
+                    delta_map[ar.id] = ar.odometer - v_obj.rental_start_odometer
+                else:
+                    delta_map[ar.id] = None
+            else:
+                diff = ar.odometer - prev_r.odometer
+                delta_map[ar.id] = diff if diff >= 0 else None
+            prev_by_vid[ar.vehicle_id] = ar
+
     rows: list[dict[str, Any]] = []
-    for r in db.scalars(stmt):
+    for r in refuels_list:
         rdt = to_rome(r.refuel_date)
         if date_from and rdt and rdt < to_rome(date_from):
             continue
         if date_to and rdt and rdt > to_rome(date_to):
             continue
         v = vehicles_map.get(r.vehicle_id)
+        orig_curr = r.original_currency or "EUR"
+        orig_amt = quantize_eur(r.original_amount if r.original_amount is not None else r.amount_eur)
+        km_delta = delta_map.get(r.id)
         rows.append(
             {
                 "refuel_id": r.id,
@@ -153,8 +181,11 @@ def query_fuel_report_rows(
                 "targa": v.plate if v else "-",
                 "pagatore": users_map.get(r.payer_id, f"#{r.payer_id}"),
                 "chilometraggio": r.odometer,
+                "km_dal_precedente": str(km_delta) if km_delta is not None else "-",
                 "litri": f"{D(r.liters):.3f}",
                 "importo": f"{quantize_eur(r.amount_eur):.2f}",
+                "valuta_originale": orig_curr,
+                "importo_originale": f"{orig_amt:.2f}",
                 "prezzo_litro": f"{D(r.price_per_liter):.4f}",
                 "tipologia": "Pieno completo" if r.refuel_type.value == "FULL" else "Parziale",
                 "rif_foto": f"media#{r.receipt_photo_id}" if r.receipt_photo_id else "-",
@@ -591,15 +622,21 @@ def export_report(
             ("Targa", "targa"),
             ("Pagatore", "pagatore"),
             ("Km", "chilometraggio"),
+            ("Δ Km", "km_dal_precedente"),
             ("Litri", "litri"),
             ("Importo €", "importo"),
+            ("Valuta", "valuta_originale"),
+            ("Orig.", "importo_originale"),
             ("€/L", "prezzo_litro"),
             ("Tipologia", "tipologia"),
             ("Foto", "rif_foto"),
         ]
         title = "Report Rifornimenti Carburante"
         total_eur = sum((D(r["importo"]) for r in rows), ZERO)
-        summary = [f"<b>Totale rifornimenti:</b> {len(rows)} — <b>Spesa complessiva:</b> {quantize_eur(total_eur):.2f} €"]
+        total_lit = quantize_liters(sum((D(r["litri"]) for r in rows), ZERO))
+        summary = [
+            f"<b>Totale rifornimenti:</b> {len(rows)} — <b>Litri totali:</b> {total_lit:.2f} L — <b>Spesa complessiva:</b> {quantize_eur(total_eur):.2f} €"
+        ]
     elif kind == "accounting":
         rows = query_accounting_report_rows(db, budget_id=flt.get("budget_id"))
         headers = [

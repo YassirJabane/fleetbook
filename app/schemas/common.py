@@ -2,7 +2,9 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
+
+CurrencyCode = Literal["EUR", "ZAR"]
 
 from app.models.enums import (
     BudgetCategory,
@@ -223,13 +225,22 @@ class RefuelCreateIn(BaseModel):
     vehicle_id: int
     payer_id: int | None = None
     odometer: int = Field(ge=0)
-    amount_eur: Decimal = Field(gt=0)
+    amount_eur: Decimal | None = Field(default=None, gt=0)
+    amount: Decimal | None = Field(default=None, gt=0)
+    currency: CurrencyCode = "EUR"
+    exchange_rate_zar_per_eur: Decimal | None = Field(default=None, gt=0)
     liters: Decimal = Field(gt=0)
     refuel_type: RefuelType
     refuel_date: datetime | None = None
     receipt_photo_id: int | None = None
     budget_id: int | None = None
     notes: str | None = Field(default=None, max_length=1000)
+
+    @model_validator(mode="after")
+    def _validate_amount_present(self) -> "RefuelCreateIn":
+        if self.amount is None and self.amount_eur is None:
+            raise ValueError("Specificare amount o amount_eur")
+        return self
 
 
 class RefuelRectifyIn(BaseModel):
@@ -238,6 +249,9 @@ class RefuelRectifyIn(BaseModel):
     new_payer_id: int | None = None
     new_odometer: int | None = Field(default=None, ge=0)
     new_amount_eur: Decimal | None = Field(default=None, gt=0)
+    new_amount: Decimal | None = Field(default=None, gt=0)
+    new_currency: CurrencyCode | None = None
+    new_exchange_rate_zar_per_eur: Decimal | None = Field(default=None, gt=0)
     new_liters: Decimal | None = Field(default=None, gt=0)
     new_refuel_type: RefuelType | None = None
     new_refuel_date: datetime | None = None
@@ -247,17 +261,39 @@ class RefuelRectifyIn(BaseModel):
 class SettlementCreateIn(BaseModel):
     from_user_id: int
     to_user_id: int
-    amount_eur: Decimal = Field(gt=0)
+    amount_eur: Decimal | None = Field(default=None, gt=0)
+    amount: Decimal | None = Field(default=None, gt=0)
+    currency: CurrencyCode = "EUR"
+    exchange_rate_zar_per_eur: Decimal | None = Field(default=None, gt=0)
     payment_method: str = Field(default="Bonifico / Contanti", min_length=2, max_length=60)
     budget_id: int | None = None
     notes: str | None = Field(default=None, max_length=500)
 
+    @model_validator(mode="after")
+    def _validate_amount_present(self) -> "SettlementCreateIn":
+        if self.amount is None and self.amount_eur is None:
+            raise ValueError("Specificare amount o amount_eur")
+        return self
+
+
+class SettlementCancelIn(BaseModel):
+    reason: str = Field(min_length=3, max_length=500)
+
 
 class AccountingAdjustmentIn(BaseModel):
     user_id: int
-    amount_eur: Decimal = Field(gt=0)
+    amount_eur: Decimal | None = Field(default=None, gt=0)
+    amount: Decimal | None = Field(default=None, gt=0)
+    currency: CurrencyCode = "EUR"
+    exchange_rate_zar_per_eur: Decimal | None = Field(default=None, gt=0)
     description: str = Field(min_length=3, max_length=300)
     budget_id: int | None = None
+
+    @model_validator(mode="after")
+    def _validate_amount_present(self) -> "AccountingAdjustmentIn":
+        if self.amount is None and self.amount_eur is None:
+            raise ValueError("Specificare amount o amount_eur")
+        return self
 
 
 class IssueCreateIn(BaseModel):
@@ -282,7 +318,10 @@ class BudgetCreateIn(BaseModel):
     name: str = Field(min_length=2, max_length=120)
     category: BudgetCategory = BudgetCategory.GENERAL
     group_name: str | None = Field(default=None, max_length=100)
-    allocated_amount_eur: Decimal = Field(ge=0)
+    allocated_amount_eur: Decimal | None = Field(default=None, ge=0)
+    allocated_amount: Decimal | None = Field(default=None, ge=0)
+    currency: CurrencyCode = "EUR"
+    exchange_rate_zar_per_eur: Decimal | None = Field(default=None, gt=0)
     vehicle_id: int | None = None
     vehicle_ids: list[int] | None = None
     period_start: date | None = None
@@ -293,12 +332,21 @@ class BudgetCreateIn(BaseModel):
     member_ids: list[int] = Field(default_factory=list)
     notes: str | None = Field(default=None, max_length=1000)
 
+    @model_validator(mode="after")
+    def _ensure_allocated_default(self) -> "BudgetCreateIn":
+        if self.allocated_amount is None and self.allocated_amount_eur is None:
+            self.allocated_amount_eur = Decimal("0.00")
+        return self
+
 
 class BudgetUpdateIn(BaseModel):
     name: str | None = Field(default=None, min_length=2, max_length=120)
     category: BudgetCategory | None = None
     group_name: str | None = Field(default=None, max_length=100)
     allocated_amount_eur: Decimal | None = Field(default=None, ge=0)
+    allocated_amount: Decimal | None = Field(default=None, ge=0)
+    currency: CurrencyCode | None = None
+    exchange_rate_zar_per_eur: Decimal | None = Field(default=None, gt=0)
     vehicle_id: int | None = None
     vehicle_ids: list[int] | None = None
     period_start: date | None = None
@@ -313,10 +361,19 @@ class BudgetUpdateIn(BaseModel):
 
 class BudgetTxCreateIn(BaseModel):
     tx_type: BudgetTxType
-    amount_eur: Decimal = Field(gt=0)
+    amount_eur: Decimal | None = Field(default=None, gt=0)
+    amount: Decimal | None = Field(default=None, gt=0)
+    currency: CurrencyCode = "EUR"
+    exchange_rate_zar_per_eur: Decimal | None = Field(default=None, gt=0)
     description: str = Field(min_length=2, max_length=300)
     vehicle_id: int | None = None
     tx_date: datetime | None = None
+
+    @model_validator(mode="after")
+    def _validate_amount_present(self) -> "BudgetTxCreateIn":
+        if self.amount is None and self.amount_eur is None:
+            raise ValueError("Specificare amount o amount_eur")
+        return self
 
 
 class MediaReviewIn(BaseModel):

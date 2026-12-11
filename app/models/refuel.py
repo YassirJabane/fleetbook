@@ -8,6 +8,7 @@ from sqlalchemy import (
     ForeignKey,
     Integer,
     Numeric,
+    String,
     Text,
     func,
 )
@@ -75,6 +76,11 @@ class Refuel(Base):
     )
     odometer: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
     amount_eur: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    original_currency: Mapped[str] = mapped_column(
+        String(3), nullable=False, default="EUR", server_default="EUR"
+    )
+    original_amount: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    exchange_rate_zar_per_eur: Mapped[Decimal | None] = mapped_column(Numeric(12, 6), nullable=True)
     liters: Mapped[Decimal] = mapped_column(Numeric(10, 3), nullable=False)
     price_per_liter: Mapped[Decimal] = mapped_column(Numeric(10, 4), nullable=False)
     refuel_type: Mapped[RefuelType] = mapped_column(

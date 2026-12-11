@@ -24,6 +24,7 @@ from app.routers.trips import serialize_trip
 from app.routers.vehicles import _serialize_vehicle
 from app.services import accounting_engine, budget_engine, trip_engine
 from app.models.budget import Budget, BudgetMember
+from app.utils.money import get_default_zar_per_eur
 from app.utils.time import now_rome
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
@@ -301,6 +302,10 @@ def get_dashboard(
         },
         "alerts": alerts,
         "global_summary": global_summary,
+        "currency": {
+            "zar_per_eur": str(get_default_zar_per_eur(db)),
+            "supported": ["EUR", "ZAR"],
+        },
         "charts": {
             "km_split": {
                 "work": work_km_total,

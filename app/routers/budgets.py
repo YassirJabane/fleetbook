@@ -12,7 +12,7 @@ from app.models.vehicle import Vehicle
 from app.schemas.common import BudgetCreateIn, BudgetTxCreateIn, BudgetUpdateIn
 from app.services import budget_engine
 from app.services.audit_engine import log_audit
-from app.utils.money import quantize_eur
+from app.utils.money import format_zar_audit_tag, quantize_eur, resolve_monetary_input
 from app.utils.time import now_rome
 
 router = APIRouter(prefix="/api/budgets", tags=["budgets"])
@@ -99,11 +99,23 @@ def create_budget(
     if payload.period_start and payload.period_end and payload.period_end < payload.period_start:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="La data fine periodo non può precedere l'inizio")
 
+    try:
+        allocated_eur, _curr, _orig, _rate = resolve_monetary_input(
+            db,
+            amount_eur=payload.allocated_amount_eur,
+            amount=payload.allocated_amount,
+            currency=payload.currency,
+            exchange_rate_zar_per_eur=payload.exchange_rate_zar_per_eur,
+            allow_zero=True,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
     budget = Budget(
         name=name,
         category=payload.category,
         group_name=payload.group_name.strip() if payload.group_name and payload.group_name.strip() else None,
-        allocated_amount_eur=quantize_eur(payload.allocated_amount_eur),
+        allocated_amount_eur=allocated_eur,
         vehicle_id=payload.vehicle_id,
         period_start=payload.period_start,
         period_end=payload.period_end,
@@ -175,8 +187,22 @@ def update_budget(
     if "group_name" in data:
         gn = data["group_name"]
         budget.group_name = gn.strip() if gn and gn.strip() else None
-    if "allocated_amount_eur" in data and data["allocated_amount_eur"] is not None:
-        budget.allocated_amount_eur = quantize_eur(data["allocated_amount_eur"])
+    if (
+        ("allocated_amount" in data and data["allocated_amount"] is not None)
+        or ("allocated_amount_eur" in data and data["allocated_amount_eur"] is not None)
+    ):
+        try:
+            allocated_eur, _curr, _orig, _rate = resolve_monetary_input(
+                db,
+                amount_eur=data.get("allocated_amount_eur"),
+                amount=data.get("allocated_amount"),
+                currency=data.get("currency") or "EUR",
+                exchange_rate_zar_per_eur=data.get("exchange_rate_zar_per_eur"),
+                allow_zero=True,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        budget.allocated_amount_eur = allocated_eur
     if "vehicle_id" in data:
         if data["vehicle_id"] is not None and not db.get(Vehicle, data["vehicle_id"]):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Veicolo associato non trovato")
@@ -278,13 +304,24 @@ def add_budget_transaction(
     if payload.vehicle_id is not None and not db.get(Vehicle, payload.vehicle_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Veicolo non trovato")
 
-    amt = quantize_eur(payload.amount_eur)
+    try:
+        amt, orig_curr, orig_amt, used_rate = resolve_monetary_input(
+            db,
+            amount_eur=payload.amount_eur,
+            amount=payload.amount,
+            currency=payload.currency,
+            exchange_rate_zar_per_eur=payload.exchange_rate_zar_per_eur,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    zar_tag = format_zar_audit_tag(orig_curr, orig_amt, used_rate)
     tx = BudgetTransaction(
         budget_id=budget.id,
         tx_type=payload.tx_type,
         amount_eur=amt,
         tx_date=payload.tx_date or now_rome(),
-        description=payload.description.strip(),
+        description=f"{payload.description.strip()}{zar_tag}"[:300],
         vehicle_id=payload.vehicle_id,
         created_by_id=admin.id,
     )

@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -10,6 +12,7 @@ from app.models.user import User
 from app.schemas.common import SettingsUpdateIn
 from app.services import trip_engine
 from app.services.audit_engine import log_audit
+from app.utils.money import get_default_zar_per_eur, quantize_exchange_rate
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
@@ -91,6 +94,7 @@ def get_app_settings(
         "org_name": stored.get("org_name", cfg.org_name),
         "project_name": stored.get("project_name", cfg.project_name),
         "forgotten_trip_hours": int(stored.get("forgotten_trip_hours", cfg.forgotten_trip_hours)),
+        "zar_per_eur": str(get_default_zar_per_eur(db)),
         "telegram_configured": bool(cfg.telegram_bot_token and cfg.telegram_chat_id),
         "env": cfg.env,
     }
@@ -102,7 +106,7 @@ def update_app_settings(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ) -> dict:
-    allowed_keys = {"org_name", "project_name", "forgotten_trip_hours"}
+    allowed_keys = {"org_name", "project_name", "forgotten_trip_hours", "zar_per_eur"}
     updated = {}
     for k, v in payload.settings.items():
         if k not in allowed_keys:
@@ -110,6 +114,20 @@ def update_app_settings(
         val_str = str(v).strip()
         if not val_str:
             continue
+        if k == "zar_per_eur":
+            try:
+                rate = quantize_exchange_rate(val_str)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Tasso di cambio ZAR/EUR non valido",
+                ) from exc
+            if rate <= Decimal("0"):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Il tasso di cambio ZAR/EUR deve essere positivo",
+                )
+            val_str = str(rate.normalize())
         db.merge(AppSetting(key=k, value=val_str, updated_by_id=admin.id))
         updated[k] = val_str
     log_audit(

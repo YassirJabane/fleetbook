@@ -1,5 +1,5 @@
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from fastapi import HTTPException, status
 from sqlalchemy import delete, select
@@ -13,9 +13,10 @@ from app.models.enums import (
     RefuelStatus,
     RefuelType,
     SegmentStatus,
+    TripType,
 )
 from app.models.refuel import Refuel, RefuelCycle
-from app.models.trip import TripSegment
+from app.models.trip import TripPassenger, TripSegment
 from app.models.user import User
 from app.models.vehicle import Vehicle, VehicleEvent
 from app.services import accounting_engine, budget_engine
@@ -24,10 +25,13 @@ from app.services.notification_engine import create_notification
 from app.utils.money import (
     ZERO,
     D,
+    format_zar_audit_tag,
     quantize_eur,
+    quantize_exchange_rate,
     quantize_liters,
     quantize_price_liter,
     quantize_unit_cost,
+    split_amount_equally,
 )
 from app.utils.time import now_rome, to_rome
 
@@ -94,6 +98,15 @@ def recalculate_vehicle_cycles(
 
     created_cycles: list[RefuelCycle] = []
 
+    vehicle = db.get(Vehicle, vehicle_id)
+    completed_segments = list(
+        db.scalars(
+            select(TripSegment)
+            .where(TripSegment.vehicle_id == vehicle_id, TripSegment.status == SegmentStatus.COMPLETED)
+            .order_by(TripSegment.start_odometer.asc(), TripSegment.id.asc())
+        )
+    )
+
     if active_refuels:
         full_indices = [i for i, r in enumerate(active_refuels) if r.refuel_type == RefuelType.FULL]
 
@@ -122,17 +135,89 @@ def recalculate_vehicle_cycles(
             created_cycles.append(c)
         else:
             first_full_idx = full_indices[0]
-            # Eventuali rifornimenti parziali precedenti al primo pieno completo
-            if first_full_idx > 0:
-                pre_refuels = active_refuels[:first_full_idx]
+            f_first = active_refuels[first_full_idx]
+            pre_refuels = active_refuels[:first_full_idx]
+
+            # Ancoraggio ciclo iniziale fino al primo pieno completo (rent start o primo viaggio reale)
+            initial_start_odo: int | None = None
+            if (
+                vehicle is not None
+                and vehicle.rental_start_odometer is not None
+                and vehicle.rental_start_odometer < f_first.odometer
+            ):
+                initial_start_odo = vehicle.rental_start_odometer
+            else:
+                real_pre_starts = [
+                    s.start_odometer
+                    for s in completed_segments
+                    if not s.is_unattributed_gap
+                    and s.end_odometer is not None
+                    and s.start_odometer < f_first.odometer
+                ]
+                if real_pre_starts:
+                    initial_start_odo = min(real_pre_starts)
+            if initial_start_odo is not None and pre_refuels and pre_refuels[0].odometer < f_first.odometer:
+                initial_start_odo = min(initial_start_odo, pre_refuels[0].odometer)
+
+            if initial_start_odo is not None and initial_start_odo < f_first.odometer:
+                init_cycle_refuels = [*pre_refuels, f_first]
+                init_amt = quantize_eur(sum((D(r.amount_eur) for r in init_cycle_refuels), ZERO))
+                init_lit = quantize_liters(sum((D(r.liters) for r in init_cycle_refuels), Decimal("0")))
+                init_km = f_first.odometer - initial_start_odo
+
+                init_anom_reasons: list[str] = []
+                if init_km <= 0:
+                    init_anom_reasons.append(
+                        f"Distanza nulla o negativa nel ciclo iniziale ({initial_start_odo} -> {f_first.odometer} km)"
+                    )
+                if any(r.id in anomaly_refuel_ids for r in init_cycle_refuels):
+                    init_anom_reasons.append("Inversione chilometrica/temporale nei rifornimenti del ciclo")
+                if init_amt <= ZERO:
+                    init_anom_reasons.append("Importo totale del ciclo non positivo")
+
+                if init_anom_reasons:
+                    c_init = RefuelCycle(
+                        vehicle_id=vehicle_id,
+                        start_refuel_id=None,
+                        end_refuel_id=f_first.id,
+                        start_odometer=initial_start_odo,
+                        end_odometer=f_first.odometer,
+                        total_km=init_km,
+                        total_amount_eur=init_amt,
+                        total_liters=init_lit,
+                        cost_per_km=None,
+                        status=CycleStatus.ANOMALY,
+                        anomaly_reason="; ".join(init_anom_reasons),
+                    )
+                else:
+                    c_init = RefuelCycle(
+                        vehicle_id=vehicle_id,
+                        start_refuel_id=None,
+                        end_refuel_id=f_first.id,
+                        start_odometer=initial_start_odo,
+                        end_odometer=f_first.odometer,
+                        total_km=init_km,
+                        total_amount_eur=init_amt,
+                        total_liters=init_lit,
+                        cost_per_km=quantize_unit_cost(init_amt / Decimal(init_km)),
+                        status=CycleStatus.CONSOLIDATED,
+                        closed_at=f_first.refuel_date,
+                    )
+                db.add(c_init)
+                db.flush()
+                for r in init_cycle_refuels:
+                    r.cycle_id = c_init.id
+                created_cycles.append(c_init)
+            elif first_full_idx > 0:
+                # Eventuali rifornimenti parziali precedenti al primo pieno completo senza partenza nota
                 pre_amt = quantize_eur(sum((D(r.amount_eur) for r in pre_refuels), ZERO))
                 pre_lit = quantize_liters(sum((D(r.liters) for r in pre_refuels), Decimal("0")))
                 c_pre = RefuelCycle(
                     vehicle_id=vehicle_id,
                     start_refuel_id=None,
-                    end_refuel_id=active_refuels[first_full_idx].id,
+                    end_refuel_id=f_first.id,
                     start_odometer=pre_refuels[0].odometer,
-                    end_odometer=active_refuels[first_full_idx].odometer,
+                    end_odometer=f_first.odometer,
                     total_km=None,
                     total_amount_eur=pre_amt,
                     total_liters=pre_lit,
@@ -255,13 +340,7 @@ def recalculate_vehicle_cycles(
 
     # Aggiorna tutti i segmenti completati del veicolo
     est_rate = _latest_consolidated_cost_per_km(created_cycles)
-    segments = list(
-        db.scalars(
-            select(TripSegment)
-            .where(TripSegment.vehicle_id == vehicle_id, TripSegment.status == SegmentStatus.COMPLETED)
-            .order_by(TripSegment.start_odometer.asc(), TripSegment.id.asc())
-        )
-    )
+    segments = completed_segments
 
     for seg in segments:
         if seg.is_unattributed_gap:
@@ -364,6 +443,271 @@ def recalculate_vehicle_cycles(
     return created_cycles
 
 
+def _round_pct(part: Decimal, total: Decimal) -> float:
+    if total <= Decimal("0"):
+        return 0.0
+    return float(((part / total) * Decimal("100")).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
+
+
+def compute_cycle_breakdown(
+    db: Session,
+    cycle: RefuelCycle,
+    users_map: dict[int, str] | None = None,
+) -> dict:
+    """
+    Calcola la spartizione percentuale ed economica di un ciclo carburante
+    (sia consolidato che aperto in anteprima) tra utilizzo personale, lavorativo ed eventuale residuo non registrato.
+    """
+    if users_map is None:
+        users_map = {u.id: u.full_name for u in db.scalars(select(User))}
+
+    c_start = cycle.start_odometer
+    c_end = cycle.end_odometer if cycle.end_odometer is not None else 10**9
+
+    segments = list(
+        db.scalars(
+            select(TripSegment)
+            .where(
+                TripSegment.vehicle_id == cycle.vehicle_id,
+                TripSegment.status == SegmentStatus.COMPLETED,
+                TripSegment.is_unattributed_gap.is_(False),
+            )
+            .order_by(TripSegment.start_odometer.asc(), TripSegment.id.asc())
+        )
+    )
+
+    cycle_refuels = list(
+        db.scalars(
+            select(Refuel)
+            .where(Refuel.cycle_id == cycle.id, Refuel.status == RefuelStatus.ACTIVE)
+            .order_by(Refuel.odometer.asc(), Refuel.id.asc())
+        )
+    )
+
+    payers: list[dict] = []
+    for r in cycle_refuels:
+        orig_curr = r.original_currency or "EUR"
+        orig_amt = quantize_eur(r.original_amount if r.original_amount is not None else r.amount_eur)
+        payers.append(
+            {
+                "refuel_id": r.id,
+                "payer_id": r.payer_id,
+                "payer_name": users_map.get(r.payer_id, f"#{r.payer_id}"),
+                "amount_eur": str(quantize_eur(r.amount_eur)),
+                "original_currency": orig_curr,
+                "original_amount": str(orig_amt),
+                "exchange_rate_zar_per_eur": (
+                    str(r.exchange_rate_zar_per_eur) if r.exchange_rate_zar_per_eur is not None else None
+                ),
+                "liters": str(r.liters),
+                "refuel_type": r.refuel_type.value,
+                "odometer": r.odometer,
+            }
+        )
+
+    is_consolidated = cycle.status == CycleStatus.CONSOLIDATED and cycle.cost_per_km is not None
+    is_open = cycle.status == CycleStatus.OPEN
+
+    work_km = 0
+    work_segments = 0
+    work_amount_eur = ZERO
+    has_work_cost = False
+    work_by_driver: dict[int, int] = {}
+
+    personal_km = 0
+    user_buckets: dict[int, dict] = {}
+
+    for seg in segments:
+        s_start = seg.start_odometer
+        s_end = seg.end_odometer if seg.end_odometer is not None else seg.start_odometer
+        ov_start = max(s_start, c_start)
+        ov_end = min(s_end, c_end)
+        if ov_end <= ov_start:
+            continue
+        ov_km = ov_end - ov_start
+
+        seg_cycle_cost: Decimal | None = None
+        if is_consolidated and cycle.cost_per_km is not None:
+            if (
+                seg.distance_km == ov_km
+                and seg.cost_status == CostStatus.CONSOLIDATED
+                and seg.total_cost is not None
+            ):
+                seg_cycle_cost = quantize_eur(seg.total_cost)
+            else:
+                seg_cycle_cost = quantize_eur(Decimal(ov_km) * D(cycle.cost_per_km))
+        elif is_open:
+            if seg.distance_km == ov_km and seg.estimated_cost is not None:
+                seg_cycle_cost = quantize_eur(seg.estimated_cost)
+            elif seg.estimated_unit_cost is not None:
+                seg_cycle_cost = quantize_eur(Decimal(ov_km) * D(seg.estimated_unit_cost))
+
+        if seg.trip_type == TripType.WORK:
+            work_km += ov_km
+            work_segments += 1
+            if seg.driver_id is not None:
+                work_by_driver[seg.driver_id] = work_by_driver.get(seg.driver_id, 0) + ov_km
+            if seg_cycle_cost is not None:
+                work_amount_eur = quantize_eur(work_amount_eur + seg_cycle_cost)
+                has_work_cost = True
+        elif seg.trip_type == TripType.PERSONAL and seg.driver_id is not None:
+            pax_ids = list(
+                db.scalars(select(TripPassenger.user_id).where(TripPassenger.segment_id == seg.id))
+            )
+            participants = sorted({seg.driver_id, *pax_ids})
+            n_occ = len(participants)
+            personal_km += ov_km
+            km_share = Decimal(ov_km) / Decimal(n_occ)
+            cost_shares = (
+                split_amount_equally(seg_cycle_cost, participants)
+                if seg_cycle_cost is not None and seg_cycle_cost > ZERO
+                else {}
+            )
+            for uid in participants:
+                bucket = user_buckets.setdefault(
+                    uid,
+                    {
+                        "user_id": uid,
+                        "full_name": users_map.get(uid, f"#{uid}"),
+                        "weighted_km": Decimal("0"),
+                        "raw_km": 0,
+                        "amount_eur": ZERO,
+                        "has_cost": False,
+                        "segments_count": 0,
+                    },
+                )
+                bucket["weighted_km"] += km_share
+                bucket["raw_km"] += ov_km
+                bucket["segments_count"] += 1
+                if uid in cost_shares:
+                    bucket["amount_eur"] = quantize_eur(bucket["amount_eur"] + cost_shares[uid])
+                    bucket["has_cost"] = True
+
+    attributed_km = work_km + personal_km
+    if is_consolidated and cycle.total_km is not None and cycle.total_km > 0:
+        unattributed_km = max(0, cycle.total_km - attributed_km)
+        has_overlap_warning = attributed_km > cycle.total_km
+        denom_km = Decimal(max(cycle.total_km, attributed_km))
+        sum_personal_eur = quantize_eur(sum((b["amount_eur"] for b in user_buckets.values()), ZERO))
+        attributed_eur = quantize_eur(work_amount_eur + sum_personal_eur)
+        unattributed_eur: Decimal | None = (
+            quantize_eur(max(ZERO, D(cycle.total_amount_eur) - attributed_eur))
+            if unattributed_km > 0
+            else ZERO
+        )
+    else:
+        unattributed_km = 0
+        has_overlap_warning = False
+        denom_km = Decimal(attributed_km) if attributed_km > 0 else Decimal("0")
+        unattributed_eur = None
+
+    user_shares: list[dict] = []
+    for bucket in user_buckets.values():
+        w_km = bucket["weighted_km"].quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+        pct = _round_pct(bucket["weighted_km"], denom_km)
+        amt_str = str(bucket["amount_eur"]) if (is_consolidated or bucket["has_cost"]) else None
+        user_shares.append(
+            {
+                "user_id": bucket["user_id"],
+                "full_name": bucket["full_name"],
+                "weighted_km": float(w_km),
+                "raw_km": bucket["raw_km"],
+                "usage_pct": pct,
+                "amount_eur": amt_str,
+                "segments_count": bucket["segments_count"],
+            }
+        )
+    user_shares.sort(key=lambda item: (-D(item["amount_eur"] or "0"), -item["usage_pct"], item["full_name"]))
+
+    work_drivers = [
+        {
+            "user_id": uid,
+            "full_name": users_map.get(uid, f"#{uid}"),
+            "km": km,
+            "usage_pct": _round_pct(Decimal(km), denom_km),
+        }
+        for uid, km in sorted(work_by_driver.items(), key=lambda x: (-x[1], users_map.get(x[0], "")))
+    ]
+
+    work_pct = _round_pct(Decimal(work_km), denom_km)
+    unattributed_pct = _round_pct(Decimal(unattributed_km), denom_km) if unattributed_km > 0 else 0.0
+
+    slices: list[dict] = []
+    for us in user_shares:
+        slices.append(
+            {
+                "kind": "PERSONAL",
+                "label": us["full_name"],
+                "user_id": us["user_id"],
+                "km": us["weighted_km"],
+                "raw_km": us["raw_km"],
+                "pct": us["usage_pct"],
+                "amount_eur": us["amount_eur"],
+                "detail": (
+                    f"{us['weighted_km']} km quota ({us['raw_km']} km percorsi)"
+                    if Decimal(str(us["weighted_km"])) != Decimal(str(us["raw_km"]))
+                    else f"{us['raw_km']} km (Svago)"
+                ),
+            }
+        )
+    if work_km > 0:
+        slices.append(
+            {
+                "kind": "WORK",
+                "label": "Lavoro / Ente",
+                "user_id": None,
+                "km": float(work_km),
+                "raw_km": work_km,
+                "pct": work_pct,
+                "amount_eur": str(work_amount_eur) if (is_consolidated or has_work_cost) else None,
+                "detail": f"{work_km} km ({work_segments} tratte)",
+            }
+        )
+    if unattributed_km > 0:
+        slices.append(
+            {
+                "kind": "UNATTRIBUTED",
+                "label": "Km non registrati",
+                "user_id": None,
+                "km": float(unattributed_km),
+                "raw_km": unattributed_km,
+                "pct": unattributed_pct,
+                "amount_eur": str(unattributed_eur) if unattributed_eur is not None else None,
+                "detail": f"{unattributed_km} km non coperti da viaggi",
+            }
+        )
+
+    return {
+        "attributed_km": attributed_km,
+        "work_km": work_km,
+        "work_pct": work_pct,
+        "work_amount_eur": str(work_amount_eur) if (is_consolidated or has_work_cost) else None,
+        "work_drivers": work_drivers,
+        "personal_km": personal_km,
+        "unattributed_km": unattributed_km,
+        "unattributed_pct": unattributed_pct,
+        "unattributed_amount_eur": str(unattributed_eur) if unattributed_eur is not None else None,
+        "has_overlap_warning": has_overlap_warning,
+        "user_shares": user_shares,
+        "payers": payers,
+        "slices": slices,
+    }
+
+
+def recalculate_all_vehicles_with_refuels(db: Session) -> int:
+    """Ricalcola i cicli carburante per tutti i veicoli che hanno rifornimenti attivi."""
+    vids = sorted(
+        set(db.scalars(select(Refuel.vehicle_id).where(Refuel.status == RefuelStatus.ACTIVE)))
+    )
+    if not vids:
+        return 0
+    begin_immediate(db)
+    for vid in vids:
+        recalculate_vehicle_cycles(db, vid, actor_id=None)
+    db.commit()
+    return len(vids)
+
+
 def create_refuel(
     db: Session,
     *,
@@ -374,6 +718,9 @@ def create_refuel(
     amount_eur: Decimal,
     liters: Decimal,
     refuel_type: RefuelType,
+    original_currency: str = "EUR",
+    original_amount: Decimal | None = None,
+    exchange_rate_zar_per_eur: Decimal | None = None,
     refuel_date: datetime | None = None,
     receipt_photo_id: int | None = None,
     budget_id: int | None = None,
@@ -429,6 +776,13 @@ def create_refuel(
         )
 
     price_per_liter = quantize_price_liter(amt / lit)
+    orig_curr = (original_currency or "EUR").upper()
+    orig_amt = quantize_eur(original_amount if original_amount is not None else amt)
+    used_rate = (
+        quantize_exchange_rate(exchange_rate_zar_per_eur)
+        if orig_curr == "ZAR" and exchange_rate_zar_per_eur is not None
+        else None
+    )
 
     refuel = Refuel(
         vehicle_id=vehicle_id,
@@ -437,6 +791,9 @@ def create_refuel(
         refuel_date=dt,
         odometer=odometer,
         amount_eur=amt,
+        original_currency=orig_curr,
+        original_amount=orig_amt,
+        exchange_rate_zar_per_eur=used_rate,
         liters=lit,
         price_per_liter=price_per_liter,
         refuel_type=refuel_type,
@@ -451,11 +808,12 @@ def create_refuel(
     if odometer > vehicle.current_odometer:
         vehicle.current_odometer = odometer
 
+    zar_tag = format_zar_audit_tag(orig_curr, orig_amt, used_rate)
     db.add(
         VehicleEvent(
             vehicle_id=vehicle_id,
             event_type="REFUEL_RECORDED",
-            description=f"Rifornimento {refuel_type.value}: {amt} € ({lit} L) a {odometer} km",
+            description=f"Rifornimento {refuel_type.value}: {amt} €{zar_tag} ({lit} L) a {odometer} km",
             odometer=odometer,
             user_id=recorded_by.id,
         )
@@ -475,6 +833,9 @@ def create_refuel(
             "payer_id": payer_id,
             "odometer": odometer,
             "amount_eur": str(amt),
+            "original_currency": orig_curr,
+            "original_amount": str(orig_amt),
+            "exchange_rate_zar_per_eur": str(used_rate) if used_rate is not None else None,
             "liters": str(lit),
             "refuel_type": refuel_type.value,
         },
@@ -494,6 +855,9 @@ def rectify_refuel(
     new_payer_id: int | None = None,
     new_odometer: int | None = None,
     new_amount_eur: Decimal | None = None,
+    new_original_currency: str | None = None,
+    new_original_amount: Decimal | None = None,
+    new_exchange_rate_zar_per_eur: Decimal | None = None,
     new_liters: Decimal | None = None,
     new_refuel_type: RefuelType | None = None,
     new_refuel_date: datetime | None = None,
@@ -542,6 +906,25 @@ def rectify_refuel(
         if amt <= ZERO or lit <= Decimal("0.000") or odo < 0:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valori rettifica non validi")
 
+        if new_original_currency is not None:
+            rep_curr = new_original_currency.upper()
+            rep_orig_amt = quantize_eur(new_original_amount if new_original_amount is not None else amt)
+            rep_rate = (
+                quantize_exchange_rate(new_exchange_rate_zar_per_eur)
+                if rep_curr == "ZAR" and new_exchange_rate_zar_per_eur is not None
+                else None
+            )
+        elif new_amount_eur is None:
+            rep_curr = original.original_currency or "EUR"
+            rep_orig_amt = quantize_eur(
+                original.original_amount if original.original_amount is not None else original.amount_eur
+            )
+            rep_rate = original.exchange_rate_zar_per_eur
+        else:
+            rep_curr = "EUR"
+            rep_orig_amt = amt
+            rep_rate = None
+
         replacement = Refuel(
             vehicle_id=original.vehicle_id,
             payer_id=payer_id,
@@ -549,6 +932,9 @@ def rectify_refuel(
             refuel_date=rdate,
             odometer=odo,
             amount_eur=amt,
+            original_currency=rep_curr,
+            original_amount=rep_orig_amt,
+            exchange_rate_zar_per_eur=rep_rate,
             liters=lit,
             price_per_liter=quantize_price_liter(amt / lit),
             refuel_type=rtype,
@@ -556,6 +942,7 @@ def rectify_refuel(
             rectifies_refuel_id=original.id,
             rectify_reason=reason.strip(),
             receipt_photo_id=original.receipt_photo_id,
+            budget_id=original.budget_id,
             notes=new_notes if new_notes is not None else original.notes,
         )
         db.add(replacement)

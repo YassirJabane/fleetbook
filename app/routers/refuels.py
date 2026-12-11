@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.encoders import jsonable_encoder
 from sqlalchemy import or_, select
@@ -7,21 +9,31 @@ from app.database import begin_immediate, get_db
 from app.middleware.idempotency import check_idempotency, save_idempotency_result
 from app.middleware.permissions import get_current_user, require_admin
 from app.models.accounting import AccountingEntry
-from app.models.enums import UserRole
+from app.models.enums import CycleStatus, RefuelStatus, UserRole
 from app.models.refuel import Refuel, RefuelCycle
 from app.models.user import User
 from app.models.vehicle import Vehicle
 from app.schemas.common import RefuelCreateIn, RefuelRectifyIn
 from app.services import accounting_engine, budget_engine, fuel_engine, trip_engine
 from app.services.audit_engine import log_audit
+from app.utils.money import D, quantize_eur, quantize_price_liter, resolve_monetary_input
 
 router = APIRouter(prefix="/api/refuels", tags=["refuels"])
 
 
-def _serialize_refuel(db: Session, r: Refuel) -> dict:
+def _serialize_refuel(
+    db: Session,
+    r: Refuel,
+    *,
+    prev_odometer: int | None = None,
+    km_since_prev: int | None = None,
+) -> dict:
     v = db.get(Vehicle, r.vehicle_id)
     payer = db.get(User, r.payer_id)
     recorder = db.get(User, r.recorded_by_id)
+    orig_curr = r.original_currency or "EUR"
+    orig_amt = quantize_eur(r.original_amount if r.original_amount is not None else r.amount_eur)
+    orig_ppl = quantize_price_liter(orig_amt / D(r.liters))
     return {
         "id": r.id,
         "vehicle_id": r.vehicle_id,
@@ -33,9 +45,17 @@ def _serialize_refuel(db: Session, r: Refuel) -> dict:
         "recorded_by_name": recorder.full_name if recorder else "-",
         "refuel_date": r.refuel_date,
         "odometer": r.odometer,
+        "prev_odometer": prev_odometer,
+        "km_since_prev": km_since_prev,
         "amount_eur": str(r.amount_eur),
+        "original_currency": orig_curr,
+        "original_amount": str(orig_amt),
+        "exchange_rate_zar_per_eur": (
+            str(r.exchange_rate_zar_per_eur) if r.exchange_rate_zar_per_eur is not None else None
+        ),
         "liters": str(r.liters),
         "price_per_liter": str(r.price_per_liter),
+        "original_price_per_liter": str(orig_ppl),
         "refuel_type": r.refuel_type.value,
         "status": r.status.value,
         "rectifies_refuel_id": r.rectifies_refuel_id,
@@ -69,11 +89,39 @@ def list_refuels(
             )
         else:
             stmt = stmt.where(Refuel.budget_id == budget_id)
+    filtered = [
+        r for r in db.scalars(stmt)
+        if include_voided or r.status == RefuelStatus.ACTIVE
+    ]
+    vids = sorted({r.vehicle_id for r in filtered})
+    delta_map: dict[int, tuple[int | None, int | None]] = {}
+    if vids:
+        vehicles_map = {v.id: v for v in db.scalars(select(Vehicle).where(Vehicle.id.in_(vids)))}
+        all_active = list(
+            db.scalars(
+                select(Refuel)
+                .where(Refuel.vehicle_id.in_(vids), Refuel.status == RefuelStatus.ACTIVE)
+                .order_by(Refuel.vehicle_id.asc(), Refuel.odometer.asc(), Refuel.refuel_date.asc(), Refuel.id.asc())
+            )
+        )
+        prev_by_vid: dict[int, Refuel] = {}
+        for ar in all_active:
+            prev_r = prev_by_vid.get(ar.vehicle_id)
+            if prev_r is None:
+                v_obj = vehicles_map.get(ar.vehicle_id)
+                if v_obj and v_obj.rental_start_odometer is not None and v_obj.rental_start_odometer < ar.odometer:
+                    delta_map[ar.id] = (v_obj.rental_start_odometer, ar.odometer - v_obj.rental_start_odometer)
+                else:
+                    delta_map[ar.id] = (None, None)
+            else:
+                diff = ar.odometer - prev_r.odometer
+                delta_map[ar.id] = (prev_r.odometer, diff if diff >= 0 else None)
+            prev_by_vid[ar.vehicle_id] = ar
+
     rows = []
-    for r in db.scalars(stmt):
-        if not include_voided and r.status.value != "ACTIVE":
-            continue
-        rows.append(_serialize_refuel(db, r))
+    for r in filtered:
+        prev_odo, km_delta = delta_map.get(r.id, (None, None))
+        rows.append(_serialize_refuel(db, r, prev_odometer=prev_odo, km_since_prev=km_delta))
     return rows
 
 
@@ -85,6 +133,7 @@ def list_cycles(
     _user: User = Depends(get_current_user),
 ) -> list[dict]:
     vehicles = {v.id: v for v in db.scalars(select(Vehicle))}
+    users_map = {u.id: u.full_name for u in db.scalars(select(User))}
     stmt = select(RefuelCycle).order_by(RefuelCycle.vehicle_id.asc(), RefuelCycle.start_odometer.desc(), RefuelCycle.id.desc())
     if vehicle_id is not None:
         stmt = stmt.where(RefuelCycle.vehicle_id == vehicle_id)
@@ -93,23 +142,60 @@ def list_cycles(
         if not vids:
             return []
         stmt = stmt.where(RefuelCycle.vehicle_id.in_(vids))
-    return [
-        {
-            "id": c.id,
-            "vehicle_id": c.vehicle_id,
-            "vehicle_name": vehicles[c.vehicle_id].name if c.vehicle_id in vehicles else f"#{c.vehicle_id}",
-            "start_odometer": c.start_odometer,
-            "end_odometer": c.end_odometer,
-            "total_km": c.total_km,
-            "total_amount_eur": str(c.total_amount_eur),
-            "total_liters": str(c.total_liters),
-            "cost_per_km": str(c.cost_per_km) if c.cost_per_km is not None else None,
-            "status": c.status.value,
-            "anomaly_reason": c.anomaly_reason,
-            "closed_at": c.closed_at,
-        }
-        for c in db.scalars(stmt)
-    ]
+    result = []
+    for c in db.scalars(stmt):
+        v_obj = vehicles.get(c.vehicle_id)
+        lit_dec = D(c.total_liters)
+        km_per_liter: float | None = None
+        liters_per_100km: float | None = None
+        if c.status == CycleStatus.CONSOLIDATED and c.total_km and c.total_km > 0 and lit_dec > Decimal("0"):
+            km_per_liter = round(float(Decimal(c.total_km) / lit_dec), 2)
+            liters_per_100km = round(float((lit_dec / Decimal(c.total_km)) * Decimal("100")), 2)
+        live_km_since_start: int | None = None
+        if c.status == CycleStatus.OPEN and v_obj is not None:
+            live_km_since_start = max(0, v_obj.current_odometer - c.start_odometer)
+        result.append(
+            {
+                "id": c.id,
+                "vehicle_id": c.vehicle_id,
+                "vehicle_name": v_obj.name if v_obj else f"#{c.vehicle_id}",
+                "start_odometer": c.start_odometer,
+                "end_odometer": c.end_odometer,
+                "total_km": c.total_km,
+                "live_km_since_start": live_km_since_start,
+                "total_amount_eur": str(c.total_amount_eur),
+                "total_liters": str(c.total_liters),
+                "cost_per_km": str(c.cost_per_km) if c.cost_per_km is not None else None,
+                "km_per_liter": km_per_liter,
+                "liters_per_100km": liters_per_100km,
+                "status": c.status.value,
+                "is_initial_cycle": bool(
+                    c.start_refuel_id is None and c.end_refuel_id is not None and c.status == CycleStatus.CONSOLIDATED
+                ),
+                "anomaly_reason": c.anomaly_reason,
+                "closed_at": c.closed_at,
+                "breakdown": fuel_engine.compute_cycle_breakdown(db, c, users_map=users_map),
+            }
+        )
+    return result
+
+
+@router.post("/recalculate")
+def api_recalculate_cycles(
+    vehicle_id: int | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    if vehicle_id is not None:
+        v = db.get(Vehicle, vehicle_id)
+        if not v:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Veicolo non trovato")
+        begin_immediate(db)
+        fuel_engine.recalculate_vehicle_cycles(db, vehicle_id, actor_id=current_user.id)
+        db.commit()
+        return {"recalculated_vehicles": 1}
+    count = fuel_engine.recalculate_all_vehicles_with_refuels(db)
+    return {"recalculated_vehicles": count}
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
@@ -132,13 +218,27 @@ def api_create_refuel(
             )
         payer_id = payload.payer_id
 
+    try:
+        resolved_eur, orig_curr, orig_amt, used_rate = resolve_monetary_input(
+            db,
+            amount_eur=payload.amount_eur,
+            amount=payload.amount,
+            currency=payload.currency,
+            exchange_rate_zar_per_eur=payload.exchange_rate_zar_per_eur,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
     refuel = fuel_engine.create_refuel(
         db,
         vehicle_id=payload.vehicle_id,
         payer_id=payer_id,
         recorded_by=current_user,
         odometer=payload.odometer,
-        amount_eur=payload.amount_eur,
+        amount_eur=resolved_eur,
+        original_currency=orig_curr,
+        original_amount=orig_amt,
+        exchange_rate_zar_per_eur=used_rate,
         liters=payload.liters,
         refuel_type=payload.refuel_type,
         refuel_date=payload.refuel_date,
@@ -161,6 +261,22 @@ def api_rectify_refuel(
     db: Session = Depends(get_db),
     admin_user: User = Depends(require_admin),
 ) -> dict:
+    new_eur = None
+    new_orig_curr = None
+    new_orig_amt = None
+    new_rate = None
+    if not payload.void_only and (payload.new_amount is not None or payload.new_amount_eur is not None):
+        try:
+            new_eur, new_orig_curr, new_orig_amt, new_rate = resolve_monetary_input(
+                db,
+                amount_eur=payload.new_amount_eur,
+                amount=payload.new_amount,
+                currency=payload.new_currency or "EUR",
+                exchange_rate_zar_per_eur=payload.new_exchange_rate_zar_per_eur,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
     original, replacement = fuel_engine.rectify_refuel(
         db,
         refuel_id=refuel_id,
@@ -169,7 +285,10 @@ def api_rectify_refuel(
         void_only=payload.void_only,
         new_payer_id=payload.new_payer_id,
         new_odometer=payload.new_odometer,
-        new_amount_eur=payload.new_amount_eur,
+        new_amount_eur=new_eur,
+        new_original_currency=new_orig_curr,
+        new_original_amount=new_orig_amt,
+        new_exchange_rate_zar_per_eur=new_rate,
         new_liters=payload.new_liters,
         new_refuel_type=payload.new_refuel_type,
         new_refuel_date=payload.new_refuel_date,

@@ -67,6 +67,9 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     isAdmin: initialUser.role === "admin",
     tab: startTab,
     theme: localStorage.getItem("scu_theme") || "auto",
+    displayCurrency: localStorage.getItem("fleetbook_display_currency") || "EUR",
+    inputCurrency: localStorage.getItem("fleetbook_input_currency") || "EUR",
+    zarPerEur: 20.0,
     online: navigator.onLine,
     loading: false,
     _loadSeq: 0,
@@ -101,14 +104,17 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     mediaCounts: { total: 0, pending: 0, verified: 0, flagged: 0 },
     mediaFilters: { review_status: "", entity_type: "", vehicle_id: "", uploaded_by_id: "" },
     auditLogs: [],
-    settingsData: { org_name: "", project_name: "", forgotten_trip_hours: 12 },
+    settingsData: { org_name: "", project_name: "", forgotten_trip_hours: 12, zar_per_eur: "20" },
     outbox: [],
     notifications: [],
     unreadNotificationsCount: 0,
     pushState: { supported: false, permission: "default", subscribed: false, subscribedCount: 0, busy: false, isIosNeedsInstall: false },
     reportPreview: { kind: "trips", rows: [], count: 0, statement: null },
     reportFilters: { kind: "trips", vehicle_id: "", driver_id: "", user_id: "", budget_id: initialBudgetId, trip_type: "", destination: "", date_from: "", date_to: "" },
-    tripFilters: { vehicle_id: "", status: "", trip_type: "" },
+    tripFilters: { vehicle_id: "", status: "", trip_type: "", driver_id: "", date_from: "", date_to: "", search: "" },
+    refuelFilters: { vehicle_id: "" },
+    issueFilters: { vehicle_id: "", status: "" },
+    ledgerFilters: { user_id: "", entry_type: "", search: "" },
     selectedVehicleDetail: null,
     chartInstance: null,
 
@@ -133,14 +139,15 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     editTripForm: { id: null, vehicle_id: "", vehicle_label: "", driver_id: "", started_at: "", ended_at: "", notes: "", start_photo: null, end_photo: null, clear_start_photo: false, clear_end_photo: false, has_start_photo: false, has_end_photo: false, segments: [] },
     cancelForm: { trip_id: null, reason: "" },
     forceCloseForm: { trip_id: null, end_odometer: 0, reason: "" },
-    refuelForm: { vehicle_id: "", payer_id: initialUser.id, odometer: 0, amount_eur: "", liters: "", refuel_type: "FULL", budget_id: "", notes: "", photo: null },
-    budgetForm: { id: null, name: "", category: "WORK_FUEL", group_name: "", allocated_amount_eur: "", vehicle_id: "", vehicle_ids: [], period_start: "", period_end: "", alert_threshold_pct: 80, auto_track_work_costs: false, auto_track_members_personal: false, member_ids: [], notes: "" },
-    budgetTxForm: { budget_id: null, budget_name: "", tx_type: "EXPENSE", amount_eur: "", description: "", vehicle_id: "" },
-    rectifyForm: { refuel_id: null, void_only: false, reason: "", new_odometer: "", new_amount_eur: "", new_liters: "", new_refuel_type: "FULL" },
+    refuelForm: { vehicle_id: "", payer_id: initialUser.id, odometer: 0, refuel_date: "", amount: "", currency: "EUR", exchange_rate_zar_per_eur: "20", liters: "", refuel_type: "FULL", budget_id: "", notes: "", photo: null },
+    budgetForm: { id: null, name: "", category: "WORK_FUEL", group_name: "", allocated_amount: "", currency: "EUR", exchange_rate_zar_per_eur: "20", vehicle_id: "", vehicle_ids: [], period_start: "", period_end: "", alert_threshold_pct: 80, auto_track_work_costs: false, auto_track_members_personal: false, member_ids: [], notes: "" },
+    budgetTxForm: { budget_id: null, budget_name: "", tx_type: "EXPENSE", amount: "", currency: "EUR", exchange_rate_zar_per_eur: "20", description: "", vehicle_id: "" },
+    rectifyForm: { refuel_id: null, void_only: false, reason: "", new_odometer: "", new_amount: "", new_currency: "EUR", new_exchange_rate_zar_per_eur: "20", new_liters: "", new_refuel_type: "FULL" },
     issueForm: { vehicle_id: "", category: "MECHANICAL", priority: "MEDIUM", description: "", photo: null },
     issueEditForm: { id: null, status: "OPEN", priority: "MEDIUM", admin_notes: "" },
-    settlementForm: { from_user_id: initialUser.id, to_user_id: "", amount_eur: "", payment_method: "Bonifico / Contanti", budget_id: "", notes: "" },
-    adjustmentForm: { kind: "reimbursement", user_id: "", amount_eur: "", budget_id: "", description: "" },
+    settlementForm: { from_user_id: initialUser.id, to_user_id: "", amount: "", currency: "EUR", exchange_rate_zar_per_eur: "20", payment_method: "Bonifico / Contanti", budget_id: "", notes: "" },
+    cancelSettlementForm: { settlement_id: null, label: "", reason: "" },
+    adjustmentForm: { kind: "reimbursement", user_id: "", amount: "", currency: "EUR", exchange_rate_zar_per_eur: "20", budget_id: "", description: "" },
     userForm: { id: null, full_name: "", email: "", role: "volunteer", budget_ids: [] },
     vehicleForm: { id: null, name: "", make: "", model: "", plate: "", current_odometer: 0, status: "AVAILABLE", insurance_expiry: "", inspection_expiry: "", rental_start_date: "", rental_daily_km_limit: "", rental_start_odometer: "", budget_id: "", notes: "" },
     vehicleDocForm: { vehicle_id: null, title: "", doc_type: "ASSICURAZIONE", expiry_date: "", notes: "", file: null },
@@ -318,9 +325,99 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
       return d.toLocaleString("it-IT", { dateStyle: "short", timeStyle: "short" });
     },
 
-    fmtEur(val) {
+    setDisplayCurrency(curr) {
+      const val = ["EUR", "ZAR", "BOTH"].includes(curr) ? curr : "EUR";
+      this.displayCurrency = val;
+      try { localStorage.setItem("fleetbook_display_currency", val); } catch (_) {}
+    },
+
+    setInputCurrency(curr) {
+      const val = curr === "ZAR" ? "ZAR" : "EUR";
+      this.inputCurrency = val;
+      try { localStorage.setItem("fleetbook_input_currency", val); } catch (_) {}
+    },
+
+    effectiveRate(rateOverride = null) {
+      const r = Number(rateOverride || this.zarPerEur || 20);
+      return r > 0 ? r : 20;
+    },
+
+    eurToZar(eurVal, rateOverride = null) {
+      return Number(eurVal || 0) * this.effectiveRate(rateOverride);
+    },
+
+    fmtEurOnly(val) {
       const n = Number(val || 0);
       return n.toLocaleString("it-IT", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " €";
+    },
+
+    fmtZarOnly(val) {
+      const n = Number(val || 0);
+      return "R " + n.toLocaleString("it-IT", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    },
+
+    fmtEur(val) {
+      if (this.displayCurrency === "ZAR") {
+        return this.fmtZarOnly(this.eurToZar(val));
+      }
+      if (this.displayCurrency === "BOTH") {
+        return `${this.fmtEurOnly(val)} · ${this.fmtZarOnly(this.eurToZar(val))}`;
+      }
+      return this.fmtEurOnly(val);
+    },
+
+    fmtCostPerKm(eurPerKm) {
+      if (eurPerKm === null || eurPerKm === undefined || eurPerKm === "") return "-";
+      const eur = Number(eurPerKm);
+      const zar = this.eurToZar(eur);
+      if (this.displayCurrency === "ZAR") {
+        return `R ${zar.toLocaleString("it-IT", { minimumFractionDigits: 3, maximumFractionDigits: 3 })}/km`;
+      }
+      if (this.displayCurrency === "BOTH") {
+        return `${eur.toLocaleString("it-IT", { minimumFractionDigits: 4, maximumFractionDigits: 4 })} €/km · R ${zar.toLocaleString("it-IT", { minimumFractionDigits: 3, maximumFractionDigits: 3 })}/km`;
+      }
+      return `${eur.toLocaleString("it-IT", { minimumFractionDigits: 4, maximumFractionDigits: 4 })} €/km`;
+    },
+
+    fmtRefuelReceipt(r) {
+      if (!r) return "-";
+      if (r.original_currency === "ZAR" && r.original_amount) {
+        return `${this.fmtZarOnly(r.original_amount)} (${this.fmtEurOnly(r.amount_eur)})`;
+      }
+      return this.fmtEur(r.amount_eur);
+    },
+
+    fmtRefuelUnitPrice(r) {
+      if (!r) return "-";
+      if (r.original_currency === "ZAR" && r.original_price_per_liter) {
+        return `R ${Number(r.original_price_per_liter).toFixed(3)}/L (${Number(r.price_per_liter).toFixed(3)} €/L)`;
+      }
+      const eur = Number(r.price_per_liter || 0);
+      if (this.displayCurrency === "ZAR") {
+        return `R ${this.eurToZar(eur).toFixed(3)}/L`;
+      }
+      if (this.displayCurrency === "BOTH") {
+        return `${eur.toFixed(3)} €/L · R ${this.eurToZar(eur).toFixed(3)}/L`;
+      }
+      return `${eur.toFixed(3)} €/L`;
+    },
+
+    previewConvertedAmount(amount, currency, rate) {
+      const n = Number(amount);
+      if (!n || n <= 0) return "";
+      const r = this.effectiveRate(rate);
+      if (currency === "ZAR") {
+        return `≈ ${this.fmtEurOnly(n / r)} (cambio ${r.toLocaleString("it-IT", { maximumFractionDigits: 4 })} R/€)`;
+      }
+      return `≈ ${this.fmtZarOnly(n * r)} (cambio ${r.toLocaleString("it-IT", { maximumFractionDigits: 4 })} R/€)`;
+    },
+
+    sliceColor(slice, idx = 0) {
+      if (!slice) return "#007AFF";
+      if (slice.kind === "WORK") return "#007AFF";
+      if (slice.kind === "UNATTRIBUTED") return "#8E8E93";
+      const palette = ["#34C759", "#5856D6", "#FF9500", "#00C7BE", "#AF52DE", "#FF2D55", "#32ADE6"];
+      return palette[idx % palette.length];
     },
 
     tripDuration(startedIso) {
@@ -775,6 +872,10 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         const res = await this.fetchWithCache("dashboard" + qs, "/api/dashboard" + qs);
         if (String(this.activeBudgetId || "") !== reqBudgetId) return;
         this.dashboard = res;
+        if (res && res.currency && res.currency.zar_per_eur) {
+          const parsedRate = Number(res.currency.zar_per_eur);
+          if (parsedRate > 0) this.zarPerEur = parsedRate;
+        }
         this.$nextTick(() => this.renderCharts());
       } catch (err) {
         if (String(this.activeBudgetId || "") === reqBudgetId) {
@@ -829,6 +930,9 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         if (this.tripFilters.vehicle_id) params.set("vehicle_id", this.tripFilters.vehicle_id);
         if (this.tripFilters.status) params.set("trip_status", this.tripFilters.status);
         if (this.tripFilters.trip_type) params.set("trip_type", this.tripFilters.trip_type);
+        if (this.tripFilters.driver_id) params.set("driver_id", this.tripFilters.driver_id);
+        if (this.tripFilters.date_from) params.set("date_from", this.tripFilters.date_from + "T00:00:00");
+        if (this.tripFilters.date_to) params.set("date_to", this.tripFilters.date_to + "T23:59:59");
         if (this.activeBudgetId) params.set("budget_id", this.activeBudgetId);
         const qs = params.toString() ? `?${params.toString()}` : "";
         const res = await this.fetchWithCache("trips" + qs, "/api/trips" + qs);
@@ -839,6 +943,51 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
           this.toast(err.message, "danger");
         }
       }
+    },
+
+    filteredTrips() {
+      const q = (this.tripFilters.search || "").trim().toLowerCase();
+      if (!q) return this.trips || [];
+      return (this.trips || []).filter((t) => {
+        if ((t.notes || "").toLowerCase().includes(q)) return true;
+        if ((t.driver_name || "").toLowerCase().includes(q)) return true;
+        return (t.segments || []).some((s) =>
+          (s.origin || "").toLowerCase().includes(q)
+          || (s.destination || "").toLowerCase().includes(q)
+          || (s.notes || "").toLowerCase().includes(q)
+        );
+      });
+    },
+
+    tripsSummary() {
+      const list = this.filteredTrips();
+      let totalKm = 0;
+      let workKm = 0;
+      let personalKm = 0;
+      let totalCostEur = 0;
+      list.forEach((t) => {
+        (t.segments || []).forEach((s) => {
+          const km = Number(s.distance_km || 0);
+          totalKm += km;
+          if (s.trip_type === "WORK") workKm += km;
+          else if (s.trip_type === "PERSONAL") personalKm += km;
+          if (s.total_cost !== null && s.total_cost !== undefined) {
+            totalCostEur += Number(s.total_cost);
+          }
+        });
+      });
+      return { count: list.length, totalKm, workKm, personalKm, totalCostEur };
+    },
+
+    segmentPerPersonCost(seg) {
+      if (!seg || seg.trip_type !== "PERSONAL") return null;
+      const occ = 1 + ((seg.passenger_ids && seg.passenger_ids.length) || 0);
+      if (occ < 2) return null;
+      const base = seg.total_cost !== null && seg.total_cost !== undefined
+        ? Number(seg.total_cost)
+        : (seg.estimated_cost !== null && seg.estimated_cost !== undefined ? Number(seg.estimated_cost) : null);
+      if (base === null) return null;
+      return base / occ;
     },
 
     async loadAnomalies() {
@@ -854,7 +1003,8 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     async loadRefuels() {
       const reqBudgetId = String(this.activeBudgetId || "");
       try {
-        const rq = this.budgetQs();
+        const extra = this.refuelFilters.vehicle_id ? { vehicle_id: this.refuelFilters.vehicle_id } : {};
+        const rq = this.budgetQs(extra);
         const [r, c] = await Promise.all([
           this.fetchWithCache("refuels" + rq, "/api/refuels" + rq),
           this.fetchWithCache("cycles" + rq, "/api/refuels/cycles" + rq),
@@ -867,6 +1017,35 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
           this.toast(err.message, "danger");
         }
       }
+    },
+
+    refuelsKpiSummary() {
+      const list = this.refuels || [];
+      let totalEur = 0;
+      let totalLiters = 0;
+      list.forEach((r) => {
+        totalEur += Number(r.amount_eur || 0);
+        totalLiters += Number(r.liters || 0);
+      });
+      const avgPricePerLiterEur = totalLiters > 0 ? (totalEur / totalLiters) : null;
+      let consKm = 0;
+      let consLit = 0;
+      (this.cycles || []).forEach((c) => {
+        if (c.status === "CONSOLIDATED" && Number(c.total_km || 0) > 0 && Number(c.total_liters || 0) > 0) {
+          consKm += Number(c.total_km);
+          consLit += Number(c.total_liters);
+        }
+      });
+      const avgKmPerLiter = consLit > 0 ? (consKm / consLit) : null;
+      const avgLitersPer100km = consKm > 0 ? ((consLit / consKm) * 100) : null;
+      return {
+        count: list.length,
+        totalEur,
+        totalLiters,
+        avgPricePerLiterEur,
+        avgKmPerLiter,
+        avgLitersPer100km,
+      };
     },
 
     async loadAccounting() {
@@ -932,7 +1111,10 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     async loadIssues() {
       const reqBudgetId = String(this.activeBudgetId || "");
       try {
-        const qs = this.budgetQs();
+        const extra = {};
+        if (this.issueFilters.vehicle_id) extra.vehicle_id = this.issueFilters.vehicle_id;
+        if (this.issueFilters.status) extra.issue_status = this.issueFilters.status;
+        const qs = this.budgetQs(extra);
         const res = await this.fetchWithCache("issues" + qs, "/api/issues" + qs);
         if (String(this.activeBudgetId || "") !== reqBudgetId) return;
         this.issues = res;
@@ -941,6 +1123,18 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
           this.toast(err.message, "danger");
         }
       }
+    },
+
+    filteredLedger() {
+      const uid = this.ledgerFilters.user_id ? String(this.ledgerFilters.user_id) : "";
+      const etype = this.ledgerFilters.entry_type || "";
+      const q = (this.ledgerFilters.search || "").trim().toLowerCase();
+      return (this.ledger || []).filter((e) => {
+        if (uid && String(e.user_id || "") !== uid) return false;
+        if (etype && e.entry_type !== etype) return false;
+        if (q && !(e.description || "").toLowerCase().includes(q) && !(e.user_name || "").toLowerCase().includes(q)) return false;
+        return true;
+      });
     },
 
     async loadNotifications() {
@@ -1092,6 +1286,10 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         this.allUsers = u;
         this.auditLogs = a;
         this.settingsData = s;
+        if (s && s.zar_per_eur) {
+          const parsedRate = Number(s.zar_per_eur);
+          if (parsedRate > 0) this.zarPerEur = parsedRate;
+        }
       } catch (_) {}
     },
 
@@ -1499,10 +1697,15 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     },
 
     refuelPricePerLiter() {
-      const amt = Number(this.refuelForm.amount_eur);
+      const amt = Number(this.refuelForm.amount);
       const lit = Number(this.refuelForm.liters);
       if (!amt || !lit || amt <= 0 || lit <= 0) return null;
-      return (amt / lit).toFixed(3);
+      const unit = amt / lit;
+      if (this.refuelForm.currency === "ZAR") {
+        const eurUnit = unit / this.effectiveRate(this.refuelForm.exchange_rate_zar_per_eur);
+        return `R ${unit.toFixed(3)}/L (${eurUnit.toFixed(3)} €/L)`;
+      }
+      return `${unit.toFixed(3)} €/L`;
     },
 
     openForceCloseModal(trip) {
@@ -1525,7 +1728,10 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         vehicle_id: v ? String(v.id) : "",
         payer_id: this.user.id ? String(this.user.id) : "",
         odometer: v ? v.current_odometer : 0,
-        amount_eur: "",
+        refuel_date: this.toLocalInputDT(new Date()),
+        amount: "",
+        currency: this.inputCurrency || "EUR",
+        exchange_rate_zar_per_eur: String(this.zarPerEur || 20),
         liters: "",
         refuel_type: "FULL",
         budget_id: this.activeBudgetId ? String(this.activeBudgetId) : "",
@@ -1552,7 +1758,9 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
             name: b.name,
             category: b.category,
             group_name: b.group_name || b.name,
-            allocated_amount_eur: b.allocated_amount_eur,
+            allocated_amount: b.allocated_amount_eur,
+            currency: "EUR",
+            exchange_rate_zar_per_eur: String(this.zarPerEur || 20),
             vehicle_id: b.vehicle_id ? String(b.vehicle_id) : "",
             vehicle_ids: initialVehIds,
             period_start: b.period_start || "",
@@ -1569,7 +1777,9 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
             name: nextName,
             category: "PERSONAL_POOL",
             group_name: nextName,
-            allocated_amount_eur: "0.00",
+            allocated_amount: "0.00",
+            currency: this.inputCurrency || "EUR",
+            exchange_rate_zar_per_eur: String(this.zarPerEur || 20),
             vehicle_id: "",
             vehicle_ids: [],
             period_start: "",
@@ -1602,7 +1812,9 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         budget_id: b.id,
         budget_name: b.name,
         tx_type: "EXPENSE",
-        amount_eur: "",
+        amount: "",
+        currency: this.inputCurrency || "EUR",
+        exchange_rate_zar_per_eur: String(this.zarPerEur || 20),
         description: "",
         vehicle_id: b.vehicle_id ? String(b.vehicle_id) : "",
       };
@@ -1610,12 +1822,15 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     },
 
     openRectifyModal(refuel) {
+      const origCurr = refuel.original_currency === "ZAR" ? "ZAR" : "EUR";
       this.rectifyForm = {
         refuel_id: refuel.id,
         void_only: false,
         reason: "",
         new_odometer: refuel.odometer,
-        new_amount_eur: refuel.amount_eur,
+        new_amount: origCurr === "ZAR" ? (refuel.original_amount || refuel.amount_eur) : refuel.amount_eur,
+        new_currency: origCurr,
+        new_exchange_rate_zar_per_eur: String(refuel.exchange_rate_zar_per_eur || this.zarPerEur || 20),
         new_liters: refuel.liters,
         new_refuel_type: refuel.refuel_type,
       };
@@ -1645,12 +1860,20 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
       this.modal = "issueEdit";
     },
 
-    openSettlementModal() {
+    openSettlementModal(preset = null) {
       const other = this.activeUsers.find((u) => u.id !== this.user.id);
+      const curr = this.inputCurrency || "EUR";
+      let amt = "";
+      if (preset && preset.amount_eur) {
+        const numEur = Number(preset.amount_eur);
+        amt = curr === "ZAR" ? this.eurToZar(numEur).toFixed(2) : numEur.toFixed(2);
+      }
       this.settlementForm = {
-        from_user_id: this.user.id ? String(this.user.id) : "",
-        to_user_id: other ? String(other.id) : "",
-        amount_eur: "",
+        from_user_id: preset && preset.from_user_id ? String(preset.from_user_id) : (this.user.id ? String(this.user.id) : ""),
+        to_user_id: preset && preset.to_user_id ? String(preset.to_user_id) : (other ? String(other.id) : ""),
+        amount: amt,
+        currency: curr,
+        exchange_rate_zar_per_eur: String(this.zarPerEur || 20),
         payment_method: "Bonifico / Contanti",
         budget_id: this.activeBudgetId ? String(this.activeBudgetId) : "",
         notes: "",
@@ -1658,12 +1881,23 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
       this.modal = "settlement";
     },
 
+    openCancelSettlementModal(s) {
+      this.cancelSettlementForm = {
+        settlement_id: s.id,
+        label: `${s.from_user_name} → ${s.to_user_name} (${this.fmtEur(s.amount_eur)})`,
+        reason: "",
+      };
+      this.modal = "cancelSettlement";
+    },
+
     openAdjustmentModal(kind) {
       const firstUser = this.activeUsers[0];
       this.adjustmentForm = {
         kind,
         user_id: firstUser ? String(firstUser.id) : "",
-        amount_eur: "",
+        amount: "",
+        currency: this.inputCurrency || "EUR",
+        exchange_rate_zar_per_eur: String(this.zarPerEur || 20),
         budget_id: this.activeBudgetId ? String(this.activeBudgetId) : "",
         description: kind === "reimbursement" ? "Rimborso spese carburante" : "Versamento cassa comune",
       };
@@ -1800,8 +2034,22 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     },
 
     async resetTripFilters() {
-      this.tripFilters = { vehicle_id: "", status: "", trip_type: "" };
+      this.tripFilters = { vehicle_id: "", status: "", trip_type: "", driver_id: "", date_from: "", date_to: "", search: "" };
       await this.loadTrips();
+    },
+
+    async resetRefuelFilters() {
+      this.refuelFilters = { vehicle_id: "" };
+      await this.loadRefuels();
+    },
+
+    async resetIssueFilters() {
+      this.issueFilters = { vehicle_id: "", status: "" };
+      await this.loadIssues();
+    },
+
+    resetLedgerFilters() {
+      this.ledgerFilters = { user_id: "", entry_type: "", search: "" };
     },
 
     photoSrc(mediaId, fallbackUrl = null) {
@@ -2226,19 +2474,24 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     async submitRefuel() {
       this.submitting = true;
       try {
+        const curr = this.refuelForm.currency || "EUR";
         const payload = {
           vehicle_id: Number(this.refuelForm.vehicle_id),
           payer_id: this.isAdmin ? Number(this.refuelForm.payer_id) : null,
           odometer: Number(this.refuelForm.odometer),
-          amount_eur: String(this.refuelForm.amount_eur),
+          refuel_date: this.refuelForm.refuel_date ? new Date(this.refuelForm.refuel_date).toISOString() : null,
+          amount: String(this.refuelForm.amount),
+          currency: curr,
+          exchange_rate_zar_per_eur: curr === "ZAR" ? String(this.refuelForm.exchange_rate_zar_per_eur || this.zarPerEur || 20) : null,
           liters: String(this.refuelForm.liters),
           refuel_type: this.refuelForm.refuel_type,
           budget_id: this.refuelForm.budget_id ? Number(this.refuelForm.budget_id) : null,
           notes: this.refuelForm.notes || null,
         };
         if (!this.online) {
+          const unitLabel = curr === "ZAR" ? `R ${payload.amount}` : `${payload.amount} €`;
           await window.SCUSync.enqueue({
-            label: `Rifornimento ${payload.amount_eur} € (${payload.odometer} km)`,
+            label: `Rifornimento ${unitLabel} (${payload.odometer} km)`,
             method: "POST",
             path: "/api/refuels",
             payload,
@@ -2269,14 +2522,33 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
       }
     },
 
+    async recalculateCyclesNow() {
+      if (this.busyActionKey || !this.online) return;
+      this.busyActionKey = "recalculateCycles";
+      try {
+        await window.SCUApi.request("POST", "/api/refuels/recalculate");
+        await this.loadAll();
+        this.toast("Cicli carburante e spartizione ricalcolati", "success");
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.busyActionKey = null;
+      }
+    },
+
     async submitRectifyRefuel() {
       this.submitting = true;
       try {
+        const curr = this.rectifyForm.new_currency || "EUR";
         await window.SCUApi.request("POST", `/api/refuels/${this.rectifyForm.refuel_id}/rectify`, {
           reason: this.rectifyForm.reason,
           void_only: this.rectifyForm.void_only,
           new_odometer: this.rectifyForm.void_only ? null : Number(this.rectifyForm.new_odometer),
-          new_amount_eur: this.rectifyForm.void_only ? null : String(this.rectifyForm.new_amount_eur),
+          new_amount: this.rectifyForm.void_only ? null : String(this.rectifyForm.new_amount),
+          new_currency: this.rectifyForm.void_only ? null : curr,
+          new_exchange_rate_zar_per_eur: (!this.rectifyForm.void_only && curr === "ZAR")
+            ? String(this.rectifyForm.new_exchange_rate_zar_per_eur || this.zarPerEur || 20)
+            : null,
           new_liters: this.rectifyForm.void_only ? null : String(this.rectifyForm.new_liters),
           new_refuel_type: this.rectifyForm.void_only ? null : this.rectifyForm.new_refuel_type,
         });
@@ -2357,10 +2629,13 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
       }
       this.submitting = true;
       try {
+        const curr = this.settlementForm.currency || "EUR";
         await window.SCUApi.request("POST", "/api/accounting/settlements", {
           from_user_id: Number(this.settlementForm.from_user_id),
           to_user_id: Number(this.settlementForm.to_user_id),
-          amount_eur: String(this.settlementForm.amount_eur),
+          amount: String(this.settlementForm.amount),
+          currency: curr,
+          exchange_rate_zar_per_eur: curr === "ZAR" ? String(this.settlementForm.exchange_rate_zar_per_eur || this.zarPerEur || 20) : null,
           payment_method: this.settlementForm.payment_method,
           budget_id: this.settlementForm.budget_id ? Number(this.settlementForm.budget_id) : null,
           notes: this.settlementForm.notes || null,
@@ -2375,15 +2650,34 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
       }
     },
 
+    async submitCancelSettlement() {
+      this.submitting = true;
+      try {
+        await window.SCUApi.request("POST", `/api/accounting/settlements/${this.cancelSettlementForm.settlement_id}/cancel`, {
+          reason: this.cancelSettlementForm.reason,
+        });
+        this.modal = null;
+        this.toast("Pareggiamento annullato e saldi ripristinati", "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.submitting = false;
+      }
+    },
+
     async submitAdjustment() {
       this.submitting = true;
       try {
+        const curr = this.adjustmentForm.currency || "EUR";
         const endpoint = this.adjustmentForm.kind === "reimbursement"
           ? "/api/accounting/reimbursements"
           : "/api/accounting/common-fund";
         await window.SCUApi.request("POST", endpoint, {
           user_id: Number(this.adjustmentForm.user_id),
-          amount_eur: String(this.adjustmentForm.amount_eur),
+          amount: String(this.adjustmentForm.amount),
+          currency: curr,
+          exchange_rate_zar_per_eur: curr === "ZAR" ? String(this.adjustmentForm.exchange_rate_zar_per_eur || this.zarPerEur || 20) : null,
           description: this.adjustmentForm.description,
           budget_id: this.adjustmentForm.budget_id ? Number(this.adjustmentForm.budget_id) : null,
         });
@@ -2552,11 +2846,14 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
           effectiveGroup = trimmedName;
         }
         const selectedVehIds = (this.budgetForm.vehicle_ids || []).map(Number);
+        const curr = this.budgetForm.currency || "EUR";
         const payload = {
           name: trimmedName,
           category: this.budgetForm.category,
           group_name: effectiveGroup || null,
-          allocated_amount_eur: String(this.budgetForm.allocated_amount_eur || "0"),
+          allocated_amount: String(this.budgetForm.allocated_amount || "0"),
+          currency: curr,
+          exchange_rate_zar_per_eur: curr === "ZAR" ? String(this.budgetForm.exchange_rate_zar_per_eur || this.zarPerEur || 20) : null,
           vehicle_id: selectedVehIds.length > 0 ? selectedVehIds[0] : null,
           vehicle_ids: selectedVehIds,
           period_start: this.budgetForm.period_start || null,
@@ -2589,9 +2886,12 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     async submitBudgetTx() {
       this.submitting = true;
       try {
+        const curr = this.budgetTxForm.currency || "EUR";
         await window.SCUApi.request("POST", `/api/budgets/${this.budgetTxForm.budget_id}/transactions`, {
           tx_type: this.budgetTxForm.tx_type,
-          amount_eur: String(this.budgetTxForm.amount_eur),
+          amount: String(this.budgetTxForm.amount),
+          currency: curr,
+          exchange_rate_zar_per_eur: curr === "ZAR" ? String(this.budgetTxForm.exchange_rate_zar_per_eur || this.zarPerEur || 20) : null,
           description: this.budgetTxForm.description,
           vehicle_id: this.budgetTxForm.vehicle_id ? Number(this.budgetTxForm.vehicle_id) : null,
         });
@@ -2717,6 +3017,10 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
       this.submitting = true;
       try {
         await window.SCUApi.request("PUT", "/api/admin/settings", { settings: this.settingsData });
+        if (this.settingsData && this.settingsData.zar_per_eur) {
+          const parsedRate = Number(this.settingsData.zar_per_eur);
+          if (parsedRate > 0) this.zarPerEur = parsedRate;
+        }
         this.toast("Impostazioni salvate", "success");
       } catch (err) {
         this.toast(err.message, "danger");

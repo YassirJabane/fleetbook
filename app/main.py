@@ -1,12 +1,15 @@
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import inspect
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.config import get_settings
+from app.database import SessionLocal
 from app.routers import (
     accounting,
     admin,
@@ -25,6 +28,7 @@ from app.routers import (
     users,
     vehicles,
 )
+from app.services import fuel_engine
 from app.utils.logging import configure_logging, get_logger
 
 configure_logging()
@@ -38,12 +42,29 @@ def create_app() -> FastAPI:
     settings.uploads_dir.mkdir(parents=True, exist_ok=True)
     settings.backups_dir.mkdir(parents=True, exist_ok=True)
 
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if not settings.is_test:
+            db = SessionLocal()
+            try:
+                bind = db.get_bind()
+                if bind is not None and inspect(bind).has_table("refuels"):
+                    count = fuel_engine.recalculate_all_vehicles_with_refuels(db)
+                    if count:
+                        logger.info("Cicli carburante sincronizzati all'avvio", extra={"extra_data": {"vehicles": count}})
+            except Exception as exc:
+                logger.warning("Sincronizzazione iniziale cicli carburante saltata", extra={"extra_data": {"error": str(exc)}})
+            finally:
+                db.close()
+        yield
+
     application = FastAPI(
         title=settings.app_name,
         version="1.0.0",
         docs_url="/api/docs" if not settings.is_prod else None,
         redoc_url="/api/redoc" if not settings.is_prod else None,
         openapi_url="/api/openapi.json" if not settings.is_prod else None,
+        lifespan=lifespan,
     )
 
     # Asset statici locali (la cartella uploads NON viene mai montata pubblicamente!)

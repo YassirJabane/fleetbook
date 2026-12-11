@@ -1,5 +1,5 @@
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -11,8 +11,9 @@ from app.models.refuel import Refuel
 from app.models.trip import TripPassenger, TripSegment
 from app.models.user import User
 from app.models.vehicle import Vehicle
+from app.services import budget_engine
 from app.services.audit_engine import log_audit
-from app.utils.money import ZERO, D, quantize_eur, split_amount_equally
+from app.utils.money import ZERO, D, format_zar_audit_tag, quantize_eur, split_amount_equally
 from app.utils.time import now_rome
 
 
@@ -51,6 +52,11 @@ def record_fuel_advance(db: Session, refuel: Refuel, actor_id: int) -> Accountin
     if eff_budget_id is None:
         v = db.get(Vehicle, refuel.vehicle_id)
         eff_budget_id = v.budget_id if v else None
+    zar_tag = format_zar_audit_tag(
+        refuel.original_currency,
+        refuel.original_amount if refuel.original_amount is not None else refuel.amount_eur,
+        refuel.exchange_rate_zar_per_eur,
+    )
     entry = AccountingEntry(
         user_id=refuel.payer_id,
         reference_user_id=refuel.payer_id,
@@ -59,7 +65,7 @@ def record_fuel_advance(db: Session, refuel: Refuel, actor_id: int) -> Accountin
         entry_date=refuel.refuel_date,
         refuel_id=refuel.id,
         budget_id=eff_budget_id,
-        description=f"Anticipo rifornimento #{refuel.id} ({refuel.odometer} km, {refuel.liters} L)",
+        description=f"Anticipo rifornimento #{refuel.id} ({refuel.odometer} km, {refuel.liters} L){zar_tag}"[:300],
         created_by_id=actor_id,
     )
     db.add(entry)
@@ -300,6 +306,53 @@ def record_settlement(
     return settlement
 
 
+def cancel_settlement(
+    db: Session,
+    *,
+    settlement_id: int,
+    actor_id: int,
+    reason: str,
+) -> Settlement:
+    settlement = db.get(Settlement, settlement_id)
+    if not settlement:
+        raise ValueError("Pareggiamento non trovato")
+    if settlement.is_cancelled:
+        raise RuntimeError("Pareggiamento già annullato")
+
+    clean_reason = reason.strip()
+    if len(clean_reason) < 3:
+        raise ValueError("Motivazione obbligatoria (almeno 3 caratteri)")
+
+    active_entries = list(
+        db.scalars(
+            select(AccountingEntry).where(
+                AccountingEntry.settlement_id == settlement_id,
+                AccountingEntry.is_reversed.is_(False),
+                AccountingEntry.entry_type != LedgerEntryType.REVERSAL,
+            )
+        )
+    )
+    for entry in active_entries:
+        _create_reversal(db, entry, actor_id, f"Annullamento pareggiamento #{settlement_id}: {clean_reason}")
+
+    settlement.is_cancelled = True
+    settlement.cancelled_by_id = actor_id
+    settlement.cancel_reason = clean_reason
+
+    log_audit(
+        db,
+        user_id=actor_id,
+        action="SETTLEMENT_CANCELLED",
+        entity_type="settlement",
+        entity_id=settlement.id,
+        before={"is_cancelled": False, "amount_eur": str(settlement.amount_eur)},
+        after={"is_cancelled": True},
+        reason=clean_reason,
+    )
+    db.flush()
+    return settlement
+
+
 def record_reimbursement(
     db: Session,
     *,
@@ -486,11 +539,117 @@ def get_group_balance_summary(db: Session, *, budget_id: int | None = None) -> d
 
     work_total = sum((D(e.amount_eur) for e in db.scalars(work_stmt)), ZERO)
 
+    # Calcolo km pesati e % utilizzo per ciascun utente nello scope selezionato
+    selected_budget = db.get(Budget, budget_id) if budget_id is not None else None
+    scoped_vids = budget_engine.get_budget_vehicle_ids(db, budget_id) if budget_id is not None else set()
+    scoped_members = (
+        set(db.scalars(select(BudgetMember.user_id).where(BudgetMember.budget_id == budget_id)))
+        if budget_id is not None
+        else set()
+    )
+    completed_segs = list(
+        db.scalars(
+            select(TripSegment).where(
+                TripSegment.status == SegmentStatus.COMPLETED,
+                TripSegment.is_unattributed_gap.is_(False),
+            )
+        )
+    )
+    if budget_id is not None:
+        if selected_budget:
+            completed_segs = [
+                seg
+                for seg in completed_segs
+                if budget_engine.trip_matches_budget(selected_budget, [seg], scoped_members, scoped_vids)
+            ]
+        else:
+            completed_segs = []
+
+    personal_weighted_by_uid: dict[int, Decimal] = {}
+    personal_raw_by_uid: dict[int, int] = {}
+    work_km_by_uid: dict[int, int] = {}
+
+    for seg in completed_segs:
+        dist = seg.distance_km or 0
+        if dist <= 0:
+            continue
+        if seg.trip_type == TripType.WORK and seg.driver_id is not None:
+            work_km_by_uid[seg.driver_id] = work_km_by_uid.get(seg.driver_id, 0) + dist
+        elif seg.trip_type == TripType.PERSONAL and seg.driver_id is not None:
+            pax_ids = list(
+                db.scalars(select(TripPassenger.user_id).where(TripPassenger.segment_id == seg.id))
+            )
+            participants = sorted({seg.driver_id, *pax_ids})
+            share_km = Decimal(dist) / Decimal(len(participants))
+            for uid in participants:
+                personal_weighted_by_uid[uid] = personal_weighted_by_uid.get(uid, Decimal("0")) + share_km
+                personal_raw_by_uid[uid] = personal_raw_by_uid.get(uid, 0) + dist
+
+    total_personal_weighted = sum(personal_weighted_by_uid.values(), Decimal("0"))
+    total_work_km_all = Decimal(sum(work_km_by_uid.values()))
+    total_all_km = total_personal_weighted + total_work_km_all
+
+    for usum in user_summaries:
+        uid = usum["user_id"]
+        p_w = personal_weighted_by_uid.get(uid, Decimal("0"))
+        w_k = work_km_by_uid.get(uid, 0)
+        usum["personal_km"] = float(p_w.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
+        usum["personal_raw_km"] = personal_raw_by_uid.get(uid, 0)
+        usum["work_km"] = w_k
+        usum["personal_usage_pct"] = (
+            float(((p_w / total_personal_weighted) * Decimal("100")).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
+            if total_personal_weighted > Decimal("0")
+            else 0.0
+        )
+        usum["total_usage_pct"] = (
+            float((((p_w + Decimal(w_k)) / total_all_km) * Decimal("100")).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
+            if total_all_km > Decimal("0")
+            else 0.0
+        )
+
+    # Calcolo pareggiamenti minimi consigliati tra debitori (net < 0) e creditori (net > 0)
+    debtors = [
+        {"user_id": u["user_id"], "full_name": u["full_name"], "rem": quantize_eur(-D(u["net_balance"]))}
+        for u in user_summaries
+        if quantize_eur(u["net_balance"]) < ZERO
+    ]
+    creditors = [
+        {"user_id": u["user_id"], "full_name": u["full_name"], "rem": quantize_eur(D(u["net_balance"]))}
+        for u in user_summaries
+        if quantize_eur(u["net_balance"]) > ZERO
+    ]
+    debtors.sort(key=lambda x: (-x["rem"], x["user_id"]))
+    creditors.sort(key=lambda x: (-x["rem"], x["user_id"]))
+
+    suggested_settlements: list[dict] = []
+    di, ci = 0, 0
+    while di < len(debtors) and ci < len(creditors):
+        d = debtors[di]
+        c = creditors[ci]
+        amt = min(d["rem"], c["rem"])
+        if amt > ZERO:
+            suggested_settlements.append(
+                {
+                    "from_user_id": d["user_id"],
+                    "from_user_name": d["full_name"],
+                    "to_user_id": c["user_id"],
+                    "to_user_name": c["full_name"],
+                    "amount_eur": str(quantize_eur(amt)),
+                }
+            )
+            d["rem"] = quantize_eur(d["rem"] - amt)
+            c["rem"] = quantize_eur(c["rem"] - amt)
+        if d["rem"] <= ZERO:
+            di += 1
+        if c["rem"] <= ZERO:
+            ci += 1
+
     total_advances = sum((u["fuel_advances"] for u in user_summaries), ZERO)
     total_personal = sum((u["personal_consumed"] for u in user_summaries), ZERO)
     total_reimbursed = sum((u["reimbursements_received"] for u in user_summaries), ZERO)
     total_common_fund = sum((u["common_fund_deposits"] for u in user_summaries), ZERO)
     net_group_position = sum((u["net_balance"] for u in user_summaries), ZERO)
+    pending_work_reimbursement = quantize_eur(max(ZERO, work_total - total_reimbursed))
 
     return {
         "users": user_summaries,
@@ -500,6 +659,8 @@ def get_group_balance_summary(db: Session, *, budget_id: int | None = None) -> d
         "total_reimbursements": quantize_eur(total_reimbursed),
         "total_common_fund_deposits": quantize_eur(total_common_fund),
         "net_group_position": quantize_eur(net_group_position),
+        "pending_work_reimbursement_eur": pending_work_reimbursement,
+        "suggested_settlements": suggested_settlements,
     }
 
 

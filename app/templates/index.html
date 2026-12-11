@@ -136,6 +136,11 @@
         </template>
       </div>
       <div class="topbar-right">
+        <select aria-label="Valuta visualizzata" class="select currency-pill-select" :value="displayCurrency" @change="setDisplayCurrency($event.target.value)" title="Valuta visualizzata (€ o Rand)">
+          <option value="EUR">€ EUR</option>
+          <option value="ZAR">R ZAR</option>
+          <option value="BOTH">€ + R</option>
+        </select>
         <select aria-label="Account Gruppo attivo" class="select topbar-budget-select" x-show="budgets.length > 0 || isAdmin" x-model="activeBudgetId" x-effect="budgets.length; $nextTick(() => { $el.value = String(activeBudgetId || ''); })" @change="selectActiveBudget($event.target.value)" title="Account Gruppo">
           <option value="">Vista globale</option>
           <template x-for="b in budgets.filter(x => x.is_active)" :key="b.id">
@@ -323,8 +328,13 @@
                   </div>
                   <div>
                     <div class="kpi-label">Ultimo rifornimento</div>
-                    <div class="tabular" x-text="v.last_refuel ? `${fmtEur(v.last_refuel.amount_eur)} (${v.last_refuel.odometer.toLocaleString('it-IT')} km)` : 'Nessuno'"></div>
+                    <div class="tabular" x-text="v.last_refuel ? `${fmtRefuelReceipt(v.last_refuel)} (${v.last_refuel.odometer.toLocaleString('it-IT')} km${v.fuel_stats && v.fuel_stats.km_since_last_refuel !== null ? ' • +' + v.fuel_stats.km_since_last_refuel.toLocaleString('it-IT') + ' km fa' : ''})` : 'Nessuno'"></div>
                   </div>
+                </div>
+                <div class="hint tabular mt-2" x-show="v.fuel_stats && v.fuel_stats.avg_km_per_liter">
+                  Consumo medio: <strong x-text="`${Number(v.fuel_stats.avg_km_per_liter).toLocaleString('it-IT', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} km/L`"></strong>
+                  • <span x-text="`${Number(v.fuel_stats.avg_liters_per_100km).toLocaleString('it-IT', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} L/100km`"></span>
+                  <span x-show="v.fuel_stats.avg_cost_per_km"> • <strong x-text="fmtCostPerKm(v.fuel_stats.avg_cost_per_km)"></strong></span>
                 </div>
                 <template x-if="v.active_trip">
                   <div class="alert alert-info alert-compact mt-3">
@@ -392,8 +402,15 @@
               <template x-if="(dashboard.charts?.km_split?.work || 0) === 0 && (dashboard.charts?.km_split?.personal || 0) === 0">
                 <div class="empty-state">Nessun chilometro registrato finora.</div>
               </template>
-              <div x-show="(dashboard.charts?.km_split?.work || 0) > 0 || (dashboard.charts?.km_split?.personal || 0) > 0" class="chart-box">
-                <canvas id="kmChart"></canvas>
+              <div x-show="(dashboard.charts?.km_split?.work || 0) > 0 || (dashboard.charts?.km_split?.personal || 0) > 0">
+                <div class="chart-box">
+                  <canvas id="kmChart"></canvas>
+                </div>
+                <div class="flex items-center justify-center gap-3 wrap text-xs text-muted tabular mt-2" x-data="{ get totKm() { return ((dashboard.charts?.km_split?.work || 0) + (dashboard.charts?.km_split?.personal || 0)) || 1; } }">
+                  <span>Lavoro: <strong x-text="`${(dashboard.charts?.km_split?.work || 0).toLocaleString('it-IT')} km (${Math.round(((dashboard.charts?.km_split?.work || 0) / totKm) * 100)}%)`"></strong></span>
+                  <span>•</span>
+                  <span>Svago: <strong x-text="`${(dashboard.charts?.km_split?.personal || 0).toLocaleString('it-IT')} km (${Math.round(((dashboard.charts?.km_split?.personal || 0) / totKm) * 100)}%)`"></strong></span>
+                </div>
               </div>
             </div>
           </div>
@@ -481,6 +498,11 @@
                 </template>
                 <div>Assicurazione: <strong x-text="v.insurance_expiry || 'Non impostata'"></strong></div>
                 <div>Revisione: <strong x-text="v.inspection_expiry || 'Non impostata'"></strong></div>
+                <div class="tabular" x-show="v.fuel_stats && v.fuel_stats.avg_km_per_liter">
+                  Consumo medio: <strong x-text="`${Number(v.fuel_stats.avg_km_per_liter).toLocaleString('it-IT', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} km/L`"></strong>
+                  (<span x-text="`${Number(v.fuel_stats.avg_liters_per_100km).toLocaleString('it-IT', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} L/100km`"></span>
+                  <span x-show="v.fuel_stats.avg_cost_per_km"> • <strong x-text="fmtCostPerKm(v.fuel_stats.avg_cost_per_km)"></strong></span>)
+                </div>
                 <div class="text-muted" x-show="v.notes" x-text="v.notes"></div>
               </div>
               <template x-if="isAdmin && v.is_active && budgets.filter(x => x.is_active).length > 0">
@@ -517,7 +539,7 @@
         <div class="section-header">
           <h2 class="section-title">Registro Viaggi</h2>
           <div class="flex gap-2 wrap">
-            <button type="button" class="btn btn-sm" x-show="tripFilters.vehicle_id || tripFilters.status || tripFilters.trip_type" @click="resetTripFilters()">Reset filtri</button>
+            <button type="button" class="btn btn-sm" x-show="tripFilters.vehicle_id || tripFilters.status || tripFilters.trip_type || tripFilters.driver_id || tripFilters.date_from || tripFilters.date_to || tripFilters.search" @click="resetTripFilters()">Reset filtri</button>
             <button type="button" class="btn btn-primary btn-sm" @click="openRetroTripModal()">+ Viaggio a posteriori</button>
           </div>
         </div>
@@ -569,22 +591,60 @@
                 <option value="UNATTRIBUTED">Non attribuito</option>
               </select>
             </div>
+            <div class="field">
+              <label class="label" for="trip-filter-driver">Guidatore</label>
+              <select id="trip-filter-driver" class="select" x-model="tripFilters.driver_id" @change="loadTrips()">
+                <option value="">Tutti</option>
+                <template x-for="u in sortedActiveUsers()" :key="u.id"><option :value="u.id" x-text="u.full_name"></option></template>
+              </select>
+            </div>
+            <div class="field">
+              <label class="label" for="trip-filter-from">Da Data</label>
+              <input id="trip-filter-from" class="input" type="date" x-model="tripFilters.date_from" @change="loadTrips()" />
+            </div>
+            <div class="field">
+              <label class="label" for="trip-filter-to">A Data</label>
+              <input id="trip-filter-to" class="input" type="date" x-model="tripFilters.date_to" @change="loadTrips()" />
+            </div>
+            <div class="field">
+              <label class="label" for="trip-filter-search">Cerca tratta / note</label>
+              <input id="trip-filter-search" class="input" type="text" placeholder="Meta, partenza, nota..." x-model="tripFilters.search" />
+            </div>
           </div>
         </div>
 
-        <template x-if="trips.length === 0">
+        <div class="kpi-grid mb-4" x-show="filteredTrips().length > 0" x-data="{ get ts() { return tripsSummary(); } }">
+          <div class="card">
+            <div class="kpi-label">Viaggi trovati</div>
+            <div class="kpi-value-sm tabular" x-text="ts.count"></div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">Km totali</div>
+            <div class="kpi-value-sm tabular" x-text="ts.totalKm.toLocaleString('it-IT') + ' km'"></div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">Lavoro / Svago</div>
+            <div class="kpi-value-sm tabular" x-text="`${ts.workKm.toLocaleString('it-IT')} / ${ts.personalKm.toLocaleString('it-IT')} km`"></div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">Costo consolidato</div>
+            <div class="kpi-value-sm tabular" x-text="fmtEur(ts.totalCostEur)"></div>
+          </div>
+        </div>
+
+        <template x-if="filteredTrips().length === 0">
           <div class="card empty-state">
             <div class="empty-state-icon" x-html="icon('route', 20)"></div>
             <div>Nessun viaggio registrato con i filtri selezionati.</div>
             <div class="flex gap-2 wrap mt-3 justify-center">
-              <button type="button" class="btn btn-sm" x-show="tripFilters.vehicle_id || tripFilters.status || tripFilters.trip_type" @click="resetTripFilters()">Reset filtri</button>
+              <button type="button" class="btn btn-sm" x-show="tripFilters.vehicle_id || tripFilters.status || tripFilters.trip_type || tripFilters.driver_id || tripFilters.date_from || tripFilters.date_to || tripFilters.search" @click="resetTripFilters()">Reset filtri</button>
               <button type="button" class="btn btn-primary btn-sm" @click="openRetroTripModal()">+ Viaggio a posteriori</button>
             </div>
           </div>
         </template>
 
         <div class="stack">
-          <template x-for="t in trips" :key="t.id">
+          <template x-for="t in filteredTrips()" :key="t.id">
             <div class="card">
               <div class="card-header">
                 <div>
@@ -649,7 +709,10 @@
                         <td x-text="formatSegmentOccupants(seg)"></td>
                         <td class="num" x-text="seg.distance_km !== null ? seg.distance_km + ' km' : '-'"></td>
                         <td><span class="badge" :class="statusBadge(seg.cost_status).cls" x-text="statusBadge(seg.cost_status).label"></span></td>
-                        <td class="num" x-text="seg.total_cost !== null ? fmtEur(seg.total_cost) : (seg.estimated_cost !== null ? '~' + fmtEur(seg.estimated_cost) : '-')"></td>
+                        <td class="num">
+                          <div x-text="seg.total_cost !== null ? fmtEur(seg.total_cost) : (seg.estimated_cost !== null ? '~' + fmtEur(seg.estimated_cost) : '-')"></div>
+                          <div class="text-xs text-muted tabular" x-show="segmentPerPersonCost(seg) !== null" x-text="`(${fmtEur(segmentPerPersonCost(seg))} / pers.)`"></div>
+                        </td>
                         <td>
                           <div class="table-actions">
                             <button type="button" class="btn btn-sm" x-show="seg.start_photo_id" @click="viewPhoto(seg.start_photo_id, `Viaggio #${t.id} Seg. #${seg.segment_index} Inizio`)">Inizio</button>
@@ -677,6 +740,7 @@
                       <span x-text="formatSegmentOccupants(seg)"></span>
                       <span class="badge" :class="statusBadge(seg.cost_status).cls" x-text="statusBadge(seg.cost_status).label"></span>
                       <strong class="tabular" x-show="seg.total_cost !== null || seg.estimated_cost !== null" x-text="seg.total_cost !== null ? fmtEur(seg.total_cost) : '~' + fmtEur(seg.estimated_cost)"></strong>
+                      <span class="text-xs text-muted tabular" x-show="segmentPerPersonCost(seg) !== null" x-text="`(${fmtEur(segmentPerPersonCost(seg))}/pers.)`"></span>
                     </div>
                     <div class="ios-list-actions" x-show="seg.start_photo_id || seg.end_photo_id">
                       <button type="button" class="btn btn-xs" x-show="seg.start_photo_id" @click="viewPhoto(seg.start_photo_id, `Viaggio #${t.id} Seg. #${seg.segment_index} Inizio`)">Foto inizio</button>
@@ -699,82 +763,154 @@
       <section x-show="tab==='refuels'">
         <div class="section-header">
           <h2 class="section-title">Rifornimenti e Cicli Full-to-Full</h2>
-          <button type="button" class="btn btn-primary btn-sm" @click="openRefuelModal()">+ Registra Rifornimento</button>
+          <div class="flex gap-2 wrap">
+            <button type="button" class="btn btn-sm" x-show="refuelFilters.vehicle_id" @click="resetRefuelFilters()">Reset filtro</button>
+            <button type="button" class="btn btn-sm" x-show="online && refuels.length > 0" :disabled="busyActionKey !== null" @click="recalculateCyclesNow()">Ricalcola cicli</button>
+            <button type="button" class="btn btn-primary btn-sm" @click="openRefuelModal()">+ Registra Rifornimento</button>
+          </div>
+        </div>
+
+        <div class="card mb-4">
+          <div class="filter-grid">
+            <div class="field">
+              <label class="label" for="ref-filter-veh">Veicolo</label>
+              <select id="ref-filter-veh" class="select" x-model="refuelFilters.vehicle_id" @change="loadRefuels()">
+                <option value="">Tutti i veicoli</option>
+                <template x-for="v in dashboard.vehicles" :key="v.id">
+                  <option :value="String(v.id)" x-text="`${v.name} (${v.plate})`"></option>
+                </template>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="kpi-grid mb-4" x-show="refuels.length > 0" x-data="{ get rk() { return refuelsKpiSummary(); } }">
+          <div class="card">
+            <div class="kpi-label">Spesa totale</div>
+            <div class="kpi-value-sm tabular" x-text="fmtEur(rk.totalEur)"></div>
+            <div class="hint tabular" x-text="`${rk.count} rifornimenti`"></div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">Litri erogati</div>
+            <div class="kpi-value-sm tabular" x-text="`${rk.totalLiters.toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} L`"></div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">Prezzo medio / L</div>
+            <div class="kpi-value-sm tabular" x-text="rk.avgPricePerLiterEur !== null ? fmtEur(rk.avgPricePerLiterEur) + '/L' : '-'"></div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">Consumo medio (consolidato)</div>
+            <div class="kpi-value-sm tabular" x-text="rk.avgKmPerLiter !== null ? `${rk.avgKmPerLiter.toLocaleString('it-IT', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} km/L` : '-'"></div>
+            <div class="hint tabular" x-show="rk.avgLitersPer100km !== null" x-text="rk.avgLitersPer100km !== null ? `${rk.avgLitersPer100km.toLocaleString('it-IT', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} L/100km` : ''"></div>
+          </div>
         </div>
 
         <div class="card mb-4">
           <div class="card-header">
             <div>
-              <h3 class="card-title">Cicli Full-to-Full</h3>
-              <div class="card-sub">Il costo reale/km viene consolidato tra due pieni completi consecutivi; i rabbocchi parziali confluiscono al pieno successivo</div>
+              <h3 class="card-title">Cicli Full-to-Full &amp; Spartizione Utilizzo</h3>
+              <div class="card-sub">Il primo pieno chiude il ciclo iniziale dai km di partenza; ogni pieno successivo consolida il €/km reale e ripartisce la spesa in base a chi ha usato il veicolo</div>
             </div>
           </div>
-          <div class="table-wrap desktop-table-only">
-            <table>
-              <thead>
-                <tr>
-                  <th>Veicolo</th>
-                  <th>Intervallo Km</th>
-                  <th class="num">Km Ciclo</th>
-                  <th class="num">Spesa</th>
-                  <th class="num">Litri</th>
-                  <th class="num">Costo/km</th>
-                  <th>Stato</th>
-                </tr>
-              </thead>
-              <tbody>
-                <template x-if="cycles.length === 0">
-                  <tr>
-                    <td colspan="7" class="empty-state">
-                      <div class="empty-state-icon" x-html="icon('fuel', 20)"></div>
-                      <div>Nessun ciclo carburante registrato. Registra un pieno completo per aprire il primo ciclo.</div>
-                      <button type="button" class="btn btn-primary btn-sm mt-2" @click="openRefuelModal()">+ Registra Pieno</button>
-                    </td>
-                  </tr>
-                </template>
-                <template x-for="c in cycles" :key="c.id">
-                  <tr>
-                    <td x-text="c.vehicle_name"></td>
-                    <td class="tabular nowrap" x-text="`${c.start_odometer} → ${c.end_odometer ?? 'in corso'}`"></td>
-                    <td class="num" x-text="c.total_km !== null ? c.total_km + ' km' : '-'"></td>
-                    <td class="num" x-text="fmtEur(c.total_amount_eur)"></td>
-                    <td class="num" x-text="Number(c.total_liters).toFixed(2) + ' L'"></td>
-                    <td class="num" x-text="c.cost_per_km !== null ? Number(c.cost_per_km).toFixed(4) + ' €/km' : '-'"></td>
-                    <td>
-                      <span class="badge" :class="cycleStatusBadge(c.status).cls" x-text="cycleStatusBadge(c.status).label"></span>
-                      <div class="text-danger text-xs mt-1" x-show="c.anomaly_reason" x-text="c.anomaly_reason"></div>
-                    </td>
-                  </tr>
-                </template>
-              </tbody>
-            </table>
-          </div>
-          <div class="mobile-list-only">
-            <template x-if="cycles.length === 0">
-              <div class="empty-state empty-state-compact">
-                <div class="empty-state-icon" x-html="icon('fuel', 20)"></div>
-                <div>Nessun ciclo carburante registrato. Registra un pieno completo per aprire il primo ciclo.</div>
-                <button type="button" class="btn btn-primary btn-sm mt-2" @click="openRefuelModal()">+ Registra Pieno</button>
+
+          <template x-if="cycles.length === 0">
+            <div class="empty-state">
+              <div class="empty-state-icon" x-html="icon('fuel', 20)"></div>
+              <div>Nessun ciclo carburante registrato. Registra un pieno completo per aprire o chiudere il primo ciclo.</div>
+              <button type="button" class="btn btn-primary btn-sm mt-2" @click="openRefuelModal()">+ Registra Pieno</button>
+            </div>
+          </template>
+
+          <div class="stack" x-show="cycles.length > 0">
+            <template x-for="c in cycles" :key="c.id">
+              <div class="cycle-card">
+                <div class="cycle-card-head">
+                  <div class="flex items-center gap-2 wrap">
+                    <strong class="text-base-lg" x-text="c.vehicle_name"></strong>
+                    <span class="badge badge-neutral tabular" x-text="`${c.start_odometer.toLocaleString('it-IT')} → ${c.end_odometer !== null ? c.end_odometer.toLocaleString('it-IT') : 'in corso'} km`"></span>
+                    <span class="badge badge-neutral tabular" x-show="c.total_km !== null" x-text="`${c.total_km.toLocaleString('it-IT')} km`"></span>
+                    <span class="badge badge-neutral tabular" x-show="c.status === 'OPEN' && c.live_km_since_start !== null" x-text="`+${Number(c.live_km_since_start).toLocaleString('it-IT')} km percorsi`"></span>
+                    <span class="badge badge-info" x-show="c.is_initial_cycle">1° Ciclo iniziale</span>
+                  </div>
+                  <span class="badge" :class="cycleStatusBadge(c.status).cls" x-text="cycleStatusBadge(c.status).label"></span>
+                </div>
+
+                <div class="cycle-kpi-row tabular">
+                  <div class="cycle-kpi-item">
+                    <span class="kpi-label">Spesa ciclo</span>
+                    <strong x-text="fmtEur(c.total_amount_eur)"></strong>
+                  </div>
+                  <div class="cycle-kpi-item">
+                    <span class="kpi-label">Litri</span>
+                    <strong x-text="Number(c.total_liters).toFixed(2) + ' L'"></strong>
+                  </div>
+                  <div class="cycle-kpi-item">
+                    <span class="kpi-label">Costo / km</span>
+                    <strong x-text="c.cost_per_km !== null ? fmtCostPerKm(c.cost_per_km) : 'In attesa pieno'"></strong>
+                  </div>
+                  <div class="cycle-kpi-item" x-show="c.km_per_liter !== null">
+                    <span class="kpi-label">Consumo medio</span>
+                    <strong x-text="c.km_per_liter !== null ? `${Number(c.km_per_liter).toLocaleString('it-IT', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} km/L · ${Number(c.liters_per_100km).toLocaleString('it-IT', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} L/100km` : '-'"></strong>
+                  </div>
+                  <div class="cycle-kpi-item" x-show="c.breakdown && c.breakdown.payers && c.breakdown.payers.length > 0">
+                    <span class="kpi-label">Pagato da</span>
+                    <span class="text-sm font-semibold" x-text="(c.breakdown?.payers || []).map(p => `${p.payer_name} (${p.original_currency === 'ZAR' ? fmtZarOnly(p.original_amount) : fmtEurOnly(p.amount_eur)})`).join(', ')"></span>
+                  </div>
+                </div>
+
+                <div class="alert alert-danger alert-compact mt-2" x-show="c.anomaly_reason">
+                  <span x-text="c.anomaly_reason"></span>
+                </div>
+
+                <div class="cycle-split-section" x-show="c.breakdown">
+                  <div class="cycle-split-head">
+                    <span class="kpi-label" x-text="c.status === 'CONSOLIDATED' ? 'Spartizione del pieno (% di utilizzo)' : 'Utilizzo attuale nel ciclo aperto (stima)'"></span>
+                    <span class="text-xs text-muted tabular" x-show="c.breakdown && c.breakdown.attributed_km > 0" x-text="`${c.breakdown.attributed_km.toLocaleString('it-IT')} km attribuiti su ${(c.total_km || c.breakdown.attributed_km).toLocaleString('it-IT')} km`"></span>
+                  </div>
+
+                  <template x-if="c.breakdown && c.breakdown.slices && c.breakdown.slices.length > 0">
+                    <div>
+                      <div class="cycle-split-bar" role="img" aria-label="Barra percentuale spartizione pieno">
+                        <template x-for="(sl, sIdx) in c.breakdown.slices" :key="`${c.id}-bar-${sIdx}`">
+                          <div class="cycle-split-seg" :class="{'cycle-split-seg-unattributed': sl.kind === 'UNATTRIBUTED'}" :style="`width:${Math.max(2, sl.pct)}%; background:${sl.kind === 'UNATTRIBUTED' ? '' : sliceColor(sl, sIdx)};`" :title="`${sl.label}: ${sl.pct}%`"></div>
+                        </template>
+                      </div>
+
+                      <div class="cycle-split-list">
+                        <template x-for="(sl, sIdx) in c.breakdown.slices" :key="`${c.id}-row-${sIdx}`">
+                          <div class="cycle-split-row">
+                            <div class="cycle-split-who">
+                              <span class="split-dot" :style="`background:${sliceColor(sl, sIdx)};`"></span>
+                              <div class="min-w-0">
+                                <div class="flex items-center gap-2 wrap">
+                                  <strong class="text-sm" x-text="sl.label"></strong>
+                                  <span class="badge badge-neutral badge-compact" x-text="sl.kind === 'WORK' ? 'Lavoro' : (sl.kind === 'UNATTRIBUTED' ? 'Non coperto' : 'Svago')"></span>
+                                </div>
+                                <div class="text-xs text-muted tabular" x-text="sl.detail"></div>
+                              </div>
+                            </div>
+                            <div class="cycle-split-vals tabular">
+                              <span class="badge badge-info" x-text="`${Number(sl.pct || 0).toLocaleString('it-IT', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`"></span>
+                              <strong class="cycle-split-amt" x-text="sl.amount_eur !== null ? fmtEur(sl.amount_eur) : (c.status === 'OPEN' ? 'Da consolidare' : '-')"></strong>
+                            </div>
+                          </div>
+                        </template>
+                      </div>
+                    </div>
+                  </template>
+
+                  <template x-if="!c.breakdown || !c.breakdown.slices || c.breakdown.slices.length === 0">
+                    <div class="hint mt-2">
+                      Nessun viaggio completato registrato nell'intervallo di questo ciclo. I km percorsi in questo pieno compariranno qui con le relative percentuali appena i viaggi vengono chiusi.
+                    </div>
+                  </template>
+
+                  <div class="hint mt-2" x-show="c.breakdown && c.breakdown.unattributed_km > 0">
+                    Nota: ci sono <strong x-text="c.breakdown.unattributed_km.toLocaleString('it-IT') + ' km'"></strong> tra <span x-text="c.start_odometer.toLocaleString('it-IT')"></span> e <span x-text="(c.end_odometer || '').toLocaleString('it-IT')"></span> km non coperti da viaggi registrati (eventuali spostamenti mancanti o pregressi).
+                  </div>
+                </div>
               </div>
             </template>
-            <div class="ios-list" x-show="cycles.length > 0">
-              <template x-for="c in cycles" :key="c.id">
-                <div class="ios-list-item">
-                  <div class="ios-list-top">
-                    <span class="ios-list-title" x-text="c.vehicle_name"></span>
-                    <span class="badge" :class="cycleStatusBadge(c.status).cls" x-text="cycleStatusBadge(c.status).label"></span>
-                  </div>
-                  <div class="ios-list-sub tabular">
-                    <span x-text="`${c.start_odometer} → ${c.end_odometer ?? 'in corso'} km`"></span>
-                    <span x-show="c.total_km !== null" x-text="`${c.total_km} km`"></span>
-                    <strong x-text="fmtEur(c.total_amount_eur)"></strong>
-                    <span x-text="Number(c.total_liters).toFixed(2) + ' L'"></span>
-                    <strong x-show="c.cost_per_km !== null" x-text="Number(c.cost_per_km).toFixed(4) + ' €/km'"></strong>
-                  </div>
-                  <div class="text-danger text-xs" x-show="c.anomaly_reason" x-text="c.anomaly_reason"></div>
-                </div>
-              </template>
-            </div>
           </div>
         </div>
 
@@ -788,9 +924,10 @@
                   <th>Veicolo</th>
                   <th>Pagatore</th>
                   <th class="num">Km</th>
+                  <th class="num">Δ Km</th>
                   <th class="num">Litri</th>
                   <th class="num">Importo</th>
-                  <th class="num">€/L</th>
+                  <th class="num">Prezzo/L</th>
                   <th>Tipo</th>
                   <th>Azioni</th>
                 </tr>
@@ -798,7 +935,7 @@
               <tbody>
                 <template x-if="refuels.length === 0">
                   <tr>
-                    <td colspan="9" class="empty-state">
+                    <td colspan="10" class="empty-state">
                       <div>Nessun rifornimento registrato per questa selezione.</div>
                     </td>
                   </tr>
@@ -806,12 +943,19 @@
                 <template x-for="r in refuels" :key="r.id">
                   <tr>
                     <td class="nowrap" x-text="fmtDate(r.refuel_date)"></td>
-                    <td x-text="r.vehicle_name"></td>
+                    <td>
+                      <div x-text="r.vehicle_name"></div>
+                      <div class="text-xs text-muted" x-show="r.notes" x-text="r.notes"></div>
+                    </td>
                     <td x-text="r.payer_name"></td>
                     <td class="num" x-text="r.odometer.toLocaleString('it-IT')"></td>
+                    <td class="num tabular">
+                      <span class="badge badge-neutral badge-compact" x-show="r.km_since_prev !== null" x-text="`+${Number(r.km_since_prev).toLocaleString('it-IT')} km`" :title="r.prev_odometer !== null ? `Da ${Number(r.prev_odometer).toLocaleString('it-IT')} a ${Number(r.odometer).toLocaleString('it-IT')} km` : ''"></span>
+                      <span class="text-muted" x-show="r.km_since_prev === null">-</span>
+                    </td>
                     <td class="num" x-text="Number(r.liters).toFixed(2)"></td>
-                    <td class="num" x-text="fmtEur(r.amount_eur)"></td>
-                    <td class="num" x-text="Number(r.price_per_liter).toFixed(3)"></td>
+                    <td class="num" x-text="fmtRefuelReceipt(r)"></td>
+                    <td class="num" x-text="fmtRefuelUnitPrice(r)"></td>
                     <td><span class="badge" :class="r.refuel_type==='FULL' ? 'badge-info' : 'badge-neutral'" x-text="r.refuel_type==='FULL' ? 'Pieno' : 'Parziale'"></span></td>
                     <td>
                       <div class="table-actions">
@@ -837,13 +981,15 @@
                       <span class="ios-list-title" x-text="r.vehicle_name"></span>
                       <span class="badge" :class="r.refuel_type==='FULL' ? 'badge-info' : 'badge-neutral'" x-text="r.refuel_type==='FULL' ? 'Pieno' : 'Parziale'"></span>
                     </div>
-                    <span class="ios-list-meta tabular" x-text="fmtEur(r.amount_eur)"></span>
+                    <span class="ios-list-meta tabular" x-text="fmtRefuelReceipt(r)"></span>
                   </div>
                   <div class="ios-list-sub tabular">
                     <span x-text="fmtDate(r.refuel_date)"></span>
                     <span x-text="r.payer_name"></span>
                     <span x-text="`${r.odometer.toLocaleString('it-IT')} km`"></span>
-                    <span x-text="`${Number(r.liters).toFixed(2)} L (${Number(r.price_per_liter).toFixed(3)} €/L)`"></span>
+                    <span class="badge badge-neutral badge-compact" x-show="r.km_since_prev !== null" x-text="`+${Number(r.km_since_prev).toLocaleString('it-IT')} km`"></span>
+                    <span x-text="`${Number(r.liters).toFixed(2)} L (${fmtRefuelUnitPrice(r)})`"></span>
+                    <span x-show="r.notes" x-text="r.notes"></span>
                   </div>
                   <div class="ios-list-actions" x-show="r.receipt_photo_id || isAdmin || Number(r.recorded_by_id) === Number(user.id)">
                     <button type="button" class="btn btn-xs" x-show="r.receipt_photo_id" @click="viewPhoto(r.receipt_photo_id)">Foto</button>
@@ -880,6 +1026,7 @@
               <thead>
                 <tr>
                   <th>Volontario</th>
+                  <th class="num">Utilizzo (%)</th>
                   <th class="num">Anticipi</th>
                   <th class="num">Consumi Pers.</th>
                   <th class="num">Consumi Lavoro</th>
@@ -891,13 +1038,19 @@
               </thead>
               <tbody>
                 <template x-if="!groupSummary.users || groupSummary.users.length === 0">
-                  <tr><td colspan="8" class="empty-state">Nessun volontario trovato nel riepilogo contabile.</td></tr>
+                  <tr><td colspan="9" class="empty-state">Nessun volontario trovato nel riepilogo contabile.</td></tr>
                 </template>
                 <template x-for="u in groupSummary.users" :key="u.user_id">
                   <tr>
                     <td>
                       <strong x-text="u.full_name"></strong>
                       <span class="badge badge-neutral" x-show="!u.is_active">Disattivato</span>
+                    </td>
+                    <td class="num tabular">
+                      <div class="flex items-center justify-end gap-1">
+                        <span class="badge badge-info badge-compact" x-text="`${Number(u.total_usage_pct || 0).toLocaleString('it-IT', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`"></span>
+                      </div>
+                      <div class="text-xs text-muted" x-text="`${u.personal_km || 0} km svago · ${u.work_km || 0} km lav.`"></div>
                     </td>
                     <td class="num" x-text="fmtEur(u.fuel_advances)"></td>
                     <td class="num" x-text="fmtEur(u.personal_consumed)"></td>
@@ -928,6 +1081,7 @@
                     <strong class="ios-list-meta tabular" :class="Number(u.net_balance) >= 0 ? 'text-success' : 'text-danger'" x-text="fmtEur(u.net_balance)"></strong>
                   </div>
                   <div class="ios-list-sub tabular">
+                    <span>Utilizzo: <strong x-text="`${Number(u.total_usage_pct || 0).toLocaleString('it-IT', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}% (${u.personal_km || 0} km svago · ${u.work_km || 0} km lav.)`"></strong></span>
                     <span>Anticipi: <strong x-text="fmtEur(u.fuel_advances)"></strong></span>
                     <span>Svago: <strong x-text="fmtEur(u.personal_consumed)"></strong></span>
                     <span x-show="Number(u.work_consumed) !== 0">Lavoro: <strong x-text="fmtEur(u.work_consumed)"></strong></span>
@@ -938,6 +1092,34 @@
             </div>
           </div>
         </div>
+
+        <!-- Pareggiamenti Consigliati -->
+        <template x-if="(groupSummary.suggested_settlements && groupSummary.suggested_settlements.length > 0) || Number(groupSummary.pending_work_reimbursement_eur || 0) > 0">
+          <div class="card mb-4">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">Pareggiamenti Consigliati</h3>
+                <div class="card-sub">Calcolati automaticamente dai saldi netti consolidati</div>
+              </div>
+            </div>
+            <div class="stack-sm" x-show="groupSummary.suggested_settlements && groupSummary.suggested_settlements.length > 0">
+              <template x-for="(s, idx) in groupSummary.suggested_settlements" :key="idx">
+                <div class="list-row flex items-center justify-between wrap gap-2">
+                  <div class="text-md">
+                    <strong x-text="s.from_user_name"></strong> → <strong x-text="s.to_user_name"></strong>
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <strong class="tabular" x-text="fmtEur(s.amount_eur)"></strong>
+                    <button type="button" class="btn btn-sm btn-primary" @click="openSettlementModal(s)">Registra</button>
+                  </div>
+                </div>
+              </template>
+            </div>
+            <div class="alert alert-info alert-compact mt-2" x-show="Number(groupSummary.pending_work_reimbursement_eur || 0) > 0">
+              <span>Consumi lavorativi da rimborsare dall'ente: <strong class="tabular" x-text="fmtEur(groupSummary.pending_work_reimbursement_eur)"></strong></span>
+            </div>
+          </div>
+        </template>
 
         <!-- Sezione Gruppi & Budget Condivisi -->
         <div class="section-header mt-2">
@@ -1029,17 +1211,27 @@
             <div class="card-header"><h3 class="card-title">Pareggiamenti Registrati</h3></div>
             <div class="table-wrap desktop-table-only">
               <table>
-                <thead><tr><th>Data</th><th>Da</th><th>A</th><th class="num">Importo</th></tr></thead>
+                <thead><tr><th>Data</th><th>Da → A</th><th>Dettagli</th><th class="num">Importo</th><th>Azioni</th></tr></thead>
                 <tbody>
                   <template x-if="settlements.length === 0">
-                    <tr><td colspan="4" class="empty-state">Nessun pareggiamento registrato.</td></tr>
+                    <tr><td colspan="5" class="empty-state">Nessun pareggiamento registrato.</td></tr>
                   </template>
                   <template x-for="s in settlements" :key="s.id">
                     <tr>
                       <td class="nowrap" x-text="fmtDate(s.settlement_date)"></td>
-                      <td x-text="s.from_user_name"></td>
-                      <td x-text="s.to_user_name"></td>
+                      <td>
+                        <div x-text="`${s.from_user_name} → ${s.to_user_name}`"></div>
+                        <span class="badge badge-danger badge-compact" x-show="s.is_cancelled">Annullato</span>
+                      </td>
+                      <td class="text-xs text-muted">
+                        <div x-text="s.payment_method"></div>
+                        <div x-show="s.notes" x-text="s.notes"></div>
+                        <div class="text-danger" x-show="s.is_cancelled && s.cancel_reason" x-text="'Annullato: ' + s.cancel_reason"></div>
+                      </td>
                       <td class="num" x-text="fmtEur(s.amount_eur)"></td>
+                      <td>
+                        <button type="button" class="btn btn-xs btn-danger-soft" x-show="!s.is_cancelled && (isAdmin || Number(s.from_user_id) === Number(user.id) || Number(s.to_user_id) === Number(user.id) || Number(s.recorded_by_id) === Number(user.id))" @click="openCancelSettlementModal(s)">Annulla</button>
+                      </td>
                     </tr>
                   </template>
                 </tbody>
@@ -1053,10 +1245,21 @@
                 <template x-for="s in settlements" :key="s.id">
                   <div class="ios-list-item">
                     <div class="ios-list-top">
-                      <span class="ios-list-title" x-text="`${s.from_user_name} → ${s.to_user_name}`"></span>
+                      <div class="flex items-center gap-2 wrap min-w-0">
+                        <span class="ios-list-title" x-text="`${s.from_user_name} → ${s.to_user_name}`"></span>
+                        <span class="badge badge-danger badge-compact" x-show="s.is_cancelled">Annullato</span>
+                      </div>
                       <span class="ios-list-meta tabular" x-text="fmtEur(s.amount_eur)"></span>
                     </div>
-                    <div class="ios-list-sub" x-text="fmtDate(s.settlement_date)"></div>
+                    <div class="ios-list-sub">
+                      <span x-text="fmtDate(s.settlement_date)"></span>
+                      <span x-text="s.payment_method"></span>
+                      <span x-show="s.notes" x-text="s.notes"></span>
+                      <span class="text-danger" x-show="s.is_cancelled && s.cancel_reason" x-text="'Annullato: ' + s.cancel_reason"></span>
+                    </div>
+                    <div class="ios-list-actions" x-show="!s.is_cancelled && (isAdmin || Number(s.from_user_id) === Number(user.id) || Number(s.to_user_id) === Number(user.id) || Number(s.recorded_by_id) === Number(user.id))">
+                      <button type="button" class="btn btn-xs btn-danger-soft" @click="openCancelSettlementModal(s)">Annulla</button>
+                    </div>
                   </div>
                 </template>
               </div>
@@ -1064,15 +1267,42 @@
           </div>
 
           <div class="card">
-            <div class="card-header"><h3 class="card-title">Ledger Movimenti Immutabile</h3></div>
+            <div class="card-header">
+              <h3 class="card-title">Ledger Movimenti Immutabile</h3>
+              <button type="button" class="btn btn-xs" x-show="ledgerFilters.user_id || ledgerFilters.entry_type || ledgerFilters.search" @click="resetLedgerFilters()">Reset</button>
+            </div>
+            <div class="filter-grid mb-3">
+              <div class="field">
+                <select aria-label="Filtra ledger per volontario" class="select select-xs" x-model="ledgerFilters.user_id">
+                  <option value="">Tutti gli utenti</option>
+                  <template x-for="u in sortedActiveUsers()" :key="u.id"><option :value="String(u.id)" x-text="u.full_name"></option></template>
+                </select>
+              </div>
+              <div class="field">
+                <select aria-label="Filtra ledger per tipo" class="select select-xs" x-model="ledgerFilters.entry_type">
+                  <option value="">Tutti i tipi</option>
+                  <option value="FUEL_ADVANCE">Anticipo</option>
+                  <option value="PERSONAL_CONSUMPTION">Consumo pers.</option>
+                  <option value="WORK_CONSUMPTION">Consumo lavoro</option>
+                  <option value="SETTLEMENT_OUT">Pag. inviato</option>
+                  <option value="SETTLEMENT_IN">Pag. ricevuto</option>
+                  <option value="REIMBURSEMENT">Rimborso</option>
+                  <option value="COMMON_FUND_DEPOSIT">Cassa comune</option>
+                  <option value="REVERSAL">Storno</option>
+                </select>
+              </div>
+              <div class="field">
+                <input aria-label="Cerca nel ledger" class="input input-xs" type="text" placeholder="Cerca descrizione..." x-model="ledgerFilters.search" />
+              </div>
+            </div>
             <div class="table-wrap table-scroll-y desktop-table-only">
               <table>
                 <thead><tr><th>Data</th><th>Utente</th><th>Descrizione</th><th class="num">Importo</th></tr></thead>
                 <tbody>
-                  <template x-if="ledger.length === 0">
+                  <template x-if="filteredLedger().length === 0">
                     <tr><td colspan="4" class="empty-state">Nessun movimento contabile registrato.</td></tr>
                   </template>
-                  <template x-for="e in ledger" :key="e.id">
+                  <template x-for="e in filteredLedger()" :key="e.id">
                     <tr>
                       <td class="nowrap" x-text="fmtDate(e.entry_date)"></td>
                       <td x-text="e.user_name"></td>
@@ -1087,11 +1317,11 @@
               </table>
             </div>
             <div class="mobile-list-only">
-              <template x-if="ledger.length === 0">
+              <template x-if="filteredLedger().length === 0">
                 <div class="empty-state empty-state-compact">Nessun movimento contabile registrato.</div>
               </template>
-              <div class="ios-list" x-show="ledger.length > 0">
-                <template x-for="e in ledger.slice(0, 25)" :key="e.id">
+              <div class="ios-list" x-show="filteredLedger().length > 0">
+                <template x-for="e in filteredLedger().slice(0, 25)" :key="e.id">
                   <div class="ios-list-item">
                     <div class="ios-list-top">
                       <span class="ios-list-title" x-text="e.description"></span>
@@ -1114,7 +1344,33 @@
       <section x-show="tab==='issues'">
         <div class="section-header">
           <h2 class="section-title">Segnalazioni &amp; Manutenzione</h2>
-          <button type="button" class="btn btn-primary btn-sm" @click="openIssueModal()">+ Nuova Segnalazione</button>
+          <div class="flex gap-2 wrap">
+            <button type="button" class="btn btn-sm" x-show="issueFilters.vehicle_id || issueFilters.status" @click="resetIssueFilters()">Reset filtri</button>
+            <button type="button" class="btn btn-primary btn-sm" @click="openIssueModal()">+ Nuova Segnalazione</button>
+          </div>
+        </div>
+        <div class="card mb-4">
+          <div class="filter-grid">
+            <div class="field">
+              <label class="label" for="iss-filter-veh">Veicolo</label>
+              <select id="iss-filter-veh" class="select" x-model="issueFilters.vehicle_id" @change="loadIssues()">
+                <option value="">Tutti</option>
+                <template x-for="v in dashboard.vehicles" :key="v.id">
+                  <option :value="String(v.id)" x-text="v.name"></option>
+                </template>
+              </select>
+            </div>
+            <div class="field">
+              <label class="label" for="iss-filter-status">Stato</label>
+              <select id="iss-filter-status" class="select" x-model="issueFilters.status" @change="loadIssues()">
+                <option value="">Tutti</option>
+                <option value="OPEN">Aperte</option>
+                <option value="IN_PROGRESS">In lavorazione</option>
+                <option value="RESOLVED">Risolte</option>
+                <option value="CLOSED">Chiuse</option>
+              </select>
+            </div>
+          </div>
         </div>
         <div class="card">
           <div class="table-wrap desktop-table-only">
@@ -1373,6 +1629,22 @@
                 <template x-for="v in dashboard.vehicles" :key="v.id"><option :value="v.id" x-text="v.name"></option></template>
               </select>
             </div>
+            <div class="field" x-show="reportFilters.kind==='trips'">
+              <label class="label" for="rep-driver">Guidatore</label>
+              <select id="rep-driver" class="select" x-model="reportFilters.driver_id" @change="loadReportPreview()">
+                <option value="">Tutti</option>
+                <template x-for="u in sortedActiveUsers()" :key="u.id"><option :value="u.id" x-text="u.full_name"></option></template>
+              </select>
+            </div>
+            <div class="field" x-show="reportFilters.kind==='trips'">
+              <label class="label" for="rep-type">Tipologia</label>
+              <select id="rep-type" class="select" x-model="reportFilters.trip_type" @change="loadReportPreview()">
+                <option value="">Tutte</option>
+                <option value="WORK">Lavoro</option>
+                <option value="PERSONAL">Svago</option>
+                <option value="UNATTRIBUTED">Non attribuito</option>
+              </select>
+            </div>
             <div class="field">
               <label class="label" for="rep-from">Da Data</label>
               <input id="rep-from" class="input" type="date" x-model="reportFilters.date_from" @change="loadReportPreview()" />
@@ -1535,6 +1807,11 @@
                 <input id="set-hours" class="input" type="number" min="1" x-model="settingsData.forgotten_trip_hours" />
               </div>
               <div class="field field-full">
+                <label class="label" for="set-zar-rate">Tasso di cambio predefinito (1 € = X Rand ZAR)</label>
+                <input id="set-zar-rate" class="input" type="number" step="0.01" min="0.01" x-model="settingsData.zar_per_eur" />
+                <div class="hint">Usato come cambio predefinito quando registri importi in Rand sudafricani (ZAR).</div>
+              </div>
+              <div class="field field-full">
                 <button type="button" class="btn btn-primary btn-sm" :disabled="submitting" @click="saveSettings()" x-text="submitting ? 'Salvataggio...' : 'Salva impostazioni'"></button>
               </div>
             </div>
@@ -1669,6 +1946,15 @@
                 <button type="button" class="segmented-btn" :class="{active: theme==='light'}" @click="setTheme('light')"><span x-html="icon('sun', 14)"></span><span>Chiaro</span></button>
                 <button type="button" class="segmented-btn" :class="{active: theme==='dark'}" @click="setTheme('dark')"><span x-html="icon('moon', 14)"></span><span>Scuro</span></button>
               </div>
+            </div>
+            <div class="field mt-3">
+              <label class="label">Valuta Visualizzata (Euro / Rand)</label>
+              <div class="segmented-control" role="group" aria-label="Selezione valuta visualizzata">
+                <button type="button" class="segmented-btn" :class="{active: displayCurrency==='EUR'}" @click="setDisplayCurrency('EUR')">Euro (€)</button>
+                <button type="button" class="segmented-btn" :class="{active: displayCurrency==='ZAR'}" @click="setDisplayCurrency('ZAR')">Rand (R)</button>
+                <button type="button" class="segmented-btn" :class="{active: displayCurrency==='BOTH'}" @click="setDisplayCurrency('BOTH')">Entrambi</button>
+              </div>
+              <div class="hint tabular" x-text="`Cambio di riferimento: 1 € = ${effectiveRate().toLocaleString('it-IT', { maximumFractionDigits: 4 })} R`"></div>
             </div>
             <template x-if="isAdmin">
               <button type="button" class="btn btn-sm mt-4" @click="switchTab('admin')">Apri Pannello Utenti &amp; Audit</button>
@@ -2500,13 +2786,29 @@
                 <input class="input" type="number" min="0" required x-model="refuelForm.odometer" />
               </div>
               <div class="field">
-                <label class="label">Importo pagato (€)</label>
-                <input class="input" type="number" step="0.01" min="0.01" required x-model="refuelForm.amount_eur" />
+                <label class="label">Data e ora rifornimento</label>
+                <input class="input" type="datetime-local" required x-model="refuelForm.refuel_date" />
+              </div>
+              <div class="field">
+                <label class="label">Valuta importo</label>
+                <div class="segmented-control segmented-2" role="radiogroup" aria-label="Valuta rifornimento">
+                  <button type="button" role="radio" class="segmented-btn" :class="{active: refuelForm.currency==='EUR'}" :aria-checked="refuelForm.currency==='EUR'" @click="refuelForm.currency='EUR'; setInputCurrency('EUR')">Euro (€)</button>
+                  <button type="button" role="radio" class="segmented-btn" :class="{active: refuelForm.currency==='ZAR'}" :aria-checked="refuelForm.currency==='ZAR'" @click="refuelForm.currency='ZAR'; setInputCurrency('ZAR')">Rand (R)</button>
+                </div>
+              </div>
+              <div class="field">
+                <label class="label" x-text="refuelForm.currency==='ZAR' ? 'Importo pagato (Rand R)' : 'Importo pagato (€)'"></label>
+                <input class="input" type="number" step="0.01" min="0.01" required x-model="refuelForm.amount" />
+                <div class="hint tabular" x-show="previewConvertedAmount(refuelForm.amount, refuelForm.currency, refuelForm.exchange_rate_zar_per_eur)" x-text="previewConvertedAmount(refuelForm.amount, refuelForm.currency, refuelForm.exchange_rate_zar_per_eur)"></div>
+              </div>
+              <div class="field" x-show="refuelForm.currency==='ZAR'">
+                <label class="label">Cambio (R per 1 €)</label>
+                <input class="input" type="number" step="0.01" min="0.01" x-model="refuelForm.exchange_rate_zar_per_eur" />
               </div>
               <div class="field">
                 <label class="label">Litri erogati</label>
                 <input class="input" type="number" step="0.001" min="0.001" required x-model="refuelForm.liters" />
-                <div class="hint tabular" x-show="refuelPricePerLiter()">Prezzo medio stimato: <strong x-text="refuelPricePerLiter() + ' €/L'"></strong></div>
+                <div class="hint tabular" x-show="refuelPricePerLiter()">Prezzo medio stimato: <strong x-text="refuelPricePerLiter()"></strong></div>
               </div>
               <template x-if="isAdmin">
                 <div class="field">
@@ -2534,6 +2836,10 @@
                     <button type="button" class="btn btn-xs btn-danger-soft" @click="clearFormPhoto(refuelForm, 'photo')">Rimuovi</button>
                   </div>
                 </template>
+              </div>
+              <div class="field field-full">
+                <label class="label">Note / Distributore (opz.)</label>
+                <input class="input" type="text" placeholder="Es. Engen Stellenbosch / ricevuta n." x-model="refuelForm.notes" />
               </div>
               <div class="field field-full" x-show="budgets.length > 0">
                 <details class="disclosure-box">
@@ -2563,7 +2869,22 @@
               <template x-if="!rectifyForm.void_only">
                 <div class="field field-full form-grid">
                   <div class="field"><label class="label">Km corretti</label><input class="input" type="number" required x-model="rectifyForm.new_odometer" /></div>
-                  <div class="field"><label class="label">Importo corretto (€)</label><input class="input" type="number" step="0.01" required x-model="rectifyForm.new_amount_eur" /></div>
+                  <div class="field">
+                    <label class="label">Valuta importo</label>
+                    <div class="segmented-control segmented-2" role="radiogroup" aria-label="Valuta rettifica">
+                      <button type="button" role="radio" class="segmented-btn" :class="{active: rectifyForm.new_currency==='EUR'}" :aria-checked="rectifyForm.new_currency==='EUR'" @click="rectifyForm.new_currency='EUR'">Euro (€)</button>
+                      <button type="button" role="radio" class="segmented-btn" :class="{active: rectifyForm.new_currency==='ZAR'}" :aria-checked="rectifyForm.new_currency==='ZAR'" @click="rectifyForm.new_currency='ZAR'">Rand (R)</button>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label class="label" x-text="rectifyForm.new_currency==='ZAR' ? 'Importo corretto (R)' : 'Importo corretto (€)'"></label>
+                    <input class="input" type="number" step="0.01" min="0.01" required x-model="rectifyForm.new_amount" />
+                    <div class="hint tabular" x-show="previewConvertedAmount(rectifyForm.new_amount, rectifyForm.new_currency, rectifyForm.new_exchange_rate_zar_per_eur)" x-text="previewConvertedAmount(rectifyForm.new_amount, rectifyForm.new_currency, rectifyForm.new_exchange_rate_zar_per_eur)"></div>
+                  </div>
+                  <div class="field" x-show="rectifyForm.new_currency==='ZAR'">
+                    <label class="label">Cambio (R per 1 €)</label>
+                    <input class="input" type="number" step="0.01" min="0.01" x-model="rectifyForm.new_exchange_rate_zar_per_eur" />
+                  </div>
                   <div class="field"><label class="label">Litri corretti</label><input class="input" type="number" step="0.001" required x-model="rectifyForm.new_liters" /></div>
                   <div class="field"><label class="label">Tipo</label><select class="select" x-model="rectifyForm.new_refuel_type"><option value="FULL">Pieno</option><option value="PARTIAL">Parziale</option></select></div>
                 </div>
@@ -2630,10 +2951,41 @@
             <div class="form-grid">
               <div class="field"><label class="label">Chi paga</label><select class="select" required :class="selectUserGroupClass(settlementForm.from_user_id)" x-model="settlementForm.from_user_id" x-effect="activeUsers.length; settlementForm.from_user_id; $nextTick(() => { $el.value = String(settlementForm.from_user_id || ''); })"><template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="String(u.id)" x-text="userOptionLabel(u)"></option></template></select></div>
               <div class="field"><label class="label">Chi riceve</label><select class="select" required :class="selectUserGroupClass(settlementForm.to_user_id)" x-model="settlementForm.to_user_id" x-effect="activeUsers.length; settlementForm.to_user_id; $nextTick(() => { $el.value = String(settlementForm.to_user_id || ''); })"><template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="String(u.id)" x-text="userOptionLabel(u)"></option></template></select></div>
-              <div class="field"><label class="label">Importo (€)</label><input class="input" type="number" step="0.01" min="0.01" required x-model="settlementForm.amount_eur" /></div>
+              <div class="field">
+                <label class="label">Valuta</label>
+                <div class="segmented-control segmented-2" role="radiogroup" aria-label="Valuta pareggiamento">
+                  <button type="button" role="radio" class="segmented-btn" :class="{active: settlementForm.currency==='EUR'}" :aria-checked="settlementForm.currency==='EUR'" @click="settlementForm.currency='EUR'; setInputCurrency('EUR')">Euro (€)</button>
+                  <button type="button" role="radio" class="segmented-btn" :class="{active: settlementForm.currency==='ZAR'}" :aria-checked="settlementForm.currency==='ZAR'" @click="settlementForm.currency='ZAR'; setInputCurrency('ZAR')">Rand (R)</button>
+                </div>
+              </div>
+              <div class="field">
+                <label class="label" x-text="settlementForm.currency==='ZAR' ? 'Importo (Rand R)' : 'Importo (€)'"></label>
+                <input class="input" type="number" step="0.01" min="0.01" required x-model="settlementForm.amount" />
+                <div class="hint tabular" x-show="previewConvertedAmount(settlementForm.amount, settlementForm.currency, settlementForm.exchange_rate_zar_per_eur)" x-text="previewConvertedAmount(settlementForm.amount, settlementForm.currency, settlementForm.exchange_rate_zar_per_eur)"></div>
+              </div>
+              <div class="field" x-show="settlementForm.currency==='ZAR'">
+                <label class="label">Cambio (R per 1 €)</label>
+                <input class="input" type="number" step="0.01" min="0.01" x-model="settlementForm.exchange_rate_zar_per_eur" />
+              </div>
               <div class="field"><label class="label">Modalità</label><input class="input" type="text" required x-model="settlementForm.payment_method" /></div>
               <div class="field field-full"><label class="label">Note</label><input class="input" type="text" x-model="settlementForm.notes" /></div>
               <div class="field field-full"><button class="btn btn-primary btn-block" :disabled="submitting" type="submit" x-text="submitting ? 'Registrazione...' : 'Registra Movimento'"></button></div>
+            </div>
+          </form>
+        </template>
+
+        <!-- Modale Annullamento Pareggiamento -->
+        <template x-if="modal==='cancelSettlement'">
+          <form @submit.prevent="submitCancelSettlement()">
+            <div class="card-header"><h3 class="card-title">Annulla Pareggiamento</h3><button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button></div>
+            <div class="hint mb-3" x-text="`Storno tracciato di: ${cancelSettlementForm.label}. Verranno create le relative scritture di storno sul ledger.`"></div>
+            <div class="field mb-3">
+              <label class="label">Motivazione annullamento (obbligatoria)</label>
+              <textarea class="textarea" required minlength="3" x-model="cancelSettlementForm.reason"></textarea>
+            </div>
+            <div class="flex gap-2 wrap">
+              <button type="button" class="btn" @click="closeModal()">Indietro</button>
+              <button class="btn btn-danger flex-1" :disabled="submitting" type="submit" x-text="submitting ? 'Annullamento...' : 'Conferma Annullamento e Storno'"></button>
             </div>
           </form>
         </template>
@@ -2644,7 +2996,22 @@
             <div class="card-header"><h3 class="card-title" x-text="adjustmentForm.kind==='reimbursement' ? 'Registra Rimborso Ente' : 'Versamento Cassa Comune'"></h3><button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button></div>
             <div class="form-grid">
               <div class="field"><label class="label">Volontario</label><select class="select" required :class="selectUserGroupClass(adjustmentForm.user_id)" x-model="adjustmentForm.user_id" x-effect="activeUsers.length; adjustmentForm.user_id; $nextTick(() => { $el.value = String(adjustmentForm.user_id || ''); })"><template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="String(u.id)" x-text="userOptionLabel(u)"></option></template></select></div>
-              <div class="field"><label class="label">Importo (€)</label><input class="input" type="number" step="0.01" min="0.01" required x-model="adjustmentForm.amount_eur" /></div>
+              <div class="field">
+                <label class="label">Valuta</label>
+                <div class="segmented-control segmented-2" role="radiogroup" aria-label="Valuta movimento">
+                  <button type="button" role="radio" class="segmented-btn" :class="{active: adjustmentForm.currency==='EUR'}" :aria-checked="adjustmentForm.currency==='EUR'" @click="adjustmentForm.currency='EUR'; setInputCurrency('EUR')">Euro (€)</button>
+                  <button type="button" role="radio" class="segmented-btn" :class="{active: adjustmentForm.currency==='ZAR'}" :aria-checked="adjustmentForm.currency==='ZAR'" @click="adjustmentForm.currency='ZAR'; setInputCurrency('ZAR')">Rand (R)</button>
+                </div>
+              </div>
+              <div class="field">
+                <label class="label" x-text="adjustmentForm.currency==='ZAR' ? 'Importo (Rand R)' : 'Importo (€)'"></label>
+                <input class="input" type="number" step="0.01" min="0.01" required x-model="adjustmentForm.amount" />
+                <div class="hint tabular" x-show="previewConvertedAmount(adjustmentForm.amount, adjustmentForm.currency, adjustmentForm.exchange_rate_zar_per_eur)" x-text="previewConvertedAmount(adjustmentForm.amount, adjustmentForm.currency, adjustmentForm.exchange_rate_zar_per_eur)"></div>
+              </div>
+              <div class="field" x-show="adjustmentForm.currency==='ZAR'">
+                <label class="label">Cambio (R per 1 €)</label>
+                <input class="input" type="number" step="0.01" min="0.01" x-model="adjustmentForm.exchange_rate_zar_per_eur" />
+              </div>
               <div class="field field-full"><label class="label">Descrizione</label><input class="input" type="text" required x-model="adjustmentForm.description" /></div>
               <div class="field field-full"><button class="btn btn-primary btn-block" :disabled="submitting" type="submit" x-text="submitting ? 'Salvataggio...' : 'Conferma'"></button></div>
             </div>
@@ -2718,7 +3085,22 @@
                 <details class="disclosure-box">
                   <summary class="disclosure-summary">Impostazioni economiche opzionali (plafond €, categoria, periodo)</summary>
                   <div class="form-grid mt-2">
-                    <div class="field"><label class="label">Plafond / Tetto € (0 = solo gruppo)</label><input class="input" type="number" step="0.01" min="0" required x-model="budgetForm.allocated_amount_eur" /></div>
+                    <div class="field">
+                      <label class="label">Valuta plafond</label>
+                      <div class="segmented-control segmented-2" role="radiogroup" aria-label="Valuta plafond">
+                        <button type="button" role="radio" class="segmented-btn" :class="{active: budgetForm.currency==='EUR'}" :aria-checked="budgetForm.currency==='EUR'" @click="budgetForm.currency='EUR'">Euro (€)</button>
+                        <button type="button" role="radio" class="segmented-btn" :class="{active: budgetForm.currency==='ZAR'}" :aria-checked="budgetForm.currency==='ZAR'" @click="budgetForm.currency='ZAR'">Rand (R)</button>
+                      </div>
+                    </div>
+                    <div class="field">
+                      <label class="label" x-text="budgetForm.currency==='ZAR' ? 'Plafond / Tetto R (0 = solo gruppo)' : 'Plafond / Tetto € (0 = solo gruppo)'"></label>
+                      <input class="input" type="number" step="0.01" min="0" required x-model="budgetForm.allocated_amount" />
+                      <div class="hint tabular" x-show="previewConvertedAmount(budgetForm.allocated_amount, budgetForm.currency, budgetForm.exchange_rate_zar_per_eur)" x-text="previewConvertedAmount(budgetForm.allocated_amount, budgetForm.currency, budgetForm.exchange_rate_zar_per_eur)"></div>
+                    </div>
+                    <div class="field" x-show="budgetForm.currency==='ZAR'">
+                      <label class="label">Cambio (R per 1 €)</label>
+                      <input class="input" type="number" step="0.01" min="0.01" x-model="budgetForm.exchange_rate_zar_per_eur" />
+                    </div>
                     <div class="field">
                       <label class="label">Categoria</label>
                       <select class="select" x-model="budgetForm.category">
@@ -2756,7 +3138,22 @@
                   <button type="button" role="radio" class="segmented-btn" :class="{active: budgetTxForm.tx_type==='TOP_UP'}" :aria-checked="budgetTxForm.tx_type==='TOP_UP'" @click="budgetTxForm.tx_type='TOP_UP'">Ricarica (+)</button>
                 </div>
               </div>
-              <div class="field field-full"><label class="label">Importo (€)</label><input class="input" type="number" step="0.01" min="0.01" required x-model="budgetTxForm.amount_eur" /></div>
+              <div class="field">
+                <label class="label">Valuta</label>
+                <div class="segmented-control segmented-2" role="radiogroup" aria-label="Valuta movimento budget">
+                  <button type="button" role="radio" class="segmented-btn" :class="{active: budgetTxForm.currency==='EUR'}" :aria-checked="budgetTxForm.currency==='EUR'" @click="budgetTxForm.currency='EUR'; setInputCurrency('EUR')">Euro (€)</button>
+                  <button type="button" role="radio" class="segmented-btn" :class="{active: budgetTxForm.currency==='ZAR'}" :aria-checked="budgetTxForm.currency==='ZAR'" @click="budgetTxForm.currency='ZAR'; setInputCurrency('ZAR')">Rand (R)</button>
+                </div>
+              </div>
+              <div class="field">
+                <label class="label" x-text="budgetTxForm.currency==='ZAR' ? 'Importo (Rand R)' : 'Importo (€)'"></label>
+                <input class="input" type="number" step="0.01" min="0.01" required x-model="budgetTxForm.amount" />
+                <div class="hint tabular" x-show="previewConvertedAmount(budgetTxForm.amount, budgetTxForm.currency, budgetTxForm.exchange_rate_zar_per_eur)" x-text="previewConvertedAmount(budgetTxForm.amount, budgetTxForm.currency, budgetTxForm.exchange_rate_zar_per_eur)"></div>
+              </div>
+              <div class="field field-full" x-show="budgetTxForm.currency==='ZAR'">
+                <label class="label">Cambio (R per 1 €)</label>
+                <input class="input" type="number" step="0.01" min="0.01" x-model="budgetTxForm.exchange_rate_zar_per_eur" />
+              </div>
               <div class="field field-full"><label class="label">Descrizione</label><input class="input" type="text" required placeholder="Es. Cambio olio / Integrazione fondi ente" x-model="budgetTxForm.description" /></div>
               <div class="field field-full"><button class="btn btn-primary btn-block" :disabled="submitting" type="submit" x-text="submitting ? 'Salvataggio...' : 'Registra Movimento'"></button></div>
             </div>
@@ -2805,10 +3202,29 @@
               <h3 class="card-title" x-text="`${selectedVehicleDetail.name} (${selectedVehicleDetail.plate})`"></h3>
               <div class="flex gap-2 wrap">
                 <button type="button" class="btn btn-sm" @click="const vid = String(selectedVehicleDetail.id); closeModal(); tripFilters.vehicle_id = vid; switchTab('trips')">Storico viaggi</button>
+                <button type="button" class="btn btn-sm" @click="const vid = String(selectedVehicleDetail.id); closeModal(); refuelFilters.vehicle_id = vid; switchTab('refuels')">Rifornimenti</button>
                 <button type="button" class="btn btn-sm btn-primary" x-show="isAdmin" @click="openVehicleDocModal(selectedVehicleDetail.id)">+ Documento</button>
                 <button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button>
               </div>
             </div>
+            <template x-if="selectedVehicleDetail.fuel_stats && selectedVehicleDetail.fuel_stats.refuels_count > 0">
+              <div class="card-nested mb-3 text-sm stack-sm">
+                <div class="flex items-center justify-between wrap gap-2">
+                  <strong>Statistiche Carburante</strong>
+                  <span class="badge badge-neutral tabular" x-text="`${selectedVehicleDetail.fuel_stats.refuels_count} rifornimenti · ${selectedVehicleDetail.fuel_stats.cycles_count} cicli chiusi`"></span>
+                </div>
+                <div class="tabular text-muted">
+                  Totale speso: <strong x-text="fmtEur(selectedVehicleDetail.fuel_stats.total_fuel_eur)"></strong> •
+                  Litri: <strong x-text="`${Number(selectedVehicleDetail.fuel_stats.total_fuel_liters).toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} L`"></strong>
+                  <span x-show="selectedVehicleDetail.fuel_stats.km_since_last_refuel !== null"> • Dall'ultimo pieno: <strong x-text="`+${Number(selectedVehicleDetail.fuel_stats.km_since_last_refuel).toLocaleString('it-IT')} km`"></strong></span>
+                </div>
+                <div class="tabular text-muted" x-show="selectedVehicleDetail.fuel_stats.avg_km_per_liter">
+                  Consumo medio: <strong x-text="`${Number(selectedVehicleDetail.fuel_stats.avg_km_per_liter).toLocaleString('it-IT', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} km/L`"></strong> •
+                  <strong x-text="`${Number(selectedVehicleDetail.fuel_stats.avg_liters_per_100km).toLocaleString('it-IT', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} L/100km`"></strong>
+                  <span x-show="selectedVehicleDetail.fuel_stats.avg_cost_per_km"> • <strong x-text="fmtCostPerKm(selectedVehicleDetail.fuel_stats.avg_cost_per_km)"></strong></span>
+                </div>
+              </div>
+            </template>
             <template x-if="selectedVehicleDetail.rental_km">
               <div class="card-nested mb-3 text-sm stack-sm">
                 <div class="flex items-center justify-between wrap gap-2">
@@ -2881,6 +3297,14 @@
                     </div>
                   </div>
                   <div class="field field-full"><label class="label">Destinazione</label><input class="input" type="text" x-model="reconstructForm.destination" /></div>
+                  <div class="field field-full" x-show="reconstructForm.trip_type==='PERSONAL'">
+                    <label class="label">Passeggeri a bordo (opz.)</label>
+                    <div class="flex gap-2 wrap">
+                      <template x-for="u in sortedPassengersFor(reconstructForm.driver_id)" :key="u.id">
+                        <button type="button" class="pax-chip" :class="{selected: reconstructForm.passenger_ids.includes(u.id), 'pax-chip-other': userGroupRelation(u) === 'other'}" :aria-pressed="reconstructForm.passenger_ids.includes(u.id)" @click="togglePax(reconstructForm.passenger_ids, u.id)" x-text="u.full_name"></button>
+                      </template>
+                    </div>
+                  </div>
                 </div>
               </template>
               <div class="field field-full"><label class="label">Note ricostruzione</label><textarea class="textarea" required minlength="3" x-model="reconstructForm.resolution_notes"></textarea></div>
@@ -2974,11 +3398,11 @@
                 </div>
               </div>
               <div class="card-nested">
-                <strong>3. Rifornimenti Full-to-Full, Gruppi &amp; Saldi</strong>
+                <strong>3. Rifornimenti Full-to-Full, Valute (€ / Rand) &amp; Spartizione %</strong>
                 <div class="text-muted mt-1">
-                  • Ogni volta che fai il <strong>Pieno completo</strong> si chiude un ciclo e si calcola il €/km reale dell'auto; i rabbocchi vengono inclusi al pieno successivo.<br/>
-                  • Dal menu in alto puoi cambiare <strong>Account Gruppo</strong> (es. <em>Stellenbosch</em> o <em>Vista globale</em>), mentre in <strong>Area Personale</strong> vedi il tuo saldo complessivo.<br/>
-                  • Su ogni auto con contratto rent configurato vedi il chip verde (<strong>km rimasti</strong>) o rosso (<strong>Eccedenza km</strong>).
+                  • Puoi inserire e visualizzare gli importi in <strong>Euro (€)</strong> oppure in <strong>Rand sudafricani (ZAR / R)</strong>.<br/>
+                  • Al primo <strong>Pieno completo</strong> l'app chiude il ciclo iniziale, calcola il costo/km reale e mostra la <strong>spartizione con % di utilizzo</strong> per ciascun volontario e per lavoro.<br/>
+                  • Dal menu in alto puoi cambiare <strong>Account Gruppo</strong> e valuta visualizzata, mentre in <strong>Contabilità</strong> trovi anche i pareggiamenti consigliati.
                 </div>
               </div>
               <div class="card-nested">
@@ -3020,11 +3444,11 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/vendor/chart.umd.min.js"></script>
-<script src="/static/js/icons.js?v=20"></script>
-<script src="/static/js/media.js?v=20"></script>
-<script src="/static/js/db.js?v=20"></script>
-<script src="/static/js/api.js?v=20"></script>
-<script src="/static/js/sync.js?v=20"></script>
-<script src="/static/js/app.js?v=20"></script>
+<script src="/static/js/icons.js?v=22"></script>
+<script src="/static/js/media.js?v=22"></script>
+<script src="/static/js/db.js?v=22"></script>
+<script src="/static/js/api.js?v=22"></script>
+<script src="/static/js/sync.js?v=22"></script>
+<script src="/static/js/app.js?v=22"></script>
 <script defer src="/static/js/vendor/alpine.min.js"></script>
 {% endblock %}

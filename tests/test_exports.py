@@ -97,3 +97,31 @@ def test_statement_pdf_and_csv_for_user_and_budget(client: TestClient, seeded_da
     r_pdf_b = client.get(f"/api/reports/statement/pdf?budget_id={b_id}", headers=headers_for("admin@example.com"))
     assert r_pdf_b.status_code == 200
     assert r_pdf_b.content.startswith(b"%PDF-")
+
+
+def test_fuel_report_includes_km_delta_and_original_currency(client: TestClient, seeded_data):
+    v1 = seeded_data["v1"]
+    assert client.post(
+        "/api/refuels",
+        json={"vehicle_id": v1.id, "odometer": 50000, "amount_eur": "40.00", "liters": "20.000", "refuel_type": "FULL"},
+        headers=headers_for("admin@example.com"),
+    ).status_code == 201
+    assert client.post(
+        "/api/refuels",
+        json={"vehicle_id": v1.id, "odometer": 50320, "amount": "600.00", "currency": "ZAR", "exchange_rate_zar_per_eur": "20.00", "liters": "25.000", "refuel_type": "FULL"},
+        headers=headers_for("vol_a@example.com"),
+    ).status_code == 201
+
+    prev = client.get(f"/api/reports/fuel?vehicle_id={v1.id}", headers=headers_for("admin@example.com")).json()
+    assert prev["count"] == 2
+    by_odo = {r["chilometraggio"]: r for r in prev["rows"]}
+    assert by_odo[50320]["km_dal_precedente"] == "320"
+    assert by_odo[50320]["valuta_originale"] == "ZAR"
+    assert by_odo[50320]["importo_originale"] == "600.00"
+
+    r_csv = client.get(f"/api/reports/fuel/csv?vehicle_id={v1.id}", headers=headers_for("admin@example.com"))
+    assert r_csv.status_code == 200
+    csv_text = r_csv.content.decode("utf-8-sig")
+    assert "Δ Km" in csv_text
+    assert ";320;" in csv_text
+    assert ";ZAR;600.00;" in csv_text

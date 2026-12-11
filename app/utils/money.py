@@ -1,11 +1,16 @@
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Iterable
 
+from sqlalchemy.orm import Session
+
 CENT = Decimal("0.01")
 UNIT_COST_QUANT = Decimal("0.000001")
 PRICE_LITER_QUANT = Decimal("0.0001")
 LITER_QUANT = Decimal("0.001")
+EXCHANGE_RATE_QUANT = Decimal("0.000001")
 ZERO = Decimal("0.00")
+SUPPORTED_CURRENCIES = ("EUR", "ZAR")
+DEFAULT_ZAR_PER_EUR = Decimal("20.00")
 
 
 def D(value: Decimal | int | float | str | None) -> Decimal:
@@ -36,6 +41,99 @@ def quantize_price_liter(value: Decimal | int | float | str | None) -> Decimal:
 
 def quantize_liters(value: Decimal | int | float | str | None) -> Decimal:
     return D(value).quantize(LITER_QUANT, rounding=ROUND_HALF_UP)
+
+
+def quantize_exchange_rate(value: Decimal | int | float | str | None) -> Decimal:
+    """Arrotonda il tasso di cambio ZAR/EUR a 6 decimali."""
+    return D(value).quantize(EXCHANGE_RATE_QUANT, rounding=ROUND_HALF_UP)
+
+
+def normalize_currency(currency: str | None) -> str:
+    """Normalizza e valida il codice valuta (EUR o ZAR)."""
+    curr = (currency or "EUR").strip().upper()
+    if curr not in SUPPORTED_CURRENCIES:
+        raise ValueError(f"Valuta non supportata: {curr!r}. Valute consentite: EUR, ZAR")
+    return curr
+
+
+def get_default_zar_per_eur(db: Session) -> Decimal:
+    """Legge il tasso di cambio predefinito ZAR per 1 EUR dalle impostazioni applicative."""
+    from app.models.system import AppSetting
+
+    setting = db.get(AppSetting, "zar_per_eur")
+    if setting is not None:
+        try:
+            rate = quantize_exchange_rate(setting.value)
+            if rate > Decimal("0"):
+                return rate
+        except ValueError:
+            pass
+    return DEFAULT_ZAR_PER_EUR
+
+
+def resolve_monetary_input(
+    db: Session,
+    *,
+    amount_eur: Decimal | None = None,
+    amount: Decimal | None = None,
+    currency: str | None = "EUR",
+    exchange_rate_zar_per_eur: Decimal | None = None,
+    allow_zero: bool = False,
+) -> tuple[Decimal, str, Decimal, Decimal | None]:
+    """
+    Risolve un input monetario espresso in EUR o ZAR nel valore canonico in EUR.
+    Restituisce (resolved_eur, resolved_currency, original_amount, used_rate_or_none).
+    """
+    if amount is not None:
+        curr = normalize_currency(currency)
+        orig_amt = quantize_eur(amount)
+        if allow_zero:
+            if orig_amt < ZERO:
+                raise ValueError("L'importo non può essere negativo")
+        elif orig_amt <= ZERO:
+            raise ValueError("L'importo deve essere positivo")
+
+        if curr == "ZAR":
+            rate = (
+                quantize_exchange_rate(exchange_rate_zar_per_eur)
+                if exchange_rate_zar_per_eur is not None
+                else get_default_zar_per_eur(db)
+            )
+            if rate <= Decimal("0"):
+                raise ValueError("Il tasso di cambio ZAR/EUR deve essere positivo")
+            eur_amt = quantize_eur(orig_amt / rate)
+            if not allow_zero and eur_amt <= ZERO:
+                raise ValueError("Importo convertito in EUR troppo piccolo")
+            return eur_amt, "ZAR", orig_amt, rate
+
+        return orig_amt, "EUR", orig_amt, None
+
+    if amount_eur is not None:
+        curr = normalize_currency(currency)
+        if curr == "ZAR":
+            raise ValueError("Per importi in ZAR specificare il campo 'amount'")
+        eur_amt = quantize_eur(amount_eur)
+        if allow_zero:
+            if eur_amt < ZERO:
+                raise ValueError("L'importo non può essere negativo")
+        elif eur_amt <= ZERO:
+            raise ValueError("L'importo deve essere positivo")
+        return eur_amt, "EUR", eur_amt, None
+
+    raise ValueError("Importo obbligatorio")
+
+
+def format_zar_audit_tag(
+    original_currency: str | None,
+    original_amount: Decimal | int | float | str | None,
+    rate: Decimal | int | float | str | None,
+) -> str:
+    """Restituisce un suffisso leggibile per movimenti originati in Rand (ZAR)."""
+    if (original_currency or "EUR").upper() != "ZAR" or rate is None:
+        return ""
+    rate_q = quantize_exchange_rate(rate)
+    rate_str = f"{rate_q:.2f}" if rate_q == rate_q.quantize(CENT) else str(rate_q.normalize())
+    return f" [R {quantize_eur(original_amount):.2f} @ {rate_str} R/€]"
 
 
 def split_amount_equally(

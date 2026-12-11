@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -5,14 +7,15 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.middleware.permissions import get_current_user, require_admin
 from app.models.budget import Budget
-from app.models.enums import AnomalyStatus, RefuelStatus, TripStatus, VehicleStatus
-from app.models.refuel import Refuel
+from app.models.enums import AnomalyStatus, CycleStatus, RefuelStatus, TripStatus, VehicleStatus
+from app.models.refuel import Refuel, RefuelCycle
 from app.models.trip import OdometerAnomaly, Trip
 from app.models.user import User
 from app.models.vehicle import Vehicle, VehicleDocument, VehicleEvent
 from app.schemas.common import VehicleCreateIn, VehicleDocumentIn, VehicleUpdateIn
-from app.services import budget_engine
+from app.services import budget_engine, fuel_engine
 from app.services.audit_engine import log_audit
+from app.utils.money import ZERO, D, quantize_eur, quantize_liters, quantize_unit_cost
 from app.utils.time import now_rome, to_rome
 
 router = APIRouter(prefix="/api/vehicles", tags=["vehicles"])
@@ -84,6 +87,44 @@ def _compute_rental_km_status(db: Session, v: Vehicle) -> dict | None:
     }
 
 
+def _compute_vehicle_fuel_stats(db: Session, v: Vehicle, last_refuel: Refuel | None) -> dict:
+    active_refuels = list(
+        db.scalars(
+            select(Refuel).where(Refuel.vehicle_id == v.id, Refuel.status == RefuelStatus.ACTIVE)
+        )
+    )
+    total_fuel_eur = quantize_eur(sum((D(r.amount_eur) for r in active_refuels), ZERO))
+    total_fuel_liters = quantize_liters(sum((D(r.liters) for r in active_refuels), Decimal("0")))
+
+    consolidated = list(
+        db.scalars(
+            select(RefuelCycle).where(
+                RefuelCycle.vehicle_id == v.id,
+                RefuelCycle.status == CycleStatus.CONSOLIDATED,
+            )
+        )
+    )
+    cons_km = sum(int(c.total_km or 0) for c in consolidated)
+    cons_lit = sum((D(c.total_liters) for c in consolidated), Decimal("0"))
+    cons_eur = sum((D(c.total_amount_eur) for c in consolidated), ZERO)
+
+    avg_km_per_liter = round(float(Decimal(cons_km) / cons_lit), 2) if cons_km > 0 and cons_lit > Decimal("0") else None
+    avg_liters_per_100km = round(float((cons_lit / Decimal(cons_km)) * Decimal("100")), 2) if cons_km > 0 and cons_lit > Decimal("0") else None
+    avg_cost_per_km = str(quantize_unit_cost(cons_eur / Decimal(cons_km))) if cons_km > 0 else None
+    km_since_last_refuel = max(0, v.current_odometer - last_refuel.odometer) if last_refuel is not None else None
+
+    return {
+        "refuels_count": len(active_refuels),
+        "cycles_count": len(consolidated),
+        "total_fuel_eur": str(total_fuel_eur),
+        "total_fuel_liters": str(total_fuel_liters),
+        "avg_km_per_liter": avg_km_per_liter,
+        "avg_liters_per_100km": avg_liters_per_100km,
+        "avg_cost_per_km": avg_cost_per_km,
+        "km_since_last_refuel": km_since_last_refuel,
+    }
+
+
 def _serialize_vehicle(db: Session, v: Vehicle) -> dict:
     active_trip = db.scalar(
         select(Trip).where(Trip.vehicle_id == v.id, Trip.status == TripStatus.ACTIVE)
@@ -122,6 +163,7 @@ def _serialize_vehicle(db: Session, v: Vehicle) -> dict:
         "rental_daily_km_limit": v.rental_daily_km_limit,
         "rental_start_odometer": v.rental_start_odometer,
         "rental_km": _compute_rental_km_status(db, v),
+        "fuel_stats": _compute_vehicle_fuel_stats(db, v, last_refuel),
         "budget_id": v.budget_id,
         "budget_name": budget.name if budget else None,
         "notes": v.notes,
@@ -143,6 +185,14 @@ def _serialize_vehicle(db: Session, v: Vehicle) -> dict:
                 "refuel_date": last_refuel.refuel_date,
                 "odometer": last_refuel.odometer,
                 "amount_eur": str(last_refuel.amount_eur),
+                "original_currency": last_refuel.original_currency or "EUR",
+                "original_amount": str(
+                    quantize_eur(
+                        last_refuel.original_amount
+                        if last_refuel.original_amount is not None
+                        else last_refuel.amount_eur
+                    )
+                ),
                 "liters": str(last_refuel.liters),
                 "refuel_type": last_refuel.refuel_type.value,
             }
@@ -356,6 +406,7 @@ def update_vehicle(
         v.rental_start_date = payload.rental_start_date
     if "rental_daily_km_limit" in payload.model_fields_set:
         v.rental_daily_km_limit = payload.rental_daily_km_limit
+    old_rental_start_odo = v.rental_start_odometer
     if "rental_start_odometer" in payload.model_fields_set:
         v.rental_start_odometer = payload.rental_start_odometer
     if "budget_id" in payload.model_fields_set:
@@ -400,6 +451,10 @@ def update_vehicle(
             "budget_id": v.budget_id,
         },
     )
+    if "rental_start_odometer" in payload.model_fields_set and v.rental_start_odometer != old_rental_start_odo:
+        db.flush()
+        fuel_engine.recalculate_vehicle_cycles(db, v.id, actor_id=admin.id)
+
     db.commit()
     db.refresh(v)
     return _serialize_vehicle(db, v)
