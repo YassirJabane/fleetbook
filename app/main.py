@@ -5,7 +5,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import inspect
+from sqlalchemy import inspect, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.config import get_settings
@@ -29,7 +29,9 @@ from app.routers import (
     users,
     vehicles,
 )
-from app.services import fuel_engine
+from app.models.enums import TripStatus
+from app.models.trip import Trip
+from app.services import fuel_engine, trip_engine
 from app.utils.logging import configure_logging, get_logger
 
 configure_logging()
@@ -49,6 +51,21 @@ def create_app() -> FastAPI:
             db = SessionLocal()
             try:
                 bind = db.get_bind()
+                if bind is not None and inspect(bind).has_table("trips"):
+                    missing_num = db.scalar(
+                        select(Trip.id)
+                        .where(
+                            Trip.status != TripStatus.CANCELLED,
+                            Trip.is_placeholder.is_(False),
+                            Trip.trip_number.is_(None),
+                        )
+                        .limit(1)
+                    )
+                    if missing_num is not None:
+                        vcount = trip_engine.renumber_all_vehicles_trips(db)
+                        db.commit()
+                        if vcount:
+                            logger.info("Progressivi viaggio inizializzati all'avvio", extra={"extra_data": {"vehicles": vcount}})
                 if bind is not None and inspect(bind).has_table("refuels"):
                     count = fuel_engine.recalculate_all_vehicles_with_refuels(db)
                     if count:

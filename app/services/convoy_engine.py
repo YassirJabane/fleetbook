@@ -486,6 +486,10 @@ def start_convoy_trips(
         )
         trips.append(trip)
 
+    from app.services import trip_engine
+    for vid in sorted({t.vehicle_id for t in trips}):
+        trip_engine.renumber_vehicle_trips(db, vid)
+
     log_audit(
         db,
         user_id=actor.id,

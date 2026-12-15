@@ -434,7 +434,7 @@ a:focus-visible {
   .sidebar { display: none; }
   .main-area {
     margin-left: 0;
-    padding-bottom: calc(var(--bottom-nav-h) + env(safe-area-inset-bottom) + 34px);
+    padding-bottom: calc(var(--bottom-nav-h) + env(safe-area-inset-bottom) + 56px);
   }
   .topbar {
     top: calc(8px + env(safe-area-inset-top));
@@ -1084,13 +1084,12 @@ tr:last-child td { border-bottom: none; }
 .modal-panel > div > .card-header {
   position: sticky;
   top: -20px;
-  z-index: 5;
-  background: color-mix(in srgb, var(--bg-elevated) 56%, transparent);
-  backdrop-filter: blur(18px) saturate(180%);
-  -webkit-backdrop-filter: blur(18px) saturate(180%);
+  z-index: 15;
+  background: var(--bg-elevated);
   margin: -20px -20px 16px -20px;
   padding: 16px 20px 12px 20px;
   border-bottom: 1px solid var(--border);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
 }
 @media (max-width: 640px) {
   .modal-backdrop { padding: 0; align-items: flex-end; }

@@ -116,6 +116,7 @@ async def save_uploaded_media(
             entity_type=entity_type,
             entity_id=entity_id,
             uploaded_by_id=uploaded_by_id,
+            created_at=dt,
         )
         db.add(media)
         db.flush()
@@ -161,6 +162,7 @@ async def save_uploaded_media(
         entity_type=entity_type,
         entity_id=entity_id,
         uploaded_by_id=uploaded_by_id,
+        created_at=now_rome(),
     )
     db.add(media)
     db.flush()

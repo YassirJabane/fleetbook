@@ -59,6 +59,7 @@ class Trip(Base):
     vehicle_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("vehicles.id", ondelete="RESTRICT"), nullable=False, index=True
     )
+    trip_number: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     driver_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=True, index=True
     )

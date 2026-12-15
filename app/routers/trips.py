@@ -1,7 +1,7 @@
-from datetime import datetime
+from datetime import date, datetime
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -89,6 +89,7 @@ def serialize_trip(db: Session, trip: Trip) -> dict:
     )
     return {
         "id": trip.id,
+        "trip_number": trip.trip_number,
         "vehicle_id": trip.vehicle_id,
         "vehicle_name": vehicle.name if vehicle else f"#{trip.vehicle_id}",
         "vehicle_plate": vehicle.plate if vehicle else "-",
@@ -119,7 +120,7 @@ def list_trips(
     budget_id: int | None = None,
     date_from: datetime | None = None,
     date_to: datetime | None = None,
-    limit: int = 50,
+    limit: int = 200,
     db: Session = Depends(get_db),
     _user: User = Depends(get_current_user),
 ) -> list[dict]:
@@ -135,7 +136,15 @@ def list_trips(
         )
         budget_vehicle_ids = budget_engine.get_budget_vehicle_ids(db, budget_id)
 
-    stmt = select(Trip).order_by(Trip.started_at.desc(), Trip.id.desc())
+    if vehicle_id is not None:
+        stmt = select(Trip).order_by(
+            Trip.start_odometer.desc(),
+            func.coalesce(Trip.end_odometer, Trip.start_odometer).desc(),
+            Trip.id.desc(),
+        )
+    else:
+        stmt = select(Trip).order_by(Trip.started_at.desc(), Trip.id.desc())
+
     if vehicle_id is not None:
         stmt = stmt.where(Trip.vehicle_id == vehicle_id)
     if driver_id is not None:
@@ -143,11 +152,10 @@ def list_trips(
     if trip_status is not None:
         stmt = stmt.where(Trip.status == trip_status)
 
-    scan_limit = max(1, min(limit, 200))
-    if selected_budget is not None:
-        scan_limit = max(scan_limit, 200)
+    out_limit = max(1, min(limit, 500))
+    scan_limit = max(out_limit, 500) if selected_budget is not None else out_limit
 
-    results = []
+    matched_trips: list[Trip] = []
     for t in db.scalars(stmt.limit(scan_limit)):
         t_dt = to_rome(t.started_at)
         if date_from and t_dt and t_dt < to_rome(date_from):
@@ -158,14 +166,22 @@ def list_trips(
             selected_budget, list(t.segments), budget_member_ids, budget_vehicle_ids
         ):
             continue
-        serialized = serialize_trip(db, t)
-        if trip_type is not None:
-            if not any(s["trip_type"] == trip_type.value for s in serialized["segments"]):
-                continue
-        results.append(serialized)
-        if len(results) >= max(1, min(limit, 200)):
-            break
-    return results
+        if trip_type is not None and not any(s.trip_type == trip_type for s in t.segments):
+            continue
+        matched_trips.append(t)
+
+    if vehicle_id is None:
+        matched_trips.sort(
+            key=lambda t: (
+                (to_rome(t.started_at).date() if to_rome(t.started_at) else date.min),
+                t.start_odometer,
+                t.end_odometer if t.end_odometer is not None else t.start_odometer,
+                t.id,
+            ),
+            reverse=True,
+        )
+
+    return [serialize_trip(db, t) for t in matched_trips[:out_limit]]
 
 
 @router.get("/active")

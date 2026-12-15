@@ -108,6 +108,9 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     mediaCounts: { total: 0, pending: 0, verified: 0, flagged: 0 },
     mediaFilters: { review_status: "", entity_type: "", vehicle_id: "", uploaded_by_id: "" },
     auditLogs: [],
+    dbDiagnostics: null,
+    dbRepairResult: null,
+    dbRepairBusy: false,
     settingsData: { org_name: "", project_name: "", forgotten_trip_hours: 12, zar_per_eur: "20" },
     outbox: [],
     notifications: [],
@@ -512,7 +515,8 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
 
     reportColLabel(key) {
       const overrides = {
-        trip_id: "Viaggio #",
+        trip_id: "ID Viaggio",
+        trip_number: "Viaggio #",
         segment_id: "Seg. ID",
         segment_index: "Seg.",
         costo_valore: "Importo (€)",
@@ -1004,6 +1008,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         if (this.tripFilters.date_from) params.set("date_from", this.tripFilters.date_from + "T00:00:00");
         if (this.tripFilters.date_to) params.set("date_to", this.tripFilters.date_to + "T23:59:59");
         if (this.activeBudgetId) params.set("budget_id", this.activeBudgetId);
+        params.set("limit", "200");
         const qs = params.toString() ? `?${params.toString()}` : "";
         const res = await this.fetchWithCache("trips" + qs, "/api/trips" + qs);
         if (String(this.activeBudgetId || "") !== reqBudgetId) return;
@@ -1351,19 +1356,56 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     async loadAdminData() {
       if (!this.isAdmin || !this.online) return;
       try {
-        const [u, a, s] = await Promise.all([
+        const [u, a, s, diag] = await Promise.all([
           window.SCUApi.request("GET", "/api/users"),
           window.SCUApi.request("GET", "/api/admin/audit-logs"),
           window.SCUApi.request("GET", "/api/admin/settings"),
+          window.SCUApi.request("GET", "/api/admin/db-diagnostics").catch(() => null),
         ]);
         this.allUsers = u;
         this.auditLogs = a;
         this.settingsData = s;
+        if (diag) this.dbDiagnostics = diag;
         if (s && s.zar_per_eur) {
           const parsedRate = Number(s.zar_per_eur);
           if (parsedRate > 0) this.zarPerEur = parsedRate;
         }
       } catch (_) {}
+    },
+
+    async loadDbDiagnostics() {
+      if (!this.isAdmin || !this.online) return;
+      this.dbRepairBusy = true;
+      try {
+        this.dbDiagnostics = await window.SCUApi.request("GET", "/api/admin/db-diagnostics");
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.dbRepairBusy = false;
+      }
+    },
+
+    async runDbRepair() {
+      if (!this.isAdmin || this.dbRepairBusy) return;
+      const ok = await this.openConfirm({
+        title: "Ripara & Riallinea Database",
+        message: "Eseguire la pulizia di eventuali segmenti orfani, riconciliazione anomalie già coperte, rinumerazione viaggi per km e ricalcolo completo di cicli/contabilità?",
+        confirmLabel: "Ripara ora",
+        tone: "primary",
+      });
+      if (!ok) return;
+      this.dbRepairBusy = true;
+      try {
+        const res = await window.SCUApi.request("POST", "/api/admin/db-repair");
+        this.dbRepairResult = res.fixed || null;
+        this.dbDiagnostics = res.diagnostics_after || null;
+        this.toast("Database riparato e riallineato con successo", "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.dbRepairBusy = false;
+      }
     },
 
     async refreshOutbox() {

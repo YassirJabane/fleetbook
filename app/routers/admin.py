@@ -10,7 +10,7 @@ from app.middleware.permissions import require_admin
 from app.models.system import AppSetting, AuditLog, Notification
 from app.models.user import User
 from app.schemas.common import SettingsUpdateIn
-from app.services import trip_engine
+from app.services import db_repair_engine, trip_engine
 from app.services.audit_engine import log_audit
 from app.utils.money import get_default_zar_per_eur, quantize_exchange_rate
 
@@ -148,3 +148,19 @@ def trigger_forgotten_check(
 ) -> dict:
     count = trip_engine.notify_forgotten_trips(db, actor_id=admin.id)
     return {"notified_count": count}
+
+
+@router.get("/db-diagnostics")
+def get_db_diagnostics(
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
+) -> dict:
+    return db_repair_engine.run_db_diagnostics(db)
+
+
+@router.post("/db-repair")
+def execute_db_repair(
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> dict:
+    return db_repair_engine.run_db_repair(db, actor_id=admin.id)

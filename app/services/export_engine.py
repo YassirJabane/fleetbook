@@ -1,6 +1,6 @@
 import csv
 import io
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from reportlab.lib import colors
@@ -68,6 +68,25 @@ def query_trips_report_rows(
         stmt = stmt.where(TripSegment.budget_id == budget_id)
 
     rows_raw = db.execute(stmt).all()
+    if vehicle_id is not None:
+        rows_raw.sort(
+            key=lambda item: (
+                item[0].start_odometer,
+                item[0].end_odometer if item[0].end_odometer is not None else item[0].start_odometer,
+                item[0].id,
+            ),
+            reverse=True,
+        )
+    else:
+        rows_raw.sort(
+            key=lambda item: (
+                (to_rome(item[0].started_at).date() if to_rome(item[0].started_at) else date.min),
+                item[0].start_odometer,
+                item[0].end_odometer if item[0].end_odometer is not None else item[0].start_odometer,
+                item[0].id,
+            ),
+            reverse=True,
+        )
     convoy_ids = [seg.convoy_id for seg, _ in rows_raw if seg.convoy_id is not None]
     convoy_map = convoy_engine.get_convoy_summary_map(db, convoy_ids, users_map=users_map) if convoy_ids else {}
 
@@ -107,6 +126,7 @@ def query_trips_report_rows(
         rows.append(
             {
                 "trip_id": trip.id,
+                "trip_number": trip.trip_number,
                 "segment_id": seg.id,
                 "segment_index": seg.segment_index,
                 "data": format_it_dt(seg.started_at),

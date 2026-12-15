@@ -28,7 +28,171 @@ from app.models.vehicle import Vehicle, VehicleEvent, VehicleIssue
 from app.services import accounting_engine, budget_engine, convoy_engine, fuel_engine
 from app.services.audit_engine import log_audit
 from app.services.notification_engine import create_notification
-from app.utils.time import now_rome, to_rome
+from app.utils.time import format_it_dt, now_rome, to_rome
+
+
+def _merge_intervals(intervals: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    if not intervals:
+        return []
+    ordered = sorted((a, b) for a, b in intervals if b > a)
+    if not ordered:
+        return []
+    merged: list[tuple[int, int]] = [ordered[0]]
+    for start, end in ordered[1:]:
+        prev_s, prev_e = merged[-1]
+        if start <= prev_e:
+            merged[-1] = (prev_s, max(prev_e, end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _subtract_intervals(target_start: int, target_end: int, covered: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    if target_end <= target_start:
+        return []
+    rem: list[tuple[int, int]] = []
+    cur = target_start
+    for cov_s, cov_e in covered:
+        if cov_e <= cur:
+            continue
+        if cov_s >= target_end:
+            break
+        if cov_s > cur:
+            rem.append((cur, min(cov_s, target_end)))
+        cur = max(cur, cov_e)
+        if cur >= target_end:
+            break
+    if cur < target_end:
+        rem.append((cur, target_end))
+    return rem
+
+
+def renumber_vehicle_trips(db: Session, vehicle_id: int) -> int:
+    """
+    Assegna in modo deterministico il progressivo `trip_number` (1..N) per veicolo
+    ordinando tutti i viaggi reali non annullati in base al chilometraggio (e cronologia a parità).
+    """
+    trips = list(db.scalars(select(Trip).where(Trip.vehicle_id == vehicle_id)))
+    real_trips: list[Trip] = []
+    for t in trips:
+        if t.status == TripStatus.CANCELLED or t.is_placeholder:
+            t.trip_number = None
+        else:
+            real_trips.append(t)
+
+    real_trips.sort(
+        key=lambda t: (
+            t.start_odometer,
+            t.end_odometer if t.end_odometer is not None else t.start_odometer,
+            to_rome(t.started_at) or now_rome(),
+            t.id,
+        )
+    )
+    for idx, t in enumerate(real_trips, start=1):
+        t.trip_number = idx
+    db.flush()
+    return len(real_trips)
+
+
+def renumber_all_vehicles_trips(db: Session) -> int:
+    """Rinumera i viaggi in ordine chilometrico per tutti i veicoli che hanno viaggi."""
+    vids = sorted({int(vid) for vid in db.scalars(select(Trip.vehicle_id).distinct())})
+    for vid in vids:
+        renumber_vehicle_trips(db, vid)
+    return len(vids)
+
+
+def reconcile_vehicle_anomalies(
+    db: Session,
+    vehicle_id: int,
+    actor_id: int | None = None,
+) -> dict[str, int]:
+    """
+    Verifica le anomalie chilometriche aperte e gli eventuali placeholder sul veicolo:
+    - Se un'anomalia OPEN è già coperta al 100% da viaggi reali, la chiude come RECONSTRUCTED e annulla il placeholder.
+    - Se è coperta parzialmente in modo contiguo, riduce il gap residuo all'intervallo scoperto.
+    - Annulla eventuali placeholder duplicati ancora attivi su anomalie già chiuse/archiviate.
+    """
+    real_rows = db.execute(
+        select(TripSegment)
+        .join(Trip, TripSegment.trip_id == Trip.id)
+        .where(
+            TripSegment.vehicle_id == vehicle_id,
+            TripSegment.status != SegmentStatus.CANCELLED,
+            Trip.status != TripStatus.CANCELLED,
+            TripSegment.is_unattributed_gap.is_(False),
+            TripSegment.end_odometer.is_not(None),
+        )
+    ).scalars().all()
+    covered = _merge_intervals(
+        [(s.start_odometer, s.end_odometer) for s in real_rows if s.end_odometer is not None and s.end_odometer > s.start_odometer]
+    )
+
+    resolved_open = 0
+    shrunk_open = 0
+    cleaned_placeholders = 0
+    now = now_rome()
+
+    anomalies = list(db.scalars(select(OdometerAnomaly).where(OdometerAnomaly.vehicle_id == vehicle_id)))
+    for anom in anomalies:
+        ph_seg = db.get(TripSegment, anom.placeholder_segment_id) if anom.placeholder_segment_id else None
+        ph_trip = db.get(Trip, anom.placeholder_trip_id) if anom.placeholder_trip_id else None
+
+        if anom.status == AnomalyStatus.OPEN:
+            uncovered = _subtract_intervals(anom.expected_odometer, anom.actual_odometer, covered)
+            if not uncovered:
+                anom.status = AnomalyStatus.RECONSTRUCTED
+                anom.resolved_by_id = actor_id
+                anom.resolved_at = now
+                anom.resolution_notes = "Coperto automaticamente da viaggi registrati"
+                if ph_seg and ph_seg.status != SegmentStatus.CANCELLED:
+                    ph_seg.status = SegmentStatus.CANCELLED
+                    ph_seg.cost_status = CostStatus.CANCELLED
+                    cleaned_placeholders += 1
+                if ph_trip and ph_trip.status != TripStatus.CANCELLED:
+                    ph_trip.status = TripStatus.CANCELLED
+                    ph_trip.cancelled_at = now
+                    ph_trip.cancelled_by_id = actor_id
+                    ph_trip.cancel_reason = "Gap coperto automaticamente da viaggi registrati"
+                    ph_trip.trip_number = None
+                resolved_open += 1
+            elif len(uncovered) == 1:
+                rem_s, rem_e = uncovered[0]
+                if rem_s != anom.expected_odometer or rem_e != anom.actual_odometer:
+                    anom.expected_odometer = rem_s
+                    anom.actual_odometer = rem_e
+                    anom.gap_km = rem_e - rem_s
+                    if ph_seg:
+                        ph_seg.start_odometer = rem_s
+                        ph_seg.end_odometer = rem_e
+                        ph_seg.distance_km = rem_e - rem_s
+                    if ph_trip:
+                        ph_trip.start_odometer = rem_s
+                        ph_trip.end_odometer = rem_e
+                    shrunk_open += 1
+        else:
+            if ph_seg and ph_seg.is_unattributed_gap and ph_seg.status != SegmentStatus.CANCELLED:
+                uncovered = _subtract_intervals(ph_seg.start_odometer, ph_seg.end_odometer or ph_seg.start_odometer, covered)
+                if len(uncovered) == 0 or (
+                    ph_seg.end_odometer is not None
+                    and sum(b - a for a, b in uncovered) < (ph_seg.end_odometer - ph_seg.start_odometer)
+                ):
+                    ph_seg.status = SegmentStatus.CANCELLED
+                    ph_seg.cost_status = CostStatus.CANCELLED
+                    if ph_trip and ph_trip.is_placeholder and ph_trip.status != TripStatus.CANCELLED:
+                        ph_trip.status = TripStatus.CANCELLED
+                        ph_trip.cancelled_at = now
+                        ph_trip.cancelled_by_id = actor_id
+                        ph_trip.cancel_reason = "Placeholder ridondante rimosso in riconciliazione"
+                        ph_trip.trip_number = None
+                    cleaned_placeholders += 1
+
+    db.flush()
+    return {
+        "resolved_open": resolved_open,
+        "shrunk_open": shrunk_open,
+        "cleaned_placeholders": cleaned_placeholders,
+    }
 
 
 def _attach_passengers(db: Session, segment_id: int, passenger_ids: list[int], driver_id: int | None) -> None:
@@ -245,6 +409,7 @@ def start_trip(
             db, [eff_convoy_id], actor_id=eff_actor.id, exclude_vehicle_id=vehicle_id
         )
 
+    renumber_vehicle_trips(db, vehicle_id)
     vehicle.status = VehicleStatus.IN_USE
     db.add(
         VehicleEvent(
@@ -473,6 +638,8 @@ def end_trip(
             notify_telegram=True,
         )
 
+    reconcile_vehicle_anomalies(db, vehicle.id, actor_id=actor.id)
+    renumber_vehicle_trips(db, vehicle.id)
     fuel_engine.recalculate_vehicle_cycles(db, vehicle.id, actor_id=actor.id)
     convoy_ids = {s.convoy_id for s in trip.segments if s.convoy_id is not None}
     if convoy_ids:
@@ -552,6 +719,7 @@ def cancel_trip(
             )
         )
 
+    renumber_vehicle_trips(db, trip.vehicle_id)
     fuel_engine.recalculate_vehicle_cycles(db, trip.vehicle_id, actor_id=actor.id)
     for ovid in sorted(other_convoy_vids):
         fuel_engine.recalculate_vehicle_cycles(db, ovid, actor_id=actor.id)
@@ -629,6 +797,8 @@ def force_close_trip(
             )
         )
 
+    reconcile_vehicle_anomalies(db, trip.vehicle_id, actor_id=admin_user.id)
+    renumber_vehicle_trips(db, trip.vehicle_id)
     fuel_engine.recalculate_vehicle_cycles(db, trip.vehicle_id, actor_id=admin_user.id)
     convoy_ids = {s.convoy_id for s in trip.segments if s.convoy_id is not None}
     if convoy_ids:
@@ -712,6 +882,7 @@ def reconstruct_odometer_anomaly(
 
         fuel_engine.recalculate_vehicle_cycles(db, anomaly.vehicle_id, actor_id=admin_user.id)
 
+    renumber_vehicle_trips(db, anomaly.vehicle_id)
     log_audit(
         db,
         user_id=admin_user.id,
@@ -833,25 +1004,28 @@ def create_retroactive_trip(
     if not driver.is_active:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Il guidatore selezionato è disattivato")
 
-    # Verifica sovrapposizione stretta con segmenti già registrati sul veicolo
-    existing_segs = list(
-        db.scalars(
-            select(TripSegment).where(
-                TripSegment.vehicle_id == vehicle_id,
-                TripSegment.status != SegmentStatus.CANCELLED,
-                TripSegment.is_unattributed_gap.is_(False),
-                TripSegment.end_odometer.is_not(None),
-            )
+    # Verifica sovrapposizione stretta con segmenti reali non annullati già registrati sul veicolo
+    existing_rows = db.execute(
+        select(TripSegment, Trip)
+        .join(Trip, TripSegment.trip_id == Trip.id)
+        .where(
+            TripSegment.vehicle_id == vehicle_id,
+            TripSegment.status != SegmentStatus.CANCELLED,
+            Trip.status != TripStatus.CANCELLED,
+            TripSegment.is_unattributed_gap.is_(False),
+            TripSegment.end_odometer.is_not(None),
         )
-    )
-    for ex in existing_segs:
+    ).all()
+    for ex, ex_trip in existing_rows:
         assert ex.end_odometer is not None
         if first_start < ex.end_odometer and ex.start_odometer < last_end:
+            trip_ref = ex_trip.trip_number or ex_trip.id
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=(
-                    f"Intervallo chilometrico ({first_start}-{last_end} km) sovrapposto al segmento #{ex.id} "
-                    f"già registrato ({ex.start_odometer}-{ex.end_odometer} km)"
+                    f"Intervallo chilometrico ({first_start}-{last_end} km) sovrapposto al Viaggio #{trip_ref} "
+                    f"({ex.origin} → {ex.destination}, {format_it_dt(ex.started_at)}, "
+                    f"{ex.start_odometer}-{ex.end_odometer} km, seg. #{ex.id})"
                 ),
             )
 
@@ -980,6 +1154,8 @@ def create_retroactive_trip(
         )
     )
 
+    reconcile_vehicle_anomalies(db, vehicle_id, actor_id=actor.id)
+    renumber_vehicle_trips(db, vehicle_id)
     fuel_engine.recalculate_vehicle_cycles(db, vehicle_id, actor_id=actor.id)
     retro_cids = {s.get("convoy_id") for s in segments_data if s.get("convoy_id") is not None}
     if retro_cids:
@@ -1209,25 +1385,28 @@ def update_trip(
         first_start = int(segments_data[0]["start_odometer"])
         last_end = int(segments_data[-1]["end_odometer"])
 
-        other_segs = list(
-            db.scalars(
-                select(TripSegment).where(
-                    TripSegment.vehicle_id == trip.vehicle_id,
-                    TripSegment.trip_id != trip.id,
-                    TripSegment.status != SegmentStatus.CANCELLED,
-                    TripSegment.is_unattributed_gap.is_(False),
-                    TripSegment.end_odometer.is_not(None),
-                )
+        other_rows = db.execute(
+            select(TripSegment, Trip)
+            .join(Trip, TripSegment.trip_id == Trip.id)
+            .where(
+                TripSegment.vehicle_id == trip.vehicle_id,
+                TripSegment.trip_id != trip.id,
+                TripSegment.status != SegmentStatus.CANCELLED,
+                Trip.status != TripStatus.CANCELLED,
+                TripSegment.is_unattributed_gap.is_(False),
+                TripSegment.end_odometer.is_not(None),
             )
-        )
-        for ex in other_segs:
+        ).all()
+        for ex, ex_trip in other_rows:
             assert ex.end_odometer is not None
             if first_start < ex.end_odometer and ex.start_odometer < last_end:
+                trip_ref = ex_trip.trip_number or ex_trip.id
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=(
-                        f"Intervallo chilometrico ({first_start}-{last_end} km) sovrapposto al segmento #{ex.id} "
-                        f"già registrato ({ex.start_odometer}-{ex.end_odometer} km)"
+                        f"Intervallo chilometrico ({first_start}-{last_end} km) sovrapposto al Viaggio #{trip_ref} "
+                        f"({ex.origin} → {ex.destination}, {format_it_dt(ex.started_at)}, "
+                        f"{ex.start_odometer}-{ex.end_odometer} km, seg. #{ex.id})"
                     ),
                 )
 
@@ -1300,6 +1479,8 @@ def update_trip(
     for cid in affected_cids:
         convoy_engine.cleanup_empty_convoy(db, cid)
     _recompute_vehicle_odometer(db, vehicle)
+    reconcile_vehicle_anomalies(db, trip.vehicle_id, actor_id=actor.id)
+    renumber_vehicle_trips(db, trip.vehicle_id)
     fuel_engine.recalculate_vehicle_cycles(db, trip.vehicle_id, actor_id=actor.id)
     for ovid in sorted(other_convoy_vids):
         fuel_engine.recalculate_vehicle_cycles(db, ovid, actor_id=actor.id)
@@ -1399,6 +1580,7 @@ def delete_trip(
             )
         )
 
+    renumber_vehicle_trips(db, vehicle_id)
     fuel_engine.recalculate_vehicle_cycles(db, vehicle_id, actor_id=actor.id)
     for ovid in sorted(del_other_vids):
         fuel_engine.recalculate_vehicle_cycles(db, ovid, actor_id=actor.id)

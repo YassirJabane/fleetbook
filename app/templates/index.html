@@ -205,7 +205,40 @@
         <!-- Skeleton iniziale prima del primo fetch -->
         <template x-if="initialLoading">
           <div class="stack mb-4">
-            <div class="grid-2">
+            <div class="card mb-4">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">Diagnostica &amp; Manutenzione Database</h3>
+              <div class="card-sub">Verifica segmenti orfani, anomalie già coperte, ordine cronologico/km dei viaggi e riallineamento cicli</div>
+            </div>
+            <div class="flex gap-2 wrap">
+              <button type="button" class="btn btn-sm" :disabled="dbRepairBusy || !online" @click="loadDbDiagnostics()"><span x-html="icon('refresh', 13)"></span><span>Analizza DB</span></button>
+              <button type="button" class="btn btn-sm btn-primary" :disabled="dbRepairBusy || !online" @click="runDbRepair()"><span x-html="icon('wrench', 13)"></span><span x-text="dbRepairBusy ? 'Elaborazione...' : 'Ripara & Riallinea DB'"></span></button>
+            </div>
+          </div>
+          <template x-if="dbDiagnostics">
+            <div class="stack-sm">
+              <div class="alert alert-compact" :class="dbDiagnostics.issues.total_fixable > 0 ? 'alert-warning' : 'alert-success'">
+                <div>
+                  <strong x-text="dbDiagnostics.issues.total_fixable > 0 ? `${dbDiagnostics.issues.total_fixable} incoerenze correggibili automaticamente` : 'Nessuna incoerenza automatica rilevata nel DB'"></strong>
+                  <div class="text-xs text-muted mt-1" x-show="dbDiagnostics.issues.total_fixable > 0" x-text="`Segmenti orfani/annullati: ${dbDiagnostics.issues.orphan_segments} · Anomalie coperte: ${dbDiagnostics.issues.covered_open_anomalies} · Placeholder duplicati: ${dbDiagnostics.issues.duplicate_placeholders} · Progressivi viaggio disallineati: ${dbDiagnostics.issues.out_of_order_trip_numbers} · Budget rifornimenti mancanti: ${dbDiagnostics.issues.missing_refuel_budgets} · Stato/km veicoli: ${dbDiagnostics.issues.stuck_in_use_vehicles + dbDiagnostics.issues.odometer_behind_vehicles}`"></div>
+                </div>
+              </div>
+              <template x-if="dbDiagnostics.warnings && dbDiagnostics.warnings.length > 0">
+                <div class="stack-sm">
+                  <div class="text-xs font-semibold text-muted">Avvisi da verificare manualmente (<span x-text="dbDiagnostics.warnings.length"></span>):</div>
+                  <template x-for="(w, wIdx) in dbDiagnostics.warnings" :key="wIdx">
+                    <div class="alert alert-compact" :class="w.severity === 'CRITICAL' ? 'alert-danger' : (w.severity === 'WARNING' ? 'alert-warning' : 'alert-info')">
+                      <span x-text="w.message"></span>
+                    </div>
+                  </template>
+                </div>
+              </template>
+            </div>
+          </template>
+        </div>
+
+        <div class="grid-2">
               <div class="card stack-sm"><div class="skeleton-line skeleton-w-45"></div><div class="skeleton-line skeleton-w-70"></div><div class="skeleton-line skeleton-w-45"></div></div>
               <div class="card stack-sm"><div class="skeleton-line skeleton-w-45"></div><div class="skeleton-line skeleton-w-70"></div><div class="skeleton-line skeleton-w-45"></div></div>
             </div>
@@ -249,7 +282,7 @@
                   <div class="flex items-center justify-between wrap gap-2">
                     <div>
                       <div class="flex items-center gap-2 wrap">
-                        <strong x-text="at.vehicle_name"></strong>
+                        <strong x-text="`Viaggio #${at.trip_number || at.id} — ${at.vehicle_name}`"></strong>
                         <span class="plate-badge" x-text="at.vehicle_plate"></span>
                       </div>
                       <div class="text-muted text-sm mt-1 flex items-center gap-2 wrap">
@@ -293,7 +326,7 @@
               <button type="button" class="btn btn-sm" @click="openRetroTripModal()">+ Viaggio a posteriori</button>
             </div>
           </div>
-          <template x-if="orderedDashboardVehicles().length === 0">
+          <template x-if="!initialLoading && orderedDashboardVehicles().length === 0">
             <div class="card empty-state mb-4">
               <div class="empty-state-icon" x-html="icon('car', 20)"></div>
               <div x-text="activeBudget ? `Nessun veicolo ancora assegnato a ${activeBudget.name}.` : 'Nessun veicolo attivo configurato nella flotta.'"></div>
@@ -460,7 +493,7 @@
             </template>
           </div>
         </div>
-        <template x-if="fleetVehicles.length === 0">
+        <template x-if="!initialLoading && fleetVehicles.length === 0">
           <div class="card empty-state">
             <div class="empty-state-icon" x-html="icon('car', 20)"></div>
             <div x-text="activeBudget && !showAllFleetVehicles ? `Nessun veicolo assegnato a ${activeBudget.name}.` : 'Nessun veicolo trovato.'"></div>
@@ -590,7 +623,7 @@
               <select id="trip-filter-veh" class="select" x-model="tripFilters.vehicle_id" @change="loadTrips()">
                 <option value="">Tutti</option>
                 <template x-for="v in dashboard.vehicles" :key="v.id">
-                  <option :value="v.id" x-text="v.name"></option>
+                  <option :value="v.id" x-text="`${v.name} (${v.plate})`"></option>
                 </template>
               </select>
             </div>
@@ -654,7 +687,7 @@
           </div>
         </div>
 
-        <template x-if="filteredTrips().length === 0">
+        <template x-if="!initialLoading && filteredTrips().length === 0">
           <div class="card empty-state">
             <div class="empty-state-icon" x-html="icon('route', 20)"></div>
             <div>Nessun viaggio registrato con i filtri selezionati.</div>
@@ -671,7 +704,8 @@
               <div class="card-header">
                 <div>
                   <div class="flex items-center gap-2 wrap">
-                    <strong x-text="`Viaggio #${t.id} — ${t.vehicle_name}`"></strong>
+                    <strong x-text="t.is_placeholder ? `Gap #${t.id} — ${t.vehicle_name}` : `Viaggio #${t.trip_number || t.id} — ${t.vehicle_name}`"></strong>
+                    <span class="badge badge-neutral badge-compact" x-show="!t.is_placeholder && t.trip_number" x-text="`ID ${t.id}`"></span>
                     <span class="plate-badge" x-text="t.vehicle_plate"></span>
                     <span class="badge" :class="statusBadge(t.status).cls" x-text="statusBadge(t.status).label"></span>
                     <template x-if="t.is_placeholder">
@@ -865,9 +899,9 @@
                 <div class="cycle-card-head">
                   <div class="flex items-center gap-2 wrap">
                     <strong class="text-base-lg" x-text="c.vehicle_name"></strong>
-                    <span class="badge badge-neutral tabular" x-text="`${c.start_odometer.toLocaleString('it-IT')} → ${c.end_odometer !== null ? c.end_odometer.toLocaleString('it-IT') : 'in corso'} km`"></span>
-                    <span class="badge badge-neutral tabular" x-show="c.total_km !== null" x-text="`${c.total_km.toLocaleString('it-IT')} km`"></span>
-                    <span class="badge badge-neutral tabular" x-show="c.status === 'OPEN' && c.live_km_since_start !== null" x-text="`+${Number(c.live_km_since_start).toLocaleString('it-IT')} km percorsi`"></span>
+                    <span class="badge badge-neutral tabular" x-text="`${c.start_odometer !== null && c.start_odometer !== undefined ? Number(c.start_odometer).toLocaleString('it-IT') : '0'} → ${c.end_odometer !== null && c.end_odometer !== undefined ? Number(c.end_odometer).toLocaleString('it-IT') : 'in corso'} km`"></span>
+                    <span class="badge badge-neutral tabular" x-show="c.total_km !== null && c.total_km !== undefined" x-text="c.total_km !== null && c.total_km !== undefined ? `${Number(c.total_km).toLocaleString('it-IT')} km` : ''"></span>
+                    <span class="badge badge-neutral tabular" x-show="c.status === 'OPEN' && c.live_km_since_start !== null && c.live_km_since_start !== undefined" x-text="c.live_km_since_start !== null && c.live_km_since_start !== undefined ? `+${Number(c.live_km_since_start).toLocaleString('it-IT')} km percorsi` : ''"></span>
                     <span class="badge badge-info" x-show="c.is_initial_cycle">1° Ciclo iniziale</span>
                   </div>
                   <span class="badge" :class="cycleStatusBadge(c.status).cls" x-text="cycleStatusBadge(c.status).label"></span>
@@ -903,7 +937,7 @@
                 <div class="cycle-split-section" x-show="c.breakdown">
                   <div class="cycle-split-head">
                     <span class="kpi-label" x-text="c.status === 'CONSOLIDATED' ? 'Spartizione del pieno (% di utilizzo)' : 'Utilizzo attuale nel ciclo aperto (stima)'"></span>
-                    <span class="text-xs text-muted tabular" x-show="c.breakdown && c.breakdown.attributed_km > 0" x-text="`${c.breakdown.attributed_km.toLocaleString('it-IT')} km attribuiti su ${(c.total_km || c.breakdown.attributed_km).toLocaleString('it-IT')} km`"></span>
+                    <span class="text-xs text-muted tabular" x-show="c.breakdown && c.breakdown.attributed_km > 0" x-text="c.breakdown && c.breakdown.attributed_km > 0 ? `${Number(c.breakdown.attributed_km).toLocaleString('it-IT')} km attribuiti su ${Number(c.total_km || c.breakdown.attributed_km || 0).toLocaleString('it-IT')} km` : ''"></span>
                   </div>
 
                   <template x-if="c.breakdown && c.breakdown.slices && c.breakdown.slices.length > 0">
@@ -944,7 +978,7 @@
                   </template>
 
                   <div class="hint mt-2" x-show="c.breakdown && c.breakdown.unattributed_km > 0">
-                    Nota: ci sono <strong x-text="c.breakdown.unattributed_km.toLocaleString('it-IT') + ' km'"></strong> tra <span x-text="c.start_odometer.toLocaleString('it-IT')"></span> e <span x-text="(c.end_odometer || '').toLocaleString('it-IT')"></span> km non coperti da viaggi registrati (eventuali spostamenti mancanti o pregressi).
+                    Nota: ci sono <strong x-text="c.breakdown && c.breakdown.unattributed_km ? Number(c.breakdown.unattributed_km).toLocaleString('it-IT') + ' km' : ''"></strong> tra <span x-text="c.start_odometer !== null && c.start_odometer !== undefined ? Number(c.start_odometer).toLocaleString('it-IT') : ''"></span> e <span x-text="c.end_odometer !== null && c.end_odometer !== undefined ? Number(c.end_odometer).toLocaleString('it-IT') : ''"></span> km non coperti da viaggi registrati (eventuali spostamenti mancanti o pregressi).
                   </div>
                 </div>
               </div>
@@ -986,10 +1020,10 @@
                       <div class="text-xs text-muted" x-show="r.notes" x-text="r.notes"></div>
                     </td>
                     <td x-text="r.payer_name"></td>
-                    <td class="num" x-text="r.odometer.toLocaleString('it-IT')"></td>
+                    <td class="num" x-text="r.odometer !== null && r.odometer !== undefined ? Number(r.odometer).toLocaleString('it-IT') : '-'"></td>
                     <td class="num tabular">
-                      <span class="badge badge-neutral badge-compact" x-show="r.km_since_prev !== null" x-text="`+${Number(r.km_since_prev).toLocaleString('it-IT')} km`" :title="r.prev_odometer !== null ? `Da ${Number(r.prev_odometer).toLocaleString('it-IT')} a ${Number(r.odometer).toLocaleString('it-IT')} km` : ''"></span>
-                      <span class="text-muted" x-show="r.km_since_prev === null">-</span>
+                      <span class="badge badge-neutral badge-compact" x-show="r.km_since_prev !== null && r.km_since_prev !== undefined" x-text="r.km_since_prev !== null && r.km_since_prev !== undefined ? `+${Number(r.km_since_prev).toLocaleString('it-IT')} km` : ''" :title="r.prev_odometer !== null && r.prev_odometer !== undefined ? `Da ${Number(r.prev_odometer).toLocaleString('it-IT')} a ${Number(r.odometer || 0).toLocaleString('it-IT')} km` : ''"></span>
+                      <span class="text-muted" x-show="r.km_since_prev === null || r.km_since_prev === undefined">-</span>
                     </td>
                     <td class="num" x-text="Number(r.liters).toFixed(2)"></td>
                     <td class="num" x-text="fmtRefuelReceipt(r)"></td>
@@ -1024,8 +1058,8 @@
                   <div class="ios-list-sub tabular">
                     <span x-text="fmtDate(r.refuel_date)"></span>
                     <span x-text="r.payer_name"></span>
-                    <span x-text="`${r.odometer.toLocaleString('it-IT')} km`"></span>
-                    <span class="badge badge-neutral badge-compact" x-show="r.km_since_prev !== null" x-text="`+${Number(r.km_since_prev).toLocaleString('it-IT')} km`"></span>
+                    <span x-text="r.odometer !== null && r.odometer !== undefined ? `${Number(r.odometer).toLocaleString('it-IT')} km` : '-'"></span>
+                    <span class="badge badge-neutral badge-compact" x-show="r.km_since_prev !== null && r.km_since_prev !== undefined" x-text="r.km_since_prev !== null && r.km_since_prev !== undefined ? `+${Number(r.km_since_prev).toLocaleString('it-IT')} km` : ''"></span>
                     <span x-text="`${Number(r.liters).toFixed(2)} L (${fmtRefuelUnitPrice(r)})`"></span>
                     <span x-show="r.notes" x-text="r.notes"></span>
                   </div>
@@ -1075,8 +1109,8 @@
                 </tr>
               </thead>
               <tbody>
-                <template x-if="!groupSummary.users || groupSummary.users.length === 0">
-                  <tr><td colspan="9" class="empty-state">Nessun volontario trovato nel riepilogo contabile.</td></tr>
+                <template x-if="!initialLoading && (!groupSummary.users || groupSummary.users.length === 0)">
+                  <tr><td colspan="9"><div class="empty-state empty-state-compact">Nessun volontario trovato nel riepilogo contabile.</div></td></tr>
                 </template>
                 <template x-for="u in groupSummary.users" :key="u.user_id">
                   <tr>
@@ -1244,6 +1278,39 @@
           </template>
         </div>
 
+        <div class="card mb-4">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">Diagnostica &amp; Manutenzione Database</h3>
+              <div class="card-sub">Verifica segmenti orfani, anomalie già coperte, ordine cronologico/km dei viaggi e riallineamento cicli</div>
+            </div>
+            <div class="flex gap-2 wrap">
+              <button type="button" class="btn btn-sm" :disabled="dbRepairBusy || !online" @click="loadDbDiagnostics()"><span x-html="icon('refresh', 13)"></span><span>Analizza DB</span></button>
+              <button type="button" class="btn btn-sm btn-primary" :disabled="dbRepairBusy || !online" @click="runDbRepair()"><span x-html="icon('wrench', 13)"></span><span x-text="dbRepairBusy ? 'Elaborazione...' : 'Ripara & Riallinea DB'"></span></button>
+            </div>
+          </div>
+          <template x-if="dbDiagnostics">
+            <div class="stack-sm">
+              <div class="alert alert-compact" :class="dbDiagnostics.issues.total_fixable > 0 ? 'alert-warning' : 'alert-success'">
+                <div>
+                  <strong x-text="dbDiagnostics.issues.total_fixable > 0 ? `${dbDiagnostics.issues.total_fixable} incoerenze correggibili automaticamente` : 'Nessuna incoerenza automatica rilevata nel DB'"></strong>
+                  <div class="text-xs text-muted mt-1" x-show="dbDiagnostics.issues.total_fixable > 0" x-text="`Segmenti orfani/annullati: ${dbDiagnostics.issues.orphan_segments} · Anomalie coperte: ${dbDiagnostics.issues.covered_open_anomalies} · Placeholder duplicati: ${dbDiagnostics.issues.duplicate_placeholders} · Progressivi viaggio disallineati: ${dbDiagnostics.issues.out_of_order_trip_numbers} · Budget rifornimenti mancanti: ${dbDiagnostics.issues.missing_refuel_budgets} · Stato/km veicoli: ${dbDiagnostics.issues.stuck_in_use_vehicles + dbDiagnostics.issues.odometer_behind_vehicles}`"></div>
+                </div>
+              </div>
+              <template x-if="dbDiagnostics.warnings && dbDiagnostics.warnings.length > 0">
+                <div class="stack-sm">
+                  <div class="text-xs font-semibold text-muted">Avvisi da verificare manualmente (<span x-text="dbDiagnostics.warnings.length"></span>):</div>
+                  <template x-for="(w, wIdx) in dbDiagnostics.warnings" :key="wIdx">
+                    <div class="alert alert-compact" :class="w.severity === 'CRITICAL' ? 'alert-danger' : (w.severity === 'WARNING' ? 'alert-warning' : 'alert-info')">
+                      <span x-text="w.message"></span>
+                    </div>
+                  </template>
+                </div>
+              </template>
+            </div>
+          </template>
+        </div>
+
         <div class="grid-2">
           <div class="card">
             <div class="card-header"><h3 class="card-title">Pareggiamenti Registrati</h3></div>
@@ -1394,7 +1461,7 @@
               <select id="iss-filter-veh" class="select" x-model="issueFilters.vehicle_id" @change="loadIssues()">
                 <option value="">Tutti</option>
                 <template x-for="v in dashboard.vehicles" :key="v.id">
-                  <option :value="String(v.id)" x-text="v.name"></option>
+                  <option :value="String(v.id)" x-text="`${v.name} (${v.plate})`"></option>
                 </template>
               </select>
             </div>
@@ -1655,23 +1722,23 @@
             </div>
             <div class="field" x-show="reportFilters.kind==='statement' || reportFilters.kind==='trips' || reportFilters.kind==='fuel'">
               <label class="label" for="rep-budget">Gruppo / Budget</label>
-              <select id="rep-budget" class="select" x-model="reportFilters.budget_id" @change="if(reportFilters.budget_id) reportFilters.user_id=''; loadReportPreview()">
+              <select id="rep-budget" class="select" x-model="reportFilters.budget_id" x-effect="budgets.length; reportFilters.budget_id; $nextTick(() => { $el.value = String(reportFilters.budget_id || ''); })" @change="if(reportFilters.budget_id) reportFilters.user_id=''; loadReportPreview()">
                 <option value="">Nessuno (tutti)</option>
-                <template x-for="b in budgets" :key="b.id"><option :value="b.id" x-text="budgetOptionLabel(b)"></option></template>
+                <template x-for="b in budgets" :key="b.id"><option :value="String(b.id)" x-text="budgetOptionLabel(b)"></option></template>
               </select>
             </div>
             <div class="field" x-show="reportFilters.kind==='trips' || reportFilters.kind==='fuel'">
               <label class="label" for="rep-veh">Veicolo</label>
               <select id="rep-veh" class="select" x-model="reportFilters.vehicle_id" @change="loadReportPreview()">
                 <option value="">Tutti</option>
-                <template x-for="v in dashboard.vehicles" :key="v.id"><option :value="v.id" x-text="v.name"></option></template>
+                <template x-for="v in dashboard.vehicles" :key="v.id"><option :value="v.id" x-text="`${v.name} (${v.plate})`"></option></template>
               </select>
             </div>
             <div class="field" x-show="reportFilters.kind==='trips'">
               <label class="label" for="rep-driver">Guidatore</label>
-              <select id="rep-driver" class="select" x-model="reportFilters.driver_id" @change="loadReportPreview()">
+              <select id="rep-driver" class="select" :class="selectUserGroupClass(reportFilters.driver_id)" x-model="reportFilters.driver_id" @change="loadReportPreview()">
                 <option value="">Tutti</option>
-                <template x-for="u in sortedActiveUsers()" :key="u.id"><option :value="u.id" x-text="u.full_name"></option></template>
+                <template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="u.id" x-text="userOptionLabel(u)"></option></template>
               </select>
             </div>
             <div class="field" x-show="reportFilters.kind==='trips'">
@@ -1749,8 +1816,8 @@
             <table>
               <thead><tr><th>Nome</th><th>Accesso / Email</th><th>Gruppi</th><th>Ruolo</th><th>Stato</th><th>Azioni</th></tr></thead>
               <tbody>
-                <template x-if="allUsers.length === 0">
-                  <tr><td colspan="6" class="empty-state">Nessun utente trovato.</td></tr>
+                <template x-if="!initialLoading && allUsers.length === 0">
+                  <tr><td colspan="6"><div class="empty-state empty-state-compact">Nessun utente trovato.</div></td></tr>
                 </template>
                 <template x-for="u in allUsers" :key="u.id">
                   <tr>
@@ -1821,6 +1888,39 @@
               </div>
             </template>
           </div>
+        </div>
+
+        <div class="card mb-4">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">Diagnostica &amp; Manutenzione Database</h3>
+              <div class="card-sub">Verifica segmenti orfani, anomalie già coperte, ordine cronologico/km dei viaggi e riallineamento cicli</div>
+            </div>
+            <div class="flex gap-2 wrap">
+              <button type="button" class="btn btn-sm" :disabled="dbRepairBusy || !online" @click="loadDbDiagnostics()"><span x-html="icon('refresh', 13)"></span><span>Analizza DB</span></button>
+              <button type="button" class="btn btn-sm btn-primary" :disabled="dbRepairBusy || !online" @click="runDbRepair()"><span x-html="icon('wrench', 13)"></span><span x-text="dbRepairBusy ? 'Elaborazione...' : 'Ripara & Riallinea DB'"></span></button>
+            </div>
+          </div>
+          <template x-if="dbDiagnostics">
+            <div class="stack-sm">
+              <div class="alert alert-compact" :class="dbDiagnostics.issues.total_fixable > 0 ? 'alert-warning' : 'alert-success'">
+                <div>
+                  <strong x-text="dbDiagnostics.issues.total_fixable > 0 ? `${dbDiagnostics.issues.total_fixable} incoerenze correggibili automaticamente` : 'Nessuna incoerenza automatica rilevata nel DB'"></strong>
+                  <div class="text-xs text-muted mt-1" x-show="dbDiagnostics.issues.total_fixable > 0" x-text="`Segmenti orfani/annullati: ${dbDiagnostics.issues.orphan_segments} · Anomalie coperte: ${dbDiagnostics.issues.covered_open_anomalies} · Placeholder duplicati: ${dbDiagnostics.issues.duplicate_placeholders} · Progressivi viaggio disallineati: ${dbDiagnostics.issues.out_of_order_trip_numbers} · Budget rifornimenti mancanti: ${dbDiagnostics.issues.missing_refuel_budgets} · Stato/km veicoli: ${dbDiagnostics.issues.stuck_in_use_vehicles + dbDiagnostics.issues.odometer_behind_vehicles}`"></div>
+                </div>
+              </div>
+              <template x-if="dbDiagnostics.warnings && dbDiagnostics.warnings.length > 0">
+                <div class="stack-sm">
+                  <div class="text-xs font-semibold text-muted">Avvisi da verificare manualmente (<span x-text="dbDiagnostics.warnings.length"></span>):</div>
+                  <template x-for="(w, wIdx) in dbDiagnostics.warnings" :key="wIdx">
+                    <div class="alert alert-compact" :class="w.severity === 'CRITICAL' ? 'alert-danger' : (w.severity === 'WARNING' ? 'alert-warning' : 'alert-info')">
+                      <span x-text="w.message"></span>
+                    </div>
+                  </template>
+                </div>
+              </template>
+            </div>
+          </template>
         </div>
 
         <div class="grid-2">
@@ -1916,7 +2016,7 @@
               </div>
             </div>
 
-            <div class="grid-2 mb-4">
+            <div class="stack mb-4">
               <div class="card">
                 <div class="card-header"><h3 class="card-title">I Miei Saldi per Gruppo</h3></div>
                 <div class="table-wrap">
@@ -1924,7 +2024,7 @@
                     <thead><tr><th>Gruppo</th><th class="num">Km</th><th class="num">Anticipi</th><th class="num">Consumi</th><th class="num">Saldo</th><th></th></tr></thead>
                     <tbody>
                       <template x-if="!personalOverview.by_group || personalOverview.by_group.length === 0">
-                        <tr><td colspan="6" class="empty-state">Nessun gruppo collegato al tuo account.</td></tr>
+                        <tr><td colspan="6"><div class="empty-state empty-state-compact">Nessun gruppo collegato al tuo account.</div></td></tr>
                       </template>
                       <template x-for="g in personalOverview.by_group" :key="g.budget_id">
                         <tr>
@@ -2036,7 +2136,7 @@
               </div>
               <button type="button" class="btn btn-sm" x-show="unreadNotificationsCount > 0 && online" @click="markAllNotificationsRead()">Segna tutte lette</button>
             </div>
-            <template x-if="notifications.length === 0">
+            <template x-if="!initialLoading && notifications.length === 0">
               <div class="empty-state empty-state-compact">Nessuna notifica recente.</div>
             </template>
             <div class="stack-sm">
@@ -3779,11 +3879,11 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/vendor/chart.umd.min.js"></script>
-<script src="/static/js/icons.js?v=23"></script>
-<script src="/static/js/media.js?v=23"></script>
-<script src="/static/js/db.js?v=23"></script>
-<script src="/static/js/api.js?v=23"></script>
-<script src="/static/js/sync.js?v=23"></script>
-<script src="/static/js/app.js?v=23"></script>
+<script src="/static/js/icons.js?v=24"></script>
+<script src="/static/js/media.js?v=24"></script>
+<script src="/static/js/db.js?v=24"></script>
+<script src="/static/js/api.js?v=24"></script>
+<script src="/static/js/sync.js?v=24"></script>
+<script src="/static/js/app.js?v=24"></script>
 <script defer src="/static/js/vendor/alpine.min.js"></script>
 {% endblock %}

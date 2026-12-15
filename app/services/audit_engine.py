@@ -4,6 +4,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.models.system import AuditLog
+from app.utils.time import now_rome
 
 
 def log_audit(
@@ -28,6 +29,7 @@ def log_audit(
         after_json=json.dumps(after, default=str, ensure_ascii=False) if after is not None else None,
         reason=reason,
         ip_address=ip_address,
+        created_at=now_rome(),
     )
     db.add(entry)
     db.flush()
