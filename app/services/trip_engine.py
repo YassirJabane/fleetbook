@@ -22,10 +22,10 @@ from app.models.enums import (
     VehicleStatus,
 )
 from app.models.refuel import Refuel
-from app.models.trip import OdometerAnomaly, Trip, TripPassenger, TripSegment
+from app.models.trip import Convoy, OdometerAnomaly, Trip, TripPassenger, TripSegment
 from app.models.user import User
 from app.models.vehicle import Vehicle, VehicleEvent, VehicleIssue
-from app.services import accounting_engine, budget_engine, fuel_engine
+from app.services import accounting_engine, budget_engine, convoy_engine, fuel_engine
 from app.services.audit_engine import log_audit
 from app.services.notification_engine import create_notification
 from app.utils.time import now_rome, to_rome
@@ -58,12 +58,20 @@ def start_trip(
     start_photo_id: int | None = None,
     budget_id: int | None = None,
     notes: str | None = None,
+    convoy_id: int | None = None,
+    create_convoy: bool = False,
+    convoy_name: str | None = None,
 ) -> tuple[Trip, OdometerAnomaly | None]:
     eff_actor = actor or driver
     if trip_type == TripType.UNATTRIBUTED:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Tipologia viaggio non consentita per l'avvio ordinario",
+        )
+    if (convoy_id is not None or create_convoy) and trip_type != TripType.PERSONAL:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="La modalità convoglio è disponibile solo per viaggi Svago (PERSONAL)",
         )
     if not destination or not destination.strip():
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Destinazione obbligatoria")
@@ -74,6 +82,8 @@ def start_trip(
     if not vehicle or not vehicle.is_active:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Veicolo non trovato")
     budget_engine.validate_active_budget(db, budget_id)
+    if convoy_id is not None and not db.get(Convoy, convoy_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Convoglio selezionato non trovato")
 
     if vehicle.status != VehicleStatus.AVAILABLE:
         raise HTTPException(
@@ -194,6 +204,19 @@ def start_trip(
             detail="Veicolo già prenotato da un altro utente in questo istante",
         ) from exc
 
+    eff_convoy_id = convoy_id
+    if create_convoy and eff_convoy_id is None:
+        c_name = (convoy_name or destination).strip()
+        new_convoy = Convoy(
+            name=c_name,
+            destination=destination.strip(),
+            notes=notes,
+            created_by_id=eff_actor.id,
+        )
+        db.add(new_convoy)
+        db.flush()
+        eff_convoy_id = new_convoy.id
+
     seg_budget_id = budget_id if budget_id is not None else vehicle.budget_id
     seg = TripSegment(
         trip_id=trip.id,
@@ -208,6 +231,7 @@ def start_trip(
         start_photo_id=start_photo_id,
         status=SegmentStatus.ACTIVE,
         is_unattributed_gap=False,
+        convoy_id=eff_convoy_id,
         budget_id=seg_budget_id,
         cost_status=CostStatus.PROVISIONAL,
         notes=notes,
@@ -216,6 +240,10 @@ def start_trip(
     db.flush()
 
     _attach_passengers(db, seg.id, passenger_ids or [], driver.id)
+    if eff_convoy_id is not None:
+        convoy_engine.recalculate_convoy_vehicles(
+            db, [eff_convoy_id], actor_id=eff_actor.id, exclude_vehicle_id=vehicle_id
+        )
 
     vehicle.status = VehicleStatus.IN_USE
     db.add(
@@ -262,6 +290,7 @@ def add_intermediate_stop(
     photo_id: int | None = None,
     budget_id: int | None = None,
     notes: str | None = None,
+    convoy_id: int | None = None,
 ) -> tuple[Trip, TripSegment, TripSegment]:
     """
     TAPPA / CAMBIO PASSEGGERI:
@@ -270,11 +299,18 @@ def add_intermediate_stop(
     """
     if next_trip_type == TripType.UNATTRIBUTED:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Tipologia non valida")
+    if convoy_id is not None and next_trip_type != TripType.PERSONAL:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="La modalità convoglio è disponibile solo per viaggi Svago (PERSONAL)",
+        )
     if not next_destination or not next_destination.strip():
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Destinazione successiva obbligatoria")
 
     begin_immediate(db)
     budget_engine.validate_active_budget(db, budget_id)
+    if convoy_id is not None and not db.get(Convoy, convoy_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Convoglio selezionato non trovato")
     trip = db.get(Trip, trip_id)
     if not trip:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Viaggio non trovato")
@@ -314,6 +350,7 @@ def add_intermediate_stop(
         start_photo_id=photo_id,
         status=SegmentStatus.ACTIVE,
         is_unattributed_gap=False,
+        convoy_id=convoy_id,
         budget_id=next_seg_budget_id,
         cost_status=CostStatus.PROVISIONAL,
         notes=notes,
@@ -327,6 +364,11 @@ def add_intermediate_stop(
         vehicle.current_odometer = current_odometer
 
     fuel_engine.recalculate_vehicle_cycles(db, trip.vehicle_id, actor_id=actor.id)
+    affected_cids = {cid for cid in (active_seg.convoy_id, next_seg.convoy_id) if cid is not None}
+    if affected_cids:
+        convoy_engine.recalculate_convoy_vehicles(
+            db, affected_cids, actor_id=actor.id, exclude_vehicle_id=trip.vehicle_id
+        )
 
     log_audit(
         db,
@@ -432,6 +474,11 @@ def end_trip(
         )
 
     fuel_engine.recalculate_vehicle_cycles(db, vehicle.id, actor_id=actor.id)
+    convoy_ids = {s.convoy_id for s in trip.segments if s.convoy_id is not None}
+    if convoy_ids:
+        convoy_engine.recalculate_convoy_vehicles(
+            db, convoy_ids, actor_id=actor.id, exclude_vehicle_id=vehicle.id
+        )
 
     log_audit(
         db,
@@ -473,9 +520,20 @@ def cancel_trip(
     trip.cancelled_by_id = actor.id
     trip.cancel_reason = reason.strip()
 
+    affected_cids = {s.convoy_id for s in trip.segments if s.convoy_id is not None}
+    other_convoy_vids: set[int] = set()
+    if affected_cids:
+        for cs in db.scalars(select(TripSegment).where(TripSegment.convoy_id.in_(list(affected_cids)))):
+            if cs.vehicle_id != trip.vehicle_id:
+                other_convoy_vids.add(cs.vehicle_id)
+
     for seg in trip.segments:
         seg.status = SegmentStatus.CANCELLED
         seg.cost_status = CostStatus.CANCELLED
+        seg.convoy_id = None
+    db.flush()
+    for cid in affected_cids:
+        convoy_engine.cleanup_empty_convoy(db, cid)
 
     accounting_engine.reverse_trip_entries(
         db, trip.id, actor_id=actor.id, reason=f"Annullamento viaggio #{trip.id}: {reason.strip()}"
@@ -495,6 +553,8 @@ def cancel_trip(
         )
 
     fuel_engine.recalculate_vehicle_cycles(db, trip.vehicle_id, actor_id=actor.id)
+    for ovid in sorted(other_convoy_vids):
+        fuel_engine.recalculate_vehicle_cycles(db, ovid, actor_id=actor.id)
 
     log_audit(
         db,
@@ -570,6 +630,11 @@ def force_close_trip(
         )
 
     fuel_engine.recalculate_vehicle_cycles(db, trip.vehicle_id, actor_id=admin_user.id)
+    convoy_ids = {s.convoy_id for s in trip.segments if s.convoy_id is not None}
+    if convoy_ids:
+        convoy_engine.recalculate_convoy_vehicles(
+            db, convoy_ids, actor_id=admin_user.id, exclude_vehicle_id=trip.vehicle_id
+        )
 
     log_audit(
         db,
@@ -896,6 +961,7 @@ def create_retroactive_trip(
             end_photo_id=end_photo_id if idx == len(segments_data) else None,
             status=SegmentStatus.COMPLETED,
             is_unattributed_gap=False,
+            convoy_id=s.get("convoy_id"),
             budget_id=s.get("budget_id") if s.get("budget_id") is not None else vehicle.budget_id,
             cost_status=CostStatus.PROVISIONAL,
             notes=s.get("notes"),
@@ -915,6 +981,11 @@ def create_retroactive_trip(
     )
 
     fuel_engine.recalculate_vehicle_cycles(db, vehicle_id, actor_id=actor.id)
+    retro_cids = {s.get("convoy_id") for s in segments_data if s.get("convoy_id") is not None}
+    if retro_cids:
+        convoy_engine.recalculate_convoy_vehicles(
+            db, retro_cids, actor_id=actor.id, exclude_vehicle_id=vehicle_id
+        )
 
     log_audit(
         db,
@@ -1004,6 +1075,11 @@ def change_trip_driver(
 
     if trip.status != TripStatus.ACTIVE:
         fuel_engine.recalculate_vehicle_cycles(db, trip.vehicle_id, actor_id=actor.id)
+        convoy_ids = {s.convoy_id for s in trip.segments if s.convoy_id is not None}
+        if convoy_ids:
+            convoy_engine.recalculate_convoy_vehicles(
+                db, convoy_ids, actor_id=actor.id, exclude_vehicle_id=trip.vehicle_id
+            )
 
     log_audit(
         db,
@@ -1098,6 +1174,12 @@ def update_trip(
 
     old_segs = list(trip.segments)
     old_seg_ids = [s.id for s in old_segs]
+    affected_cids = {s.convoy_id for s in old_segs if s.convoy_id is not None}
+    other_convoy_vids: set[int] = set()
+    if affected_cids:
+        for cs in db.scalars(select(TripSegment).where(TripSegment.convoy_id.in_(list(affected_cids)))):
+            if cs.vehicle_id != trip.vehicle_id:
+                other_convoy_vids.add(cs.vehicle_id)
 
     if segments_data is not None:
         if not segments_data:
@@ -1118,6 +1200,11 @@ def update_trip(
                     detail=f"Segmento {idx + 1}: i km iniziali ({s['start_odometer']}) devono coincidere con i finali del precedente ({segments_data[idx - 1]['end_odometer']})",
                 )
             budget_engine.validate_active_budget(db, s.get("budget_id"))
+            if s.get("convoy_id") is not None and s["trip_type"] != TripType.PERSONAL:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Segmento {idx + 1}: la modalità convoglio è valida solo per viaggi Svago (PERSONAL)",
+                )
 
         first_start = int(segments_data[0]["start_odometer"])
         last_end = int(segments_data[-1]["end_odometer"])
@@ -1150,8 +1237,9 @@ def update_trip(
             e.segment_id = None
         db.flush()
 
-        # Conserva eventuali foto intermedie dei vecchi segmenti allo stesso indice
+        # Conserva eventuali foto intermedie e convoglio dei vecchi segmenti allo stesso indice
         old_photos_by_idx = {s.segment_index: (s.start_photo_id, s.end_photo_id) for s in old_segs}
+        old_convoy_by_idx = {s.segment_index: s.convoy_id for s in old_segs}
         for old_s in old_segs:
             db.delete(old_s)
         db.flush()
@@ -1160,6 +1248,10 @@ def update_trip(
             prev_sp, prev_ep = old_photos_by_idx.get(idx, (None, None))
             seg_start_photo = eff_start_photo if idx == 1 else (None if clear_start_photo else prev_sp)
             seg_end_photo = eff_end_photo if idx == len(segments_data) else prev_ep
+            raw_convoy = s.get("convoy_id") if s.get("convoy_id") is not None else old_convoy_by_idx.get(idx)
+            eff_seg_convoy = raw_convoy if s["trip_type"] == TripType.PERSONAL else None
+            if eff_seg_convoy is not None:
+                affected_cids.add(eff_seg_convoy)
             new_seg = TripSegment(
                 trip_id=trip.id,
                 vehicle_id=trip.vehicle_id,
@@ -1177,6 +1269,7 @@ def update_trip(
                 end_photo_id=seg_end_photo,
                 status=SegmentStatus.COMPLETED,
                 is_unattributed_gap=False,
+                convoy_id=eff_seg_convoy,
                 budget_id=s.get("budget_id") if s.get("budget_id") is not None else vehicle.budget_id,
                 cost_status=CostStatus.PROVISIONAL,
                 notes=s.get("notes"),
@@ -1204,8 +1297,12 @@ def update_trip(
         trip.notes = notes.strip() or None
 
     db.flush()
+    for cid in affected_cids:
+        convoy_engine.cleanup_empty_convoy(db, cid)
     _recompute_vehicle_odometer(db, vehicle)
     fuel_engine.recalculate_vehicle_cycles(db, trip.vehicle_id, actor_id=actor.id)
+    for ovid in sorted(other_convoy_vids):
+        fuel_engine.recalculate_vehicle_cycles(db, ovid, actor_id=actor.id)
 
     log_audit(
         db,
@@ -1257,6 +1354,12 @@ def delete_trip(
         )
 
     seg_ids = [s.id for s in trip.segments]
+    del_cids = {s.convoy_id for s in trip.segments if s.convoy_id is not None}
+    del_other_vids: set[int] = set()
+    if del_cids:
+        for cs in db.scalars(select(TripSegment).where(TripSegment.convoy_id.in_(list(del_cids)))):
+            if cs.vehicle_id != vehicle_id:
+                del_other_vids.add(cs.vehicle_id)
     _unlink_trip_accounting_fks(db, trip.id, seg_ids)
 
     # Gestisci eventuali anomalie odometro collegate al viaggio o ai suoi segmenti
@@ -1278,6 +1381,8 @@ def delete_trip(
 
     db.delete(trip)
     db.flush()
+    for cid in del_cids:
+        convoy_engine.cleanup_empty_convoy(db, cid)
 
     vehicle = db.get(Vehicle, vehicle_id)
     if vehicle:
@@ -1295,6 +1400,8 @@ def delete_trip(
         )
 
     fuel_engine.recalculate_vehicle_cycles(db, vehicle_id, actor_id=actor.id)
+    for ovid in sorted(del_other_vids):
+        fuel_engine.recalculate_vehicle_cycles(db, ovid, actor_id=actor.id)
 
     log_audit(
         db,

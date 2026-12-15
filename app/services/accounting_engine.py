@@ -8,10 +8,10 @@ from app.models.accounting import AccountingEntry, Settlement
 from app.models.budget import Budget, BudgetMember
 from app.models.enums import CostStatus, LedgerEntryType, SegmentStatus, TripType
 from app.models.refuel import Refuel
-from app.models.trip import TripPassenger, TripSegment
+from app.models.trip import Convoy, TripPassenger, TripSegment
 from app.models.user import User
 from app.models.vehicle import Vehicle
-from app.services import budget_engine
+from app.services import budget_engine, convoy_engine
 from app.services.audit_engine import log_audit
 from app.utils.money import ZERO, D, format_zar_audit_tag, quantize_eur, split_amount_equally
 from app.utils.time import now_rome
@@ -169,15 +169,22 @@ def sync_segment_accounting(
             )
         )
     else:
-        passenger_ids = list(
-            db.scalars(
-                select(TripPassenger.user_id).where(TripPassenger.segment_id == segment.id)
-            )
-        )
         assert segment.driver_id is not None
-        participants = [segment.driver_id, *passenger_ids]
+        participants = convoy_engine.get_segment_effective_participants(db, segment)
         shares = split_amount_equally(total_cost, participants)
         n_occ = len(shares)
+        convoy_prefix = ""
+        if segment.convoy_id is not None:
+            convoy_segs = convoy_engine.get_convoy_segments(db, segment.convoy_id)
+            if len({s.vehicle_id for s in convoy_segs}) >= 2:
+                convoy = db.get(Convoy, segment.convoy_id)
+                if convoy:
+                    convoy_prefix = f"Quota convoglio '{convoy.name}' "
+        base_label = (
+            f"{convoy_prefix}viaggio #{segment.trip_id} seg.{segment.segment_index} (1/{n_occ} di {total_cost} €)"
+            if convoy_prefix
+            else f"Quota personale viaggio #{segment.trip_id} seg.{segment.segment_index} (1/{n_occ} di {total_cost} €)"
+        )
         for uid, share in shares.items():
             if share > ZERO:
                 desired.append(
@@ -185,7 +192,7 @@ def sync_segment_accounting(
                         uid,
                         LedgerEntryType.PERSONAL_CONSUMPTION,
                         -share,
-                        f"Quota personale viaggio #{segment.trip_id} seg.{segment.segment_index} (1/{n_occ} di {total_cost} €)",
+                        base_label,
                     )
                 )
 
@@ -576,13 +583,12 @@ def get_group_balance_summary(db: Session, *, budget_id: int | None = None) -> d
         if seg.trip_type == TripType.WORK and seg.driver_id is not None:
             work_km_by_uid[seg.driver_id] = work_km_by_uid.get(seg.driver_id, 0) + dist
         elif seg.trip_type == TripType.PERSONAL and seg.driver_id is not None:
-            pax_ids = list(
-                db.scalars(select(TripPassenger.user_id).where(TripPassenger.segment_id == seg.id))
-            )
-            participants = sorted({seg.driver_id, *pax_ids})
-            share_km = Decimal(dist) / Decimal(len(participants))
-            for uid in participants:
+            own_participants = set(convoy_engine.get_segment_own_participants(db, seg))
+            effective_participants = convoy_engine.get_segment_effective_participants(db, seg)
+            share_km = Decimal(dist) / Decimal(len(effective_participants))
+            for uid in effective_participants:
                 personal_weighted_by_uid[uid] = personal_weighted_by_uid.get(uid, Decimal("0")) + share_km
+            for uid in own_participants:
                 personal_raw_by_uid[uid] = personal_raw_by_uid.get(uid, 0) + dist
 
     total_personal_weighted = sum(personal_weighted_by_uid.values(), Decimal("0"))

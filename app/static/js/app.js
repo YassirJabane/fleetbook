@@ -95,6 +95,10 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     budgetGroupFilter: "",
     fleetVehicles: [],
     allVehicles: [],
+    allVehiclesHistory: [],
+    convoys: [],
+    convoyLinkMode: false,
+    selectedConvoySegmentIds: [],
     showArchivedVehicles: false,
     showAllFleetVehicles: false,
     ledger: [],
@@ -132,8 +136,39 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     endTripTarget: null,
     photoFocusNotes: false,
 
-    startForm: { vehicle_id: "", vehicle_label: "", allowVehiclePick: false, driver_id: "", start_odometer: 0, trip_type: "WORK", origin: "Sede", destination: "", passenger_ids: [], budget_id: "", notes: "", photo: null },
-    stopForm: { trip_id: null, current_odometer: 0, next_destination: "", next_trip_type: "WORK", next_passenger_ids: [], budget_id: "", notes: "", photo: null },
+    startForm: { vehicle_id: "", vehicle_label: "", allowVehiclePick: false, driver_id: "", start_odometer: 0, trip_type: "WORK", origin: "Sede", destination: "", passenger_ids: [], budget_id: "", notes: "", photo: null, convoy_mode: "none", convoy_id: "", convoy_name: "" },
+    stopForm: { trip_id: null, current_odometer: 0, next_destination: "", next_trip_type: "WORK", next_passenger_ids: [], budget_id: "", notes: "", photo: null, keep_convoy: false, current_convoy_id: null, current_convoy_name: "" },
+    convoyStartForm: { name: "", origin: "Sede", destination: "", notes: "", cars: [] },
+    convoyLinkForm: { segment_ids: [], convoy_id: "", name: "", notes: "" },
+    replaceForm: {
+      old_vehicle_id: null,
+      old_vehicle_name: "",
+      old_vehicle_plate: "",
+      old_current_odometer: 0,
+      old_rental_start_date: "",
+      old_rental_daily_km_limit: null,
+      old_rental_start_odometer: null,
+      old_rental_rollover_km: 0,
+      old_has_open_fuel_cycle: false,
+      old_open_cycle_km: null,
+      swap_date: "",
+      old_final_odometer: 0,
+      archive_old_vehicle: true,
+      mode: "create",
+      new_name: "",
+      new_make: "",
+      new_model: "",
+      new_plate: "",
+      new_start_odometer: 0,
+      new_daily_km_limit: "",
+      new_insurance_expiry: "",
+      new_inspection_expiry: "",
+      new_budget_id: "",
+      new_notes: "",
+      target_vehicle_id: "",
+      rollover_km_override: "",
+      notes: "",
+    },
     endForm: { trip_id: null, end_odometer: 0, notes: "", report_issue: false, issue_category: "OTHER", issue_priority: "MEDIUM", issue_description: "", photo: null },
     retroForm: { vehicle_id: "", driver_id: "", started_at: "", ended_at: "", notes: "", start_photo: null, end_photo: null, segments: [] },
     editTripForm: { id: null, vehicle_id: "", vehicle_label: "", driver_id: "", started_at: "", ended_at: "", notes: "", start_photo: null, end_photo: null, clear_start_photo: false, clear_end_photo: false, has_start_photo: false, has_end_photo: false, segments: [] },
@@ -149,7 +184,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     cancelSettlementForm: { settlement_id: null, label: "", reason: "" },
     adjustmentForm: { kind: "reimbursement", user_id: "", amount: "", currency: "EUR", exchange_rate_zar_per_eur: "20", budget_id: "", description: "" },
     userForm: { id: null, full_name: "", email: "", role: "volunteer", budget_ids: [] },
-    vehicleForm: { id: null, name: "", make: "", model: "", plate: "", current_odometer: 0, status: "AVAILABLE", insurance_expiry: "", inspection_expiry: "", rental_start_date: "", rental_daily_km_limit: "", rental_start_odometer: "", budget_id: "", notes: "" },
+    vehicleForm: { id: null, name: "", make: "", model: "", plate: "", current_odometer: 0, status: "AVAILABLE", insurance_expiry: "", inspection_expiry: "", rental_start_date: "", rental_end_date: "", rental_daily_km_limit: "", rental_start_odometer: "", replaces_vehicle_id: "", rental_rollover_km_override: "", budget_id: "", notes: "" },
     vehicleDocForm: { vehicle_id: null, title: "", doc_type: "ASSICURAZIONE", expiry_date: "", notes: "", file: null },
     reconstructForm: { anomaly_id: null, driver_id: "", trip_type: "WORK", destination: "", passenger_ids: [], resolution_notes: "", dismiss: false },
     photoModalUrl: "",
@@ -565,7 +600,10 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
       const allowedStr = Number(rk.allowed_km || 0).toLocaleString("it-IT");
       const drivenStr = Number(rk.driven_km || 0).toLocaleString("it-IT");
       const dailyStr = Number(rk.daily_km_limit || 0).toLocaleString("it-IT");
-      const title = `Rent dal ${startIt} • ${rk.elapsed_days} gg × ${dailyStr} km/g = ${allowedStr} km max • Percorsi: ${drivenStr} km`;
+      const roll = Number(rk.rollover_km || 0);
+      const rollNote = roll !== 0 ? ` • Rollover: ${roll > 0 ? "+" : ""}${roll.toLocaleString("it-IT")} km` : "";
+      const endNote = rk.rental_end_date ? ` • Chiuso il ${this.fmtShortIsoDate(rk.rental_end_date)}` : "";
+      const title = `Rent dal ${startIt} • ${rk.elapsed_days} gg × ${dailyStr} km/g${rollNote} = ${allowedStr} km max • Percorsi: ${drivenStr} km${endNote}`;
       if (rk.status === "EXCEEDED") {
         return {
           cls: "badge-danger",
@@ -577,6 +615,18 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         cls: rk.status === "WARNING" ? "badge-warning" : "badge-success",
         text: `${Number(rk.remaining_km || 0).toLocaleString("it-IT")} km rimasti`,
         title,
+      };
+    },
+
+    rentalRolloverChip(rk) {
+      if (!rk || !rk.rollover_km) return null;
+      const roll = Number(rk.rollover_km);
+      const sign = roll > 0 ? "+" : "";
+      const src = rk.rollover_source === "manual" ? "override manuale" : (rk.replaces_vehicle_name ? `da ${rk.replaces_vehicle_name}` : "da auto precedente");
+      return {
+        cls: roll >= 0 ? "badge-info" : "badge-warning",
+        text: `Rollover ${sign}${roll.toLocaleString("it-IT")} km`,
+        title: `Rollover bidirezionale (${src})`,
       };
     },
 
@@ -831,6 +881,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
           this.loadAccounting(),
           this.loadPersonalOverview(),
           this.loadTrips(),
+          this.loadConvoys(),
           this.loadRefuels(),
           this.loadIssues(),
           this.loadMedia(),
@@ -907,8 +958,27 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
 
     async loadAllVehicles() {
       try {
-        this.allVehicles = await this.fetchWithCache("allVehicles", "/api/vehicles");
+        const [activeList, fullHistory] = await Promise.all([
+          this.fetchWithCache("allVehicles", "/api/vehicles"),
+          this.fetchWithCache("allVehiclesHistory", "/api/vehicles?include_inactive=true"),
+        ]);
+        this.allVehicles = activeList;
+        this.allVehiclesHistory = fullHistory;
       } catch (_) {}
+    },
+
+    async loadConvoys() {
+      const reqBudgetId = String(this.activeBudgetId || "");
+      try {
+        const qs = this.budgetQs();
+        const res = await this.fetchWithCache("convoys" + qs, "/api/convoys" + qs);
+        if (String(this.activeBudgetId || "") !== reqBudgetId) return;
+        this.convoys = res;
+      } catch (_) {}
+    },
+
+    activeConvoys() {
+      return (this.convoys || []).filter((c) => c.is_active);
     },
 
     async loadPersonalOverview() {
@@ -981,7 +1051,10 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
 
     segmentPerPersonCost(seg) {
       if (!seg || seg.trip_type !== "PERSONAL") return null;
-      const occ = 1 + ((seg.passenger_ids && seg.passenger_ids.length) || 0);
+      const ownOcc = 1 + ((seg.passenger_ids && seg.passenger_ids.length) || 0);
+      const occ = (seg.convoy_id && seg.convoy_participants_count && seg.convoy_participants_count >= 2)
+        ? Number(seg.convoy_participants_count)
+        : ownOcc;
       if (occ < 2) return null;
       const base = seg.total_cost !== null && seg.total_cost !== undefined
         ? Number(seg.total_cost)
@@ -1484,8 +1557,30 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         budget_id: this.activeBudgetId ? String(this.activeBudgetId) : "",
         notes: "",
         photo: null,
+        convoy_mode: "none",
+        convoy_id: "",
+        convoy_name: "",
       };
       this.modal = "startTrip";
+    },
+
+    onStartConvoyIdChange() {
+      const cid = Number(this.startForm.convoy_id);
+      const found = (this.convoys || []).find((c) => Number(c.id) === cid);
+      if (found && !String(this.startForm.destination || "").trim() && found.destination) {
+        this.startForm.destination = found.destination;
+      }
+    },
+
+    startConvoyDuplicateWarning() {
+      if (this.startForm.trip_type !== "PERSONAL" || this.startForm.convoy_mode !== "join" || !this.startForm.convoy_id) return "";
+      const found = (this.convoys || []).find((c) => Number(c.id) === Number(this.startForm.convoy_id));
+      if (!found || !Array.isArray(found.participant_ids)) return "";
+      const existing = new Set(found.participant_ids.map(Number));
+      const picked = [Number(this.startForm.driver_id), ...(this.startForm.passenger_ids || []).map(Number)].filter(Boolean);
+      const dups = picked.filter((uid) => existing.has(uid)).map((uid) => this.userNameById(uid));
+      if (dups.length === 0) return "";
+      return `Attenzione: ${dups.join(", ")} risultano già su un'altra auto di questo convoglio.`;
     },
 
     onStartVehicleChange() {
@@ -1520,8 +1615,128 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         budget_id: seg && seg.budget_id ? String(seg.budget_id) : (this.activeBudgetId ? String(this.activeBudgetId) : ""),
         notes: "",
         photo: null,
+        keep_convoy: Boolean(seg && seg.convoy_id),
+        current_convoy_id: seg && seg.convoy_id ? seg.convoy_id : null,
+        current_convoy_name: seg && seg.convoy_name ? seg.convoy_name : "",
       };
       this.modal = "stopTrip";
+    },
+
+    openStartConvoyModal() {
+      const avail = this.availableVehicles();
+      if (avail.length < 2) {
+        this.toast("Servono almeno 2 veicoli disponibili per avviare un convoglio multi-auto.", "warning");
+        return;
+      }
+      const cars = avail.slice(0, 2).map((v) => ({
+        vehicle_id: String(v.id),
+        driver_id: "",
+        start_odometer: v.current_odometer,
+        passenger_ids: [],
+        budget_id: this.activeBudgetId ? String(this.activeBudgetId) : (v.budget_id ? String(v.budget_id) : ""),
+      }));
+      this.convoyStartForm = {
+        name: "",
+        origin: "Sede",
+        destination: "",
+        notes: "",
+        cars,
+      };
+      this.modal = "startConvoy";
+    },
+
+    addConvoyCarRow() {
+      const avail = this.availableVehicles();
+      const used = new Set((this.convoyStartForm.cars || []).map((c) => String(c.vehicle_id)));
+      const nextVeh = avail.find((v) => !used.has(String(v.id)));
+      if (!nextVeh) {
+        this.toast("Non ci sono altri veicoli disponibili da aggiungere.", "warning");
+        return;
+      }
+      this.convoyStartForm.cars.push({
+        vehicle_id: String(nextVeh.id),
+        driver_id: "",
+        start_odometer: nextVeh.current_odometer,
+        passenger_ids: [],
+        budget_id: this.activeBudgetId ? String(this.activeBudgetId) : (nextVeh.budget_id ? String(nextVeh.budget_id) : ""),
+      });
+    },
+
+    removeConvoyCarRow(idx) {
+      if ((this.convoyStartForm.cars || []).length <= 2) return;
+      this.convoyStartForm.cars.splice(idx, 1);
+    },
+
+    onConvoyCarVehicleChange(idx) {
+      const row = this.convoyStartForm.cars[idx];
+      if (!row) return;
+      const v = this.availableVehicles().find((x) => String(x.id) === String(row.vehicle_id));
+      if (v) row.start_odometer = v.current_odometer;
+    },
+
+    onConvoyCarDriverChange(idx) {
+      const row = this.convoyStartForm.cars[idx];
+      if (!row) return;
+      const drvId = Number(row.driver_id);
+      if (drvId) {
+        row.passenger_ids = (row.passenger_ids || []).filter((id) => Number(id) !== drvId);
+      }
+    },
+
+    convoyStartPreview() {
+      const counts = {};
+      const cars = this.convoyStartForm.cars || [];
+      const seenVids = new Set();
+      let dupVehicles = false;
+      cars.forEach((c) => {
+        if (c.vehicle_id) {
+          if (seenVids.has(String(c.vehicle_id))) dupVehicles = true;
+          seenVids.add(String(c.vehicle_id));
+        }
+        const ids = new Set();
+        if (c.driver_id) ids.add(Number(c.driver_id));
+        (c.passenger_ids || []).forEach((pid) => ids.add(Number(pid)));
+        ids.forEach((uid) => {
+          counts[uid] = (counts[uid] || 0) + 1;
+        });
+      });
+      const uniqueIds = Object.keys(counts).map(Number);
+      const dupUsers = uniqueIds.filter((uid) => counts[uid] > 1).map((uid) => this.userNameById(uid));
+      return {
+        totalPeople: uniqueIds.length,
+        dupUsers,
+        dupVehicles,
+        shareLabel: uniqueIds.length >= 2 ? `1/${uniqueIds.length} a testa` : "-",
+      };
+    },
+
+    toggleConvoyLinkMode() {
+      this.convoyLinkMode = !this.convoyLinkMode;
+      if (!this.convoyLinkMode) {
+        this.selectedConvoySegmentIds = [];
+      }
+    },
+
+    toggleConvoySegment(segId) {
+      const n = Number(segId);
+      const idx = this.selectedConvoySegmentIds.indexOf(n);
+      if (idx >= 0) this.selectedConvoySegmentIds.splice(idx, 1);
+      else this.selectedConvoySegmentIds.push(n);
+    },
+
+    openLinkConvoyModal() {
+      const ids = [...this.selectedConvoySegmentIds];
+      if (ids.length === 0) {
+        this.toast("Seleziona almeno 2 tratte Svago da unire in convoglio", "warning");
+        return;
+      }
+      this.convoyLinkForm = {
+        segment_ids: ids,
+        convoy_id: "",
+        name: "",
+        notes: "",
+      };
+      this.modal = "linkConvoy";
     },
 
     openEndTripModal(trip) {
@@ -1936,8 +2151,11 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
             insurance_expiry: v.insurance_expiry || "",
             inspection_expiry: v.inspection_expiry || "",
             rental_start_date: v.rental_start_date || "",
+            rental_end_date: v.rental_end_date || "",
             rental_daily_km_limit: v.rental_daily_km_limit !== null && v.rental_daily_km_limit !== undefined ? String(v.rental_daily_km_limit) : "",
             rental_start_odometer: v.rental_start_odometer !== null && v.rental_start_odometer !== undefined ? String(v.rental_start_odometer) : "",
+            replaces_vehicle_id: v.replaces_vehicle_id ? String(v.replaces_vehicle_id) : "",
+            rental_rollover_km_override: v.rental_rollover_km_override !== null && v.rental_rollover_km_override !== undefined ? String(v.rental_rollover_km_override) : "",
             budget_id: v.budget_id ? String(v.budget_id) : "",
             notes: v.notes || "",
           }
@@ -1952,12 +2170,84 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
             insurance_expiry: "",
             inspection_expiry: "",
             rental_start_date: "",
+            rental_end_date: "",
             rental_daily_km_limit: "",
             rental_start_odometer: "",
+            replaces_vehicle_id: "",
+            rental_rollover_km_override: "",
             budget_id: this.activeBudgetId ? String(this.activeBudgetId) : "",
             notes: "",
           };
       this.modal = "vehicle";
+    },
+
+    openReplaceVehicleModal(v) {
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const rk = v.rental_km || null;
+      const chain = rk && Array.isArray(rk.chain) ? rk.chain : [];
+      const prevNode = chain.length >= 2 ? chain[chain.length - 2] : null;
+      const sameDayPrev = Boolean(
+        prevNode && prevNode.rental_end_date && v.rental_start_date && prevNode.rental_end_date === v.rental_start_date
+      );
+      const otherActive = (this.allVehicles || []).filter((x) => x.is_active && Number(x.id) !== Number(v.id));
+      this.replaceForm = {
+        old_vehicle_id: v.id,
+        old_vehicle_name: v.name,
+        old_vehicle_plate: v.plate,
+        old_current_odometer: v.current_odometer,
+        old_rental_start_date: v.rental_start_date || "",
+        old_rental_daily_km_limit: v.rental_daily_km_limit || null,
+        old_rental_start_odometer: rk ? rk.start_odometer : (v.rental_start_odometer !== null && v.rental_start_odometer !== undefined ? v.rental_start_odometer : v.current_odometer),
+        old_rental_rollover_km: rk ? Number(rk.rollover_km || 0) : 0,
+        old_same_day_swap: sameDayPrev,
+        old_has_open_fuel_cycle: Boolean(v.has_open_fuel_cycle),
+        old_open_cycle_km: v.open_cycle_km,
+        swap_date: todayIso,
+        old_final_odometer: v.current_odometer,
+        archive_old_vehicle: true,
+        mode: "create",
+        new_name: "",
+        new_make: "",
+        new_model: "",
+        new_plate: "",
+        new_start_odometer: 0,
+        new_daily_km_limit: v.rental_daily_km_limit ? String(v.rental_daily_km_limit) : "",
+        new_insurance_expiry: "",
+        new_inspection_expiry: "",
+        new_budget_id: v.budget_id ? String(v.budget_id) : "",
+        new_notes: "",
+        target_vehicle_id: otherActive.length ? String(otherActive[0].id) : "",
+        rollover_km_override: "",
+        notes: "",
+      };
+      this.modal = "replaceVehicle";
+    },
+
+    replaceRolloverPreview() {
+      const f = this.replaceForm;
+      if (!f || !f.old_rental_start_date || !f.old_rental_daily_km_limit) {
+        return { hasContract: false, rollover: 0, days: 0, ownAllowed: 0, driven: 0 };
+      }
+      const swapStr = f.swap_date || new Date().toISOString().slice(0, 10);
+      const startDt = new Date(f.old_rental_start_date + "T00:00:00");
+      const swapDt = new Date(swapStr + "T00:00:00");
+      const diffDays = Math.round((swapDt - startDt) / 86400000);
+      let days = 0;
+      if (diffDays >= 0) {
+        days = f.old_same_day_swap ? Math.max(0, diffDays) : (diffDays + 1);
+      }
+      const ownAllowed = days * Number(f.old_rental_daily_km_limit);
+      const allowed = ownAllowed + Number(f.old_rental_rollover_km || 0);
+      const finalOdo = Number(f.old_final_odometer || f.old_current_odometer || 0);
+      const driven = Math.max(0, finalOdo - Number(f.old_rental_start_odometer || 0));
+      return {
+        hasContract: true,
+        days,
+        ownAllowed,
+        allowed,
+        driven,
+        rollover: allowed - driven,
+      };
     },
 
     async openVehicleDetail(vehicleId) {
@@ -2165,6 +2455,13 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
           passenger_ids: this.startForm.passenger_ids,
           budget_id: this.startForm.budget_id ? Number(this.startForm.budget_id) : null,
           notes: this.startForm.notes || null,
+          convoy_id: (this.startForm.trip_type === "PERSONAL" && this.startForm.convoy_mode === "join" && this.startForm.convoy_id)
+            ? Number(this.startForm.convoy_id)
+            : null,
+          create_convoy: this.startForm.trip_type === "PERSONAL" && this.startForm.convoy_mode === "new",
+          convoy_name: (this.startForm.trip_type === "PERSONAL" && this.startForm.convoy_mode === "new" && this.startForm.convoy_name)
+            ? this.startForm.convoy_name
+            : null,
         };
         if (!this.online) {
           await window.SCUSync.enqueue({
@@ -2213,6 +2510,9 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
           next_passenger_ids: this.stopForm.next_passenger_ids,
           budget_id: this.stopForm.budget_id ? Number(this.stopForm.budget_id) : null,
           notes: this.stopForm.notes || null,
+          convoy_id: (this.stopForm.next_trip_type === "PERSONAL" && this.stopForm.keep_convoy && this.stopForm.current_convoy_id)
+            ? Number(this.stopForm.current_convoy_id)
+            : null,
         };
         if (this.stopForm.photo) {
           const media = await window.SCUMedia.uploadCompressed(this.stopForm.photo.blob, this.stopForm.photo.filename, "trip_stop");
@@ -2228,6 +2528,101 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         this.toast(err.message, "danger");
       } finally {
         this.submitting = false;
+      }
+    },
+
+    async submitStartConvoy() {
+      const cars = this.convoyStartForm.cars || [];
+      if (cars.length < 2) {
+        this.toast("Servono almeno 2 auto per il convoglio", "warning");
+        return;
+      }
+      if (cars.some((c) => !c.vehicle_id || !c.driver_id)) {
+        this.toast("Seleziona veicolo e guidatore per tutte le auto del convoglio", "warning");
+        return;
+      }
+      const prev = this.convoyStartPreview();
+      if (prev.dupVehicles) {
+        this.toast("Non puoi selezionare la stessa auto due volte", "warning");
+        return;
+      }
+      if (prev.dupUsers.length > 0) {
+        this.toast(`${prev.dupUsers.join(", ")} non può essere su due auto contemporaneamente`, "warning");
+        return;
+      }
+      this.submitting = true;
+      try {
+        const payload = {
+          name: this.convoyStartForm.name || null,
+          origin: this.convoyStartForm.origin || "Sede",
+          destination: this.convoyStartForm.destination,
+          notes: this.convoyStartForm.notes || null,
+          cars: cars.map((c) => ({
+            vehicle_id: Number(c.vehicle_id),
+            driver_id: Number(c.driver_id),
+            start_odometer: Number(c.start_odometer),
+            passenger_ids: c.passenger_ids || [],
+            budget_id: c.budget_id ? Number(c.budget_id) : null,
+          })),
+        };
+        const res = await window.SCUApi.request("POST", "/api/convoys/start", payload, {
+          "X-Idempotency-Key": window.SCUApi.newIdempotencyKey(),
+        });
+        this.modal = null;
+        const anoms = (res.anomalies || []).length;
+        this.toast(
+          anoms > 0
+            ? `Convoglio avviato (${res.trips.length} auto, ${anoms} anomalie km segnalate)`
+            : `Convoglio "${res.convoy.name}" avviato con ${res.trips.length} auto`,
+          anoms > 0 ? "warning" : "success"
+        );
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.submitting = false;
+      }
+    },
+
+    async submitLinkConvoy() {
+      this.submitting = true;
+      try {
+        const payload = {
+          segment_ids: this.convoyLinkForm.segment_ids.map(Number),
+          convoy_id: this.convoyLinkForm.convoy_id ? Number(this.convoyLinkForm.convoy_id) : null,
+          name: this.convoyLinkForm.name || null,
+          notes: this.convoyLinkForm.notes || null,
+        };
+        const res = await window.SCUApi.request("POST", "/api/convoys/link", payload);
+        this.modal = null;
+        this.convoyLinkMode = false;
+        this.selectedConvoySegmentIds = [];
+        this.toast(`Convoglio "${res.convoy.name}" aggiornato (${res.convoy.participants_count} partecipanti)`, "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.submitting = false;
+      }
+    },
+
+    async unlinkSegmentFromConvoy(convoyId, segmentId) {
+      if (this.busyActionKey) return;
+      const ok = await this.openConfirm({
+        title: "Scollega dal convoglio",
+        message: "Scollegare questa tratta dal convoglio? I costi e i cicli carburante verranno ricalcolati automaticamente.",
+        confirmLabel: "Scollega",
+      });
+      if (!ok) return;
+      this.busyActionKey = `unlinkConvoy:${segmentId}`;
+      try {
+        await window.SCUApi.request("DELETE", `/api/convoys/${convoyId}/segments/${segmentId}`);
+        this.toast("Tratta scollegata dal convoglio", "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.busyActionKey = null;
       }
     },
 
@@ -2767,8 +3162,11 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
           insurance_expiry: this.vehicleForm.insurance_expiry || null,
           inspection_expiry: this.vehicleForm.inspection_expiry || null,
           rental_start_date: this.vehicleForm.rental_start_date || null,
+          rental_end_date: this.vehicleForm.rental_end_date || null,
           rental_daily_km_limit: this.vehicleForm.rental_daily_km_limit !== "" ? Number(this.vehicleForm.rental_daily_km_limit) : null,
           rental_start_odometer: this.vehicleForm.rental_start_odometer !== "" ? Number(this.vehicleForm.rental_start_odometer) : null,
+          replaces_vehicle_id: this.vehicleForm.replaces_vehicle_id ? Number(this.vehicleForm.replaces_vehicle_id) : null,
+          rental_rollover_km_override: this.vehicleForm.rental_rollover_km_override !== "" ? Number(this.vehicleForm.rental_rollover_km_override) : null,
           budget_id: this.vehicleForm.budget_id ? Number(this.vehicleForm.budget_id) : null,
           notes: this.vehicleForm.notes || null,
         };
@@ -2779,6 +3177,46 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         }
         this.modal = null;
         this.toast("Veicolo salvato", "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.submitting = false;
+      }
+    },
+
+    async submitReplaceVehicle() {
+      this.submitting = true;
+      try {
+        const f = this.replaceForm;
+        const payload = {
+          swap_date: f.swap_date || null,
+          old_final_odometer: f.old_final_odometer !== "" && f.old_final_odometer !== null ? Number(f.old_final_odometer) : null,
+          archive_old_vehicle: Boolean(f.archive_old_vehicle),
+          mode: f.mode,
+          new_daily_km_limit: f.new_daily_km_limit !== "" && f.new_daily_km_limit !== null ? Number(f.new_daily_km_limit) : null,
+          rollover_km_override: f.rollover_km_override !== "" && f.rollover_km_override !== null ? Number(f.rollover_km_override) : null,
+          notes: f.notes || null,
+        };
+        if (f.mode === "create") {
+          payload.new_name = f.new_name;
+          payload.new_make = f.new_make;
+          payload.new_model = f.new_model;
+          payload.new_plate = f.new_plate;
+          payload.new_start_odometer = f.new_start_odometer !== "" && f.new_start_odometer !== null ? Number(f.new_start_odometer) : 0;
+          payload.new_insurance_expiry = f.new_insurance_expiry || null;
+          payload.new_inspection_expiry = f.new_inspection_expiry || null;
+          payload.new_budget_id = f.new_budget_id ? Number(f.new_budget_id) : null;
+          payload.new_notes = f.new_notes || null;
+        } else {
+          payload.target_vehicle_id = f.target_vehicle_id ? Number(f.target_vehicle_id) : null;
+          payload.new_start_odometer = f.new_start_odometer !== "" && f.new_start_odometer !== null ? Number(f.new_start_odometer) : null;
+        }
+        const res = await window.SCUApi.request("POST", `/api/vehicles/${f.old_vehicle_id}/replace`, payload);
+        this.modal = null;
+        const rKm = Number(res.rollover_km || 0);
+        const rStr = `${rKm >= 0 ? "+" : ""}${rKm.toLocaleString("it-IT")} km`;
+        this.toast(`Sostituzione completata: ${res.new_vehicle.name} (rollover ${rStr})`, "success");
         await this.loadAll();
       } catch (err) {
         this.toast(err.message, "danger");

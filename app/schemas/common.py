@@ -88,12 +88,23 @@ class VehicleCreateIn(BaseModel):
     insurance_expiry: date | None = None
     inspection_expiry: date | None = None
     rental_start_date: date | None = None
+    rental_end_date: date | None = None
     rental_daily_km_limit: int | None = Field(default=None, ge=1, le=5000)
     rental_start_odometer: int | None = Field(default=None, ge=0)
+    replaces_vehicle_id: int | None = None
+    rental_rollover_km_override: int | None = Field(default=None, ge=-1000000, le=1000000)
     budget_id: int | None = None
     notes: str | None = Field(default=None, max_length=2000)
 
-    @field_validator("rental_start_date", "rental_daily_km_limit", "rental_start_odometer", mode="before")
+    @field_validator(
+        "rental_start_date",
+        "rental_end_date",
+        "rental_daily_km_limit",
+        "rental_start_odometer",
+        "replaces_vehicle_id",
+        "rental_rollover_km_override",
+        mode="before",
+    )
     @classmethod
     def _empty_rental_to_none(cls, v: Any) -> Any:
         if isinstance(v, str) and not v.strip():
@@ -111,15 +122,70 @@ class VehicleUpdateIn(BaseModel):
     insurance_expiry: date | None = None
     inspection_expiry: date | None = None
     rental_start_date: date | None = None
+    rental_end_date: date | None = None
     rental_daily_km_limit: int | None = Field(default=None, ge=1, le=5000)
     rental_start_odometer: int | None = Field(default=None, ge=0)
+    replaces_vehicle_id: int | None = None
+    rental_rollover_km_override: int | None = Field(default=None, ge=-1000000, le=1000000)
     budget_id: int | None = None
     notes: str | None = Field(default=None, max_length=2000)
     is_active: bool | None = None
 
-    @field_validator("rental_start_date", "rental_daily_km_limit", "rental_start_odometer", mode="before")
+    @field_validator(
+        "rental_start_date",
+        "rental_end_date",
+        "rental_daily_km_limit",
+        "rental_start_odometer",
+        "replaces_vehicle_id",
+        "rental_rollover_km_override",
+        mode="before",
+    )
     @classmethod
     def _empty_rental_to_none(cls, v: Any) -> Any:
+        if isinstance(v, str) and not v.strip():
+            return None
+        return v
+
+
+class VehicleReplaceIn(BaseModel):
+    swap_date: date | None = None
+    old_final_odometer: int | None = Field(default=None, ge=0)
+    archive_old_vehicle: bool = True
+    mode: Literal["create", "link"] = "create"
+    new_name: str | None = Field(default=None, min_length=2, max_length=100)
+    new_make: str | None = Field(default=None, min_length=1, max_length=80)
+    new_model: str | None = Field(default=None, min_length=1, max_length=80)
+    new_plate: str | None = Field(default=None, min_length=3, max_length=24)
+    new_start_odometer: int | None = Field(default=None, ge=0)
+    new_insurance_expiry: date | None = None
+    new_inspection_expiry: date | None = None
+    new_budget_id: int | None = None
+    new_notes: str | None = Field(default=None, max_length=2000)
+    target_vehicle_id: int | None = None
+    new_daily_km_limit: int | None = Field(default=None, ge=1, le=5000)
+    rollover_km_override: int | None = Field(default=None, ge=-1000000, le=1000000)
+    notes: str | None = Field(default=None, max_length=1000)
+
+    @field_validator(
+        "swap_date",
+        "old_final_odometer",
+        "new_name",
+        "new_make",
+        "new_model",
+        "new_plate",
+        "new_start_odometer",
+        "new_insurance_expiry",
+        "new_inspection_expiry",
+        "new_budget_id",
+        "new_notes",
+        "target_vehicle_id",
+        "new_daily_km_limit",
+        "rollover_km_override",
+        "notes",
+        mode="before",
+    )
+    @classmethod
+    def _empty_replace_to_none(cls, v: Any) -> Any:
         if isinstance(v, str) and not v.strip():
             return None
         return v
@@ -144,6 +210,9 @@ class TripStartIn(BaseModel):
     start_photo_id: int | None = None
     budget_id: int | None = None
     notes: str | None = Field(default=None, max_length=2000)
+    convoy_id: int | None = None
+    create_convoy: bool = False
+    convoy_name: str | None = Field(default=None, max_length=150)
 
 
 class TripDriverUpdateIn(BaseModel):
@@ -158,6 +227,7 @@ class TripStopIn(BaseModel):
     photo_id: int | None = None
     budget_id: int | None = None
     notes: str | None = Field(default=None, max_length=2000)
+    convoy_id: int | None = None
 
 
 class TripEndIn(BaseModel):
@@ -177,6 +247,31 @@ class RetroactiveSegmentIn(BaseModel):
     end_odometer: int = Field(ge=0)
     passenger_ids: list[int] = Field(default_factory=list)
     budget_id: int | None = None
+    convoy_id: int | None = None
+    notes: str | None = Field(default=None, max_length=2000)
+
+
+class ConvoyCarStartIn(BaseModel):
+    vehicle_id: int
+    driver_id: int
+    start_odometer: int = Field(ge=0)
+    passenger_ids: list[int] = Field(default_factory=list)
+    start_photo_id: int | None = None
+    budget_id: int | None = None
+
+
+class ConvoyStartIn(BaseModel):
+    name: str | None = Field(default=None, max_length=150)
+    origin: str = Field(default="Sede", min_length=1, max_length=200)
+    destination: str = Field(min_length=1, max_length=200)
+    notes: str | None = Field(default=None, max_length=2000)
+    cars: list[ConvoyCarStartIn] = Field(min_length=2)
+
+
+class ConvoyLinkIn(BaseModel):
+    segment_ids: list[int] = Field(min_length=1)
+    convoy_id: int | None = None
+    name: str | None = Field(default=None, max_length=150)
     notes: str | None = Field(default=None, max_length=2000)
 
 

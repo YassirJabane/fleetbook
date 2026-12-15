@@ -270,6 +270,36 @@ def get_dashboard(
                 }
             )
 
+    for veh_item in vehicles:
+        rk = veh_item.get("rental_km")
+        if rk and rk.get("status") in ("WARNING", "EXCEEDED"):
+            rollover_val = rk.get("rollover_km", 0) or 0
+            rollover_note = (
+                f" (incluso rollover {'+' if rollover_val > 0 else ''}{rollover_val} km)"
+                if rollover_val != 0
+                else ""
+            )
+            if rk["status"] == "EXCEEDED":
+                alerts.append(
+                    {
+                        "kind": "RENTAL_KM_ALERT",
+                        "severity": "CRITICAL",
+                        "title": f"Soglia km rent superata su {veh_item['name']} (+{rk['excess_km']} km)",
+                        "detail": f"Percorsi {rk['driven_km']} km su {rk['allowed_km']} km consentiti{rollover_note}.",
+                        "entity_id": veh_item["id"],
+                    }
+                )
+            else:
+                alerts.append(
+                    {
+                        "kind": "RENTAL_KM_ALERT",
+                        "severity": "WARNING",
+                        "title": f"Soglia km rent al {rk['usage_pct']}% su {veh_item['name']}",
+                        "detail": f"Restano {rk['remaining_km']} km su {rk['allowed_km']} km consentiti{rollover_note}.",
+                        "entity_id": veh_item["id"],
+                    }
+                )
+
     global_summary = None
     if current_user.role == UserRole.ADMIN:
         group = accounting_engine.get_group_balance_summary(db, budget_id=budget_id)

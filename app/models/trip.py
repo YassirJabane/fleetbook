@@ -22,6 +22,23 @@ from app.database import Base
 from app.models.enums import AnomalyStatus, CostStatus, SegmentStatus, TripStatus, TripType
 
 
+class Convoy(Base):
+    __tablename__ = "convoys"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(150), nullable=False)
+    destination: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    segments: Mapped[list["TripSegment"]] = relationship(back_populates="convoy")
+
+
 class Trip(Base):
     __tablename__ = "trips"
     __table_args__ = (
@@ -134,6 +151,9 @@ class TripSegment(Base):
         index=True,
     )
     is_unattributed_gap: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    convoy_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("convoys.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     refuel_cycle_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("refuel_cycles.id", ondelete="SET NULL"), nullable=True, index=True
     )
@@ -153,6 +173,7 @@ class TripSegment(Base):
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     trip: Mapped["Trip"] = relationship(back_populates="segments")
+    convoy: Mapped["Convoy | None"] = relationship(back_populates="segments")
     passengers: Mapped[list["TripPassenger"]] = relationship(
         back_populates="segment", cascade="all, delete-orphan"
     )

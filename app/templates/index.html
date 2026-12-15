@@ -272,6 +272,7 @@
                       Segmento #<span x-text="seg.segment_index"></span>:
                       <strong x-text="seg.origin"></strong> → <strong x-text="seg.destination"></strong>
                       • <span class="badge badge-neutral" x-text="tripTypeLabel(seg.trip_type)"></span>
+                      <span class="badge badge-convoy" x-show="seg.convoy_id" x-text="`Convoglio: ${seg.convoy_name}${seg.convoy_participants_count ? ' (' + seg.convoy_participants_count + ' pers.)' : ''}`"></span>
                       • Km iniziali: <strong class="tabular" x-text="seg.start_odometer"></strong>
                       <span x-show="seg.passenger_names.length || seg.driver_name"> • A bordo: <span x-text="formatSegmentOccupants(seg)"></span></span>
                     </div>
@@ -288,6 +289,7 @@
               <template x-if="isAdmin">
                 <button type="button" class="btn btn-sm" @click="openVehicleModal()">+ Aggiungi veicolo</button>
               </template>
+              <button type="button" class="btn btn-sm" x-show="availableVehicles().length >= 2" @click="openStartConvoyModal()"><span x-html="icon('users', 14)"></span><span>+ Convoglio</span></button>
               <button type="button" class="btn btn-sm" @click="openRetroTripModal()">+ Viaggio a posteriori</button>
             </div>
           </div>
@@ -313,6 +315,7 @@
                       <span class="badge badge-info" x-show="vehicleGroupLabel(v)" x-text="vehicleGroupLabel(v)"></span>
                       <span class="badge badge-neutral" x-show="!vehicleGroupLabel(v) && activeBudget">Non assegnato</span>
                       <span class="badge tabular" x-show="v.rental_km" :class="v.rental_km ? rentalChipBadge(v.rental_km).cls : ''" :title="v.rental_km ? rentalChipBadge(v.rental_km).title : ''" x-text="v.rental_km ? rentalChipBadge(v.rental_km).text : ''"></span>
+                      <span class="badge tabular" x-show="rentalRolloverChip(v.rental_km)" :class="rentalRolloverChip(v.rental_km) ? rentalRolloverChip(v.rental_km).cls : ''" :title="rentalRolloverChip(v.rental_km) ? rentalRolloverChip(v.rental_km).title : ''" x-text="rentalRolloverChip(v.rental_km) ? rentalRolloverChip(v.rental_km).text : ''"></span>
                     </div>
                     <div class="card-sub" x-text="`${v.make} ${v.model}`"></div>
                   </div>
@@ -479,6 +482,8 @@
                     <span class="badge badge-info" x-show="vehicleGroupLabel(v)" x-text="vehicleGroupLabel(v)"></span>
                     <span class="badge badge-neutral" x-show="!vehicleGroupLabel(v)">Condiviso (nessun gruppo)</span>
                     <span class="badge tabular" x-show="v.rental_km" :class="v.rental_km ? rentalChipBadge(v.rental_km).cls : ''" :title="v.rental_km ? rentalChipBadge(v.rental_km).title : ''" x-text="v.rental_km ? rentalChipBadge(v.rental_km).text : ''"></span>
+                    <span class="badge tabular" x-show="rentalRolloverChip(v.rental_km)" :class="rentalRolloverChip(v.rental_km) ? rentalRolloverChip(v.rental_km).cls : ''" :title="rentalRolloverChip(v.rental_km) ? rentalRolloverChip(v.rental_km).title : ''" x-text="rentalRolloverChip(v.rental_km) ? rentalRolloverChip(v.rental_km).text : ''"></span>
+                    <span class="badge badge-neutral" x-show="v.rental_km && v.rental_km.is_closed">Rent chiuso</span>
                   </div>
                   <div class="card-sub" x-text="`${v.make} ${v.model}`"></div>
                 </div>
@@ -491,9 +496,11 @@
                 <div>Chilometraggio attuale: <strong class="tabular" x-text="v.current_odometer.toLocaleString('it-IT') + ' km'"></strong></div>
                 <template x-if="v.rental_km">
                   <div class="tabular">
-                    Contratto rent: dal <strong x-text="fmtShortIsoDate(v.rental_km.rental_start_date)"></strong> •
+                    Contratto rent: dal <strong x-text="fmtShortIsoDate(v.rental_km.rental_start_date)"></strong>
+                    <span x-show="v.rental_km.rental_end_date"> al <strong x-text="fmtShortIsoDate(v.rental_km.rental_end_date)"></strong></span> •
                     <strong x-text="`${Number(v.rental_km.daily_km_limit).toLocaleString('it-IT')} km/g`"></strong> •
                     percorsi <strong x-text="`${Number(v.rental_km.driven_km).toLocaleString('it-IT')} / ${Number(v.rental_km.allowed_km).toLocaleString('it-IT')} km`"></strong>
+                    <span x-show="v.rental_km.replaces_vehicle_name"> • Sostituisce <strong x-text="v.rental_km.replaces_vehicle_name"></strong></span>
                   </div>
                 </template>
                 <div>Assicurazione: <strong x-text="v.insurance_expiry || 'Non impostata'"></strong></div>
@@ -522,6 +529,7 @@
                   <div class="flex gap-2 wrap">
                     <button type="button" class="btn btn-sm btn-warning" x-show="v.current_odometer === 0 && !v.last_trip" @click="openVehicleModal(v)">Imposta km iniziali</button>
                     <button type="button" class="btn btn-sm" @click="openVehicleModal(v)">Modifica</button>
+                    <button type="button" class="btn btn-sm" :disabled="v.status === 'IN_USE'" @click="openReplaceVehicleModal(v)" title="Sostituisci auto mid-rent trasferendo i km in rollover"><span x-html="icon('swap', 13)"></span><span>Sostituisci auto</span></button>
                     <button type="button" class="btn btn-sm btn-danger-soft" :disabled="busyActionKey !== null" @click="deleteOrArchiveVehicle(v)"><span x-html="icon('trash', 13)"></span><span>Rimuovi</span></button>
                   </div>
                 </template>
@@ -540,9 +548,23 @@
           <h2 class="section-title">Registro Viaggi</h2>
           <div class="flex gap-2 wrap">
             <button type="button" class="btn btn-sm" x-show="tripFilters.vehicle_id || tripFilters.status || tripFilters.trip_type || tripFilters.driver_id || tripFilters.date_from || tripFilters.date_to || tripFilters.search" @click="resetTripFilters()">Reset filtri</button>
+            <button type="button" class="btn btn-sm" :class="{'btn-primary': convoyLinkMode}" @click="toggleConvoyLinkMode()"><span x-html="icon('link', 13)"></span><span x-text="convoyLinkMode ? 'Esci selezione' : 'Unisci in Convoglio'"></span></button>
+            <button type="button" class="btn btn-sm" x-show="availableVehicles().length >= 2" @click="openStartConvoyModal()"><span x-html="icon('users', 14)"></span><span>+ Convoglio</span></button>
             <button type="button" class="btn btn-primary btn-sm" @click="openRetroTripModal()">+ Viaggio a posteriori</button>
           </div>
         </div>
+        <template x-if="convoyLinkMode">
+          <div class="convoy-select-bar mb-3">
+            <div class="text-sm">
+              <strong>Modalità Unisci Convoglio:</strong> seleziona le tratte <strong>Svago</strong> delle auto che hanno viaggiato insieme
+              (<span class="tabular" x-text="selectedConvoySegmentIds.length"></span> selezionate).
+            </div>
+            <div class="flex gap-2 wrap">
+              <button type="button" class="btn btn-sm btn-primary" :disabled="selectedConvoySegmentIds.length === 0" @click="openLinkConvoyModal()">Crea / Unisci Convoglio</button>
+              <button type="button" class="btn btn-sm" @click="toggleConvoyLinkMode()">Annulla</button>
+            </div>
+          </div>
+        </template>
         <template x-if="isAdmin && anomalies.length > 0">
           <div class="card card-warning mb-4">
             <div class="card-header">
@@ -703,8 +725,21 @@
                   <tbody>
                     <template x-for="seg in t.segments" :key="seg.id">
                       <tr>
-                        <td class="tabular" x-text="'#' + seg.segment_index"></td>
-                        <td><span class="badge" :class="seg.trip_type==='WORK' ? 'badge-info' : (seg.trip_type==='PERSONAL' ? 'badge-success' : 'badge-warning')" x-text="tripTypeLabel(seg.trip_type)"></span></td>
+                        <td class="tabular">
+                          <div class="flex items-center gap-2">
+                            <input type="checkbox" aria-label="Seleziona tratta per convoglio" x-show="convoyLinkMode && seg.trip_type==='PERSONAL' && seg.status!=='CANCELLED' && !seg.is_unattributed_gap && !t.is_placeholder" :checked="selectedConvoySegmentIds.includes(seg.id)" @change="toggleConvoySegment(seg.id)" />
+                            <span x-text="'#' + seg.segment_index"></span>
+                          </div>
+                        </td>
+                        <td>
+                          <div class="flex items-center gap-1 wrap">
+                            <span class="badge" :class="seg.trip_type==='WORK' ? 'badge-info' : (seg.trip_type==='PERSONAL' ? 'badge-success' : 'badge-warning')" x-text="tripTypeLabel(seg.trip_type)"></span>
+                            <template x-if="seg.convoy_id">
+                              <span class="badge badge-convoy" :title="`Partecipanti convoglio: ${(seg.convoy_participant_names || []).join(', ')}`" x-text="`Convoglio: ${seg.convoy_name}${seg.convoy_participants_count ? ' (1/' + seg.convoy_participants_count + ')' : ''}`"></span>
+                            </template>
+                            <button type="button" class="btn btn-xs" x-show="seg.convoy_id && t.status!=='CANCELLED'" :disabled="busyActionKey !== null" @click="unlinkSegmentFromConvoy(seg.convoy_id, seg.id)" title="Scollega questa tratta dal convoglio">Scollega</button>
+                          </div>
+                        </td>
                         <td x-text="`${seg.origin} → ${seg.destination}`"></td>
                         <td x-text="formatSegmentOccupants(seg)"></td>
                         <td class="num" x-text="seg.distance_km !== null ? seg.distance_km + ' km' : '-'"></td>
@@ -730,8 +765,10 @@
                   <div class="ios-list-item">
                     <div class="ios-list-top">
                       <div class="flex items-center gap-2 wrap min-w-0">
+                        <input type="checkbox" aria-label="Seleziona tratta per convoglio" x-show="convoyLinkMode && seg.trip_type==='PERSONAL' && seg.status!=='CANCELLED' && !seg.is_unattributed_gap && !t.is_placeholder" :checked="selectedConvoySegmentIds.includes(seg.id)" @change="toggleConvoySegment(seg.id)" />
                         <span class="badge badge-neutral tabular" x-text="'#' + seg.segment_index"></span>
                         <span class="badge" :class="seg.trip_type==='WORK' ? 'badge-info' : (seg.trip_type==='PERSONAL' ? 'badge-success' : 'badge-warning')" x-text="tripTypeLabel(seg.trip_type)"></span>
+                        <span class="badge badge-convoy" x-show="seg.convoy_id" x-text="`Convoglio: ${seg.convoy_name}${seg.convoy_participants_count ? ' (1/' + seg.convoy_participants_count + ')' : ''}`"></span>
                         <span class="ios-list-title" x-text="`${seg.origin} → ${seg.destination}`"></span>
                       </div>
                       <span class="ios-list-meta tabular" x-text="seg.distance_km !== null ? seg.distance_km + ' km' : '-'"></span>
@@ -742,7 +779,8 @@
                       <strong class="tabular" x-show="seg.total_cost !== null || seg.estimated_cost !== null" x-text="seg.total_cost !== null ? fmtEur(seg.total_cost) : '~' + fmtEur(seg.estimated_cost)"></strong>
                       <span class="text-xs text-muted tabular" x-show="segmentPerPersonCost(seg) !== null" x-text="`(${fmtEur(segmentPerPersonCost(seg))}/pers.)`"></span>
                     </div>
-                    <div class="ios-list-actions" x-show="seg.start_photo_id || seg.end_photo_id">
+                    <div class="ios-list-actions" x-show="seg.start_photo_id || seg.end_photo_id || (seg.convoy_id && t.status!=='CANCELLED')">
+                      <button type="button" class="btn btn-xs" x-show="seg.convoy_id && t.status!=='CANCELLED'" :disabled="busyActionKey !== null" @click="unlinkSegmentFromConvoy(seg.convoy_id, seg.id)">Scollega convoglio</button>
                       <button type="button" class="btn btn-xs" x-show="seg.start_photo_id" @click="viewPhoto(seg.start_photo_id, `Viaggio #${t.id} Seg. #${seg.segment_index} Inizio`)">Foto inizio</button>
                       <button type="button" class="btn btn-xs" x-show="seg.end_photo_id" @click="viewPhoto(seg.end_photo_id, `Viaggio #${t.id} Seg. #${seg.segment_index} Tappa/Fine`)">Foto fine</button>
                     </div>
@@ -2218,6 +2256,27 @@
                   <button type="button" role="radio" class="trip-type-opt" :class="{active: startForm.trip_type==='PERSONAL'}" :aria-checked="startForm.trip_type==='PERSONAL'" @click="startForm.trip_type='PERSONAL'">Svago</button>
                 </div>
               </div>
+              <div class="field field-full" x-show="startForm.trip_type==='PERSONAL'">
+                <label class="label">Modalità Convoglio (2+ auto insieme, divisione equa tra tutti)</label>
+                <div class="flex gap-2 wrap">
+                  <button type="button" class="btn btn-sm" :class="{'btn-primary': startForm.convoy_mode==='none'}" @click="startForm.convoy_mode='none'">Auto singola</button>
+                  <button type="button" class="btn btn-sm" :class="{'btn-primary': startForm.convoy_mode==='new'}" @click="startForm.convoy_mode='new'">+ Crea nuovo convoglio</button>
+                  <button type="button" class="btn btn-sm" x-show="activeConvoys().length > 0" :class="{'btn-primary': startForm.convoy_mode==='join'}" @click="startForm.convoy_mode='join'; if(!startForm.convoy_id && activeConvoys().length){ startForm.convoy_id = String(activeConvoys()[0].id); onStartConvoyIdChange(); }">Aggancia a convoglio attivo (<span x-text="activeConvoys().length"></span>)</button>
+                </div>
+                <div class="mt-2" x-show="startForm.convoy_mode==='new'">
+                  <input class="input" type="text" maxlength="150" placeholder="Nome convoglio (opz., es. Gita Cape Point)" x-model="startForm.convoy_name" />
+                  <div class="hint mt-1">Le altre auto potranno agganciarsi avviando il proprio viaggio e scegliendo questo convoglio.</div>
+                </div>
+                <div class="mt-2" x-show="startForm.convoy_mode==='join'">
+                  <select class="select" x-model="startForm.convoy_id" @change="onStartConvoyIdChange()">
+                    <option value="">Seleziona convoglio attivo...</option>
+                    <template x-for="c in activeConvoys()" :key="c.id">
+                      <option :value="String(c.id)" x-text="`${c.name} (${c.vehicles_count} auto, ${c.participants_count} pers. — ${c.destination || '-'})`"></option>
+                    </template>
+                  </select>
+                  <div class="alert alert-warning alert-compact mt-2" x-show="startConvoyDuplicateWarning()" x-text="startConvoyDuplicateWarning()"></div>
+                </div>
+              </div>
               <div class="field">
                 <label class="label">Partenza</label>
                 <input class="input" type="text" required x-model="startForm.origin" />
@@ -2307,6 +2366,13 @@
                   <button type="button" role="radio" class="trip-type-opt" :class="{active: stopForm.next_trip_type==='WORK'}" :aria-checked="stopForm.next_trip_type==='WORK'" @click="stopForm.next_trip_type='WORK'">Lavoro</button>
                   <button type="button" role="radio" class="trip-type-opt" :class="{active: stopForm.next_trip_type==='PERSONAL'}" :aria-checked="stopForm.next_trip_type==='PERSONAL'" @click="stopForm.next_trip_type='PERSONAL'">Svago</button>
                 </div>
+              </div>
+              <div class="field field-full" x-show="stopForm.current_convoy_id && stopForm.next_trip_type==='PERSONAL'">
+                <label class="check-row">
+                  <input type="checkbox" x-model="stopForm.keep_convoy" />
+                  <span>Mantieni questa tratta nel convoglio <strong x-text="stopForm.current_convoy_name || ('#' + stopForm.current_convoy_id)"></strong></span>
+                </label>
+                <div class="hint">Deseleziona se dalla prossima tappa le auto si separano.</div>
               </div>
               <div class="field field-full">
                 <label class="label">Prossima destinazione</label>
@@ -3174,11 +3240,28 @@
               <div class="field"><label class="label">Scadenza Assicurazione</label><input class="input" type="date" x-model="vehicleForm.insurance_expiry" /></div>
               <div class="field"><label class="label">Scadenza Revisione</label><input class="input" type="date" x-model="vehicleForm.inspection_expiry" /></div>
               <div class="field"><label class="label">Data inizio rent (opz.)</label><input class="input" type="date" x-model="vehicleForm.rental_start_date" /></div>
+              <div class="field"><label class="label">Data fine rent / riconsegna (opz.)</label><input class="input" type="date" x-model="vehicleForm.rental_end_date" /></div>
               <div class="field"><label class="label">Km giornalieri contratto (opz.)</label><input class="input" type="number" min="1" max="5000" placeholder="es. 100" x-model="vehicleForm.rental_daily_km_limit" /></div>
-              <div class="field field-full">
+              <div class="field">
                 <label class="label">Km iniziali noleggio (opz.)</label>
                 <input class="input" type="number" min="0" placeholder="Auto dal 1° viaggio" x-model="vehicleForm.rental_start_odometer" />
-                <div class="hint">Se lasciato vuoto, i km iniziali vengono presi automaticamente dal primo viaggio dalla data di inizio rent.</div>
+              </div>
+              <div class="field">
+                <label class="label">Auto precedente sostituita (link rollover)</label>
+                <select class="select" x-model="vehicleForm.replaces_vehicle_id" x-effect="allVehiclesHistory.length; vehicleForm.replaces_vehicle_id; $nextTick(() => { $el.value = String(vehicleForm.replaces_vehicle_id || ''); })">
+                  <option value="">Nessuna (nuovo contratto)</option>
+                  <template x-for="ov in allVehiclesHistory.filter(x => Number(x.id) !== Number(vehicleForm.id))" :key="ov.id">
+                    <option :value="String(ov.id)" x-text="`${ov.name} (${ov.plate})${ov.is_active ? '' : ' [Archiviato]'}`"></option>
+                  </template>
+                </select>
+              </div>
+              <div class="field">
+                <label class="label">Rollover km manuale / override (opz.)</label>
+                <input class="input" type="number" placeholder="Auto da auto precedente" x-model="vehicleForm.rental_rollover_km_override" />
+                <div class="hint">Positivo = km extra (+), negativo = eccedenza ereditata (-).</div>
+              </div>
+              <div class="field field-full">
+                <div class="hint">Se i km iniziali sono vuoti, vengono presi automaticamente dal primo viaggio dalla data di inizio rent.</div>
               </div>
               <div class="field field-full" x-show="budgets.length > 0">
                 <label class="label">Account Gruppo proprietario (opzionale)</label>
@@ -3203,6 +3286,7 @@
               <div class="flex gap-2 wrap">
                 <button type="button" class="btn btn-sm" @click="const vid = String(selectedVehicleDetail.id); closeModal(); tripFilters.vehicle_id = vid; switchTab('trips')">Storico viaggi</button>
                 <button type="button" class="btn btn-sm" @click="const vid = String(selectedVehicleDetail.id); closeModal(); refuelFilters.vehicle_id = vid; switchTab('refuels')">Rifornimenti</button>
+                <button type="button" class="btn btn-sm" x-show="isAdmin && selectedVehicleDetail.is_active" :disabled="selectedVehicleDetail.status === 'IN_USE'" @click="const vObj = selectedVehicleDetail; closeModal(); openReplaceVehicleModal(vObj)"><span x-html="icon('swap', 13)"></span><span>Sostituisci auto</span></button>
                 <button type="button" class="btn btn-sm btn-primary" x-show="isAdmin" @click="openVehicleDocModal(selectedVehicleDetail.id)">+ Documento</button>
                 <button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button>
               </div>
@@ -3232,14 +3316,44 @@
                   <span class="badge tabular" :class="rentalChipBadge(selectedVehicleDetail.rental_km).cls" x-text="rentalChipBadge(selectedVehicleDetail.rental_km).text"></span>
                 </div>
                 <div class="tabular text-muted">
-                  Inizio rent: <strong x-text="fmtShortIsoDate(selectedVehicleDetail.rental_km.rental_start_date)"></strong> •
+                  Inizio rent: <strong x-text="fmtShortIsoDate(selectedVehicleDetail.rental_km.rental_start_date)"></strong>
+                  <span x-show="selectedVehicleDetail.rental_km.rental_end_date"> • Fine rent: <strong x-text="fmtShortIsoDate(selectedVehicleDetail.rental_km.rental_end_date)"></strong></span> •
                   Soglia: <strong x-text="`${Number(selectedVehicleDetail.rental_km.daily_km_limit).toLocaleString('it-IT')} km/giorno`"></strong> •
-                  Giorni trascorsi: <strong x-text="selectedVehicleDetail.rental_km.elapsed_days"></strong>
+                  Giorni conteggiati: <strong x-text="selectedVehicleDetail.rental_km.elapsed_days"></strong>
                 </div>
                 <div class="tabular text-muted">
                   Km iniziali (<span x-text="selectedVehicleDetail.rental_km.start_odometer_auto ? 'auto' : 'manuali'"></span>): <strong x-text="Number(selectedVehicleDetail.rental_km.start_odometer).toLocaleString('it-IT') + ' km'"></strong> •
                   Percorsi / Max consentiti: <strong x-text="`${Number(selectedVehicleDetail.rental_km.driven_km).toLocaleString('it-IT')} / ${Number(selectedVehicleDetail.rental_km.allowed_km).toLocaleString('it-IT')} km`"></strong>
                 </div>
+                <div class="tabular text-muted" x-show="selectedVehicleDetail.rental_km.rollover_km !== 0 || selectedVehicleDetail.rental_km.replaces_vehicle_name">
+                  Rollover ereditato:
+                  <strong x-text="`${selectedVehicleDetail.rental_km.rollover_km >= 0 ? '+' : ''}${Number(selectedVehicleDetail.rental_km.rollover_km).toLocaleString('it-IT')} km`"></strong>
+                  <span x-show="selectedVehicleDetail.rental_km.replaces_vehicle_name"> (da <strong x-text="`${selectedVehicleDetail.rental_km.replaces_vehicle_name} (${selectedVehicleDetail.rental_km.replaces_vehicle_plate})`"></strong>)</span>
+                  <span x-show="selectedVehicleDetail.rental_km.rollover_source === 'manual'"> • override manuale</span>
+                </div>
+                <div class="tabular text-muted" x-show="selectedVehicleDetail.rental_km.replaced_by_vehicle_name">
+                  Sostituita da: <strong x-text="`${selectedVehicleDetail.rental_km.replaced_by_vehicle_name} (${selectedVehicleDetail.rental_km.replaced_by_vehicle_plate})`"></strong>
+                </div>
+                <template x-if="selectedVehicleDetail.rental_km.chain && selectedVehicleDetail.rental_km.chain.length > 1">
+                  <div class="divider-top mt-2 pt-2 stack-sm">
+                    <div class="flex items-center justify-between wrap gap-2">
+                      <strong class="text-xs">Catena Sostituzioni Contratto (<span x-text="selectedVehicleDetail.rental_km.chain.length"></span> auto)</strong>
+                      <span class="text-xs text-muted tabular" x-text="`Totale catena: ${Number(selectedVehicleDetail.rental_km.chain_total_driven_km).toLocaleString('it-IT')} / ${Number(selectedVehicleDetail.rental_km.chain_total_allowed_km).toLocaleString('it-IT')} km`"></span>
+                    </div>
+                    <template x-for="ch in selectedVehicleDetail.rental_km.chain" :key="ch.vehicle_id">
+                      <div class="flex items-center justify-between wrap gap-2 text-xs text-muted tabular">
+                        <span>
+                          <strong x-text="ch.vehicle_name"></strong> (<span x-text="ch.vehicle_plate"></span>)
+                          • <span x-text="fmtShortIsoDate(ch.rental_start_date)"></span> → <span x-text="ch.rental_end_date ? fmtShortIsoDate(ch.rental_end_date) : 'Attiva'"></span>
+                        </span>
+                        <span>
+                          <strong x-text="`${Number(ch.driven_km).toLocaleString('it-IT')} km`"></strong>
+                          (<span x-text="`${ch.net_delta_km >= 0 ? '+' : ''}${Number(ch.net_delta_km).toLocaleString('it-IT')} km`"></span>)
+                        </span>
+                      </div>
+                    </template>
+                  </div>
+                </template>
               </div>
             </template>
             <h4 class="modal-section-title">Documenti Allegati</h4>
@@ -3371,6 +3485,227 @@
           </div>
         </template>
 
+        <!-- Modale Avvio Convoglio Multi-Auto -->
+        <template x-if="modal==='startConvoy'">
+          <form @submit.prevent="submitStartConvoy()">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">Avvia Convoglio (2+ Auto)</h3>
+                <div class="card-sub">Il costo carburante di tutte le auto viene sommato e diviso equamente tra tutti i partecipanti</div>
+              </div>
+              <button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label class="label">Nome convoglio (opz.)</label>
+                <input class="input" type="text" maxlength="150" placeholder="Es. Gita Cape Point" x-model="convoyStartForm.name" />
+              </div>
+              <div class="field">
+                <label class="label">Partenza</label>
+                <input class="input" type="text" required x-model="convoyStartForm.origin" />
+              </div>
+              <div class="field field-full">
+                <label class="label">Destinazione comune</label>
+                <input class="input" type="text" required placeholder="Es. Cape Point / Spiaggia / Centro" x-model="convoyStartForm.destination" />
+              </div>
+              <div class="field field-full">
+                <div class="flex items-center justify-between wrap gap-2 mb-2">
+                  <label class="label mb-0">Veicoli nel Convoglio (<span x-text="convoyStartForm.cars.length"></span>)</label>
+                  <button type="button" class="btn btn-xs" @click="addConvoyCarRow()">+ Aggiungi auto</button>
+                </div>
+                <div class="stack-sm">
+                  <template x-for="(car, cidx) in convoyStartForm.cars" :key="cidx">
+                    <div class="convoy-car-box stack-sm">
+                      <div class="flex items-center justify-between gap-2">
+                        <strong class="text-sm" x-text="`Auto #${cidx + 1}`"></strong>
+                        <button type="button" class="btn btn-xs btn-danger-soft" x-show="convoyStartForm.cars.length > 2" @click="removeConvoyCarRow(cidx)">Rimuovi</button>
+                      </div>
+                      <div class="form-grid">
+                        <div class="field">
+                          <label class="label label-xs">Veicolo</label>
+                          <select class="select select-sm" required x-model="car.vehicle_id" @change="onConvoyCarVehicleChange(cidx)">
+                            <template x-for="v in availableVehicles()" :key="v.id">
+                              <option :value="String(v.id)" x-text="`${v.name} (${v.plate})`"></option>
+                            </template>
+                          </select>
+                        </div>
+                        <div class="field">
+                          <label class="label label-xs">Km iniziali</label>
+                          <input class="input input-sm" type="number" min="0" required x-model="car.start_odometer" />
+                        </div>
+                        <div class="field field-full">
+                          <label class="label label-xs">Guidatore</label>
+                          <select class="select select-sm" :class="selectUserGroupClass(car.driver_id)" required x-model="car.driver_id" @change="onConvoyCarDriverChange(cidx)">
+                            <option value="">Seleziona chi guida</option>
+                            <template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="String(u.id)" x-text="userOptionLabel(u)"></option></template>
+                          </select>
+                        </div>
+                        <div class="field field-full">
+                          <label class="label label-xs">Passeggeri a bordo</label>
+                          <div class="flex gap-2 wrap">
+                            <template x-for="u in sortedPassengersFor(car.driver_id)" :key="u.id">
+                              <button type="button" class="pax-chip" :class="{selected: car.passenger_ids.includes(u.id), 'pax-chip-other': userGroupRelation(u) === 'other'}" @click="togglePax(car.passenger_ids, u.id)" x-text="u.full_name"></button>
+                            </template>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </template>
+                </div>
+              </div>
+              <div class="field field-full">
+                <div class="alert alert-compact" :class="(convoyStartPreview().dupUsers.length || convoyStartPreview().dupVehicles) ? 'alert-warning' : 'alert-info'">
+                  <div class="text-sm">
+                    <span x-show="!convoyStartPreview().dupUsers.length && !convoyStartPreview().dupVehicles">
+                      Partecipanti unici nel convoglio: <strong class="tabular" x-text="convoyStartPreview().totalPeople"></strong>
+                      • Ripartizione equa: <strong x-text="convoyStartPreview().shareLabel"></strong>
+                    </span>
+                    <span x-show="convoyStartPreview().dupVehicles">Attenzione: la stessa auto è selezionata più volte.</span>
+                    <span x-show="convoyStartPreview().dupUsers.length > 0" x-text="`Attenzione: ${convoyStartPreview().dupUsers.join(', ')} su più auto contemporaneamente.`"></span>
+                  </div>
+                </div>
+              </div>
+              <div class="field field-full">
+                <label class="label">Note (opz.)</label>
+                <input class="input" type="text" x-model="convoyStartForm.notes" />
+              </div>
+              <div class="field field-full">
+                <button class="btn btn-primary btn-block" :disabled="submitting" type="submit" x-text="submitting ? 'Avvio convoglio...' : 'Avvia Tutte le Auto in Convoglio'"></button>
+              </div>
+            </div>
+          </form>
+        </template>
+
+        <!-- Modale Unisci Tratte in Convoglio -->
+        <template x-if="modal==='linkConvoy'">
+          <form @submit.prevent="submitLinkConvoy()">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">Unisci Tratte in Convoglio</h3>
+                <div class="card-sub"><span x-text="convoyLinkForm.segment_ids.length"></span> tratte Svago selezionate</div>
+              </div>
+              <button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button>
+            </div>
+            <div class="form-grid">
+              <div class="field field-full" x-show="convoys.length > 0">
+                <label class="label">Convoglio di destinazione</label>
+                <select class="select" x-model="convoyLinkForm.convoy_id">
+                  <option value="">Crea un nuovo convoglio</option>
+                  <template x-for="c in convoys" :key="c.id">
+                    <option :value="String(c.id)" x-text="`Aggancia a: ${c.name} (${c.vehicles_count} auto, ${c.participants_count} pers.)`"></option>
+                  </template>
+                </select>
+              </div>
+              <div class="field field-full" x-show="!convoyLinkForm.convoy_id">
+                <label class="label">Nome nuovo convoglio (opz.)</label>
+                <input class="input" type="text" maxlength="150" placeholder="Auto dalla destinazione della prima tratta" x-model="convoyLinkForm.name" />
+              </div>
+              <div class="field field-full">
+                <label class="label">Note (opz.)</label>
+                <input class="input" type="text" x-model="convoyLinkForm.notes" />
+              </div>
+              <div class="field field-full">
+                <div class="hint">Tutti i costi consolidati e i cicli carburante delle auto coinvolte verranno ricalcolati automaticamente dividendo equamente tra tutti i partecipanti unici del convoglio.</div>
+              </div>
+              <div class="field field-full">
+                <button class="btn btn-primary btn-block" :disabled="submitting" type="submit" x-text="submitting ? 'Salvataggio...' : 'Conferma Convoglio'"></button>
+              </div>
+            </div>
+          </form>
+        </template>
+
+        <!-- Modale Sostituzione Auto Mid-Rent -->
+        <template x-if="modal==='replaceVehicle'">
+          <form @submit.prevent="submitReplaceVehicle()">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">Sostituisci Auto Mid-Rent</h3>
+                <div class="card-sub" x-text="`Auto uscente: ${replaceForm.old_vehicle_name} (${replaceForm.old_vehicle_plate})`"></div>
+              </div>
+              <button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button>
+            </div>
+            <div class="form-grid">
+              <template x-if="replaceForm.old_has_open_fuel_cycle">
+                <div class="field field-full alert alert-warning alert-compact">
+                  <div class="flex items-center justify-between wrap gap-2 w-full">
+                    <div>
+                      <strong>Ciclo carburante aperto su <span x-text="replaceForm.old_vehicle_name"></span>!</strong>
+                      <span x-show="replaceForm.old_open_cycle_km !== null" x-text="` (${replaceForm.old_open_cycle_km} km dall'ultimo pieno).`"></span>
+                      Ricordati di registrare l'eventuale pieno di riconsegna prima o dopo la sostituzione.
+                    </div>
+                    <button type="button" class="btn btn-xs btn-warning" @click="const ov = (allVehicles || []).find(x => Number(x.id) === Number(replaceForm.old_vehicle_id)); closeModal(); if (ov) openRefuelModal(ov);">Registra pieno</button>
+                  </div>
+                </div>
+              </template>
+              <template x-if="replaceRolloverPreview().hasContract">
+                <div class="field field-full alert alert-compact" :class="replaceRolloverPreview().rollover >= 0 ? 'alert-info' : 'alert-warning'">
+                  <div class="tabular">
+                    Rollover calcolato al <strong x-text="fmtShortIsoDate(replaceForm.swap_date)"></strong>:
+                    <strong x-text="`${replaceRolloverPreview().rollover >= 0 ? '+' : ''}${replaceRolloverPreview().rollover.toLocaleString('it-IT')} km`"></strong>
+                    (<span x-text="`${replaceRolloverPreview().driven.toLocaleString('it-IT')} km percorsi su ${replaceRolloverPreview().allowed.toLocaleString('it-IT')} km consentiti`"></span>)
+                  </div>
+                </div>
+              </template>
+              <div class="field">
+                <label class="label">Data cambio auto</label>
+                <input class="input" type="date" required x-model="replaceForm.swap_date" />
+              </div>
+              <div class="field">
+                <label class="label">Km finali auto uscente</label>
+                <input class="input" type="number" :min="replaceForm.old_current_odometer" required x-model="replaceForm.old_final_odometer" />
+              </div>
+              <div class="field field-full">
+                <label class="check-row">
+                  <input type="checkbox" x-model="replaceForm.archive_old_vehicle" />
+                  <span>Archivia auto uscente (conserva tutto lo storico viaggi e rifornimenti)</span>
+                </label>
+              </div>
+              <div class="field field-full">
+                <label class="label">Veicolo sostitutivo</label>
+                <div class="flex gap-2 wrap">
+                  <button type="button" class="btn btn-sm" :class="{'btn-primary': replaceForm.mode==='create'}" @click="replaceForm.mode='create'">Crea nuova auto</button>
+                  <button type="button" class="btn btn-sm" x-show="allVehicles.filter(x => x.is_active && Number(x.id) !== Number(replaceForm.old_vehicle_id)).length > 0" :class="{'btn-primary': replaceForm.mode==='link'}" @click="replaceForm.mode='link'">Collega auto esistente</button>
+                </div>
+              </div>
+              <template x-if="replaceForm.mode==='create'">
+                <div class="field field-full form-grid">
+                  <div class="field"><label class="label">Nome nuova auto</label><input class="input" type="text" required x-model="replaceForm.new_name" placeholder="Es. Clio Sostitutiva" /></div>
+                  <div class="field"><label class="label">Targa</label><input class="input" type="text" required x-model="replaceForm.new_plate" /></div>
+                  <div class="field"><label class="label">Marca</label><input class="input" type="text" required x-model="replaceForm.new_make" /></div>
+                  <div class="field"><label class="label">Modello</label><input class="input" type="text" required x-model="replaceForm.new_model" /></div>
+                  <div class="field"><label class="label">Km iniziali ritiro</label><input class="input" type="number" min="0" required x-model="replaceForm.new_start_odometer" /></div>
+                  <div class="field"><label class="label">Km giornalieri contratto</label><input class="input" type="number" min="1" max="5000" x-model="replaceForm.new_daily_km_limit" placeholder="Ereditati" /></div>
+                </div>
+              </template>
+              <template x-if="replaceForm.mode==='link'">
+                <div class="field field-full form-grid">
+                  <div class="field field-full">
+                    <label class="label">Seleziona auto esistente</label>
+                    <select class="select" required x-model="replaceForm.target_vehicle_id">
+                      <template x-for="tv in allVehicles.filter(x => x.is_active && Number(x.id) !== Number(replaceForm.old_vehicle_id))" :key="tv.id">
+                        <option :value="String(tv.id)" x-text="`${tv.name} (${tv.plate}) — ${tv.current_odometer} km`"></option>
+                      </template>
+                    </select>
+                  </div>
+                  <div class="field"><label class="label">Km giornalieri contratto (opz.)</label><input class="input" type="number" min="1" max="5000" x-model="replaceForm.new_daily_km_limit" /></div>
+                  <div class="field"><label class="label">Km iniziali noleggio (opz.)</label><input class="input" type="number" min="0" x-model="replaceForm.new_start_odometer" placeholder="Lascia vuoto per attuale" /></div>
+                </div>
+              </template>
+              <div class="field">
+                <label class="label">Override rollover km (opz.)</label>
+                <input class="input" type="number" placeholder="Auto da calcolo contratto" x-model="replaceForm.rollover_km_override" />
+              </div>
+              <div class="field">
+                <label class="label">Note sostituzione (opz.)</label>
+                <input class="input" type="text" placeholder="Es. Guasto meccanico / Cambio flotta" x-model="replaceForm.notes" />
+              </div>
+              <div class="field field-full">
+                <button class="btn btn-primary btn-block" :disabled="submitting" type="submit" x-text="submitting ? 'Salvataggio...' : 'Conferma Sostituzione e Rollover Km'"></button>
+              </div>
+            </div>
+          </form>
+        </template>
+
         <!-- Modale Guida Utente -->
         <template x-if="modal==='userGuide'">
           <div>
@@ -3444,11 +3779,11 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/vendor/chart.umd.min.js"></script>
-<script src="/static/js/icons.js?v=22"></script>
-<script src="/static/js/media.js?v=22"></script>
-<script src="/static/js/db.js?v=22"></script>
-<script src="/static/js/api.js?v=22"></script>
-<script src="/static/js/sync.js?v=22"></script>
-<script src="/static/js/app.js?v=22"></script>
+<script src="/static/js/icons.js?v=23"></script>
+<script src="/static/js/media.js?v=23"></script>
+<script src="/static/js/db.js?v=23"></script>
+<script src="/static/js/api.js?v=23"></script>
+<script src="/static/js/sync.js?v=23"></script>
+<script src="/static/js/app.js?v=23"></script>
 <script defer src="/static/js/vendor/alpine.min.js"></script>
 {% endblock %}

@@ -20,7 +20,7 @@ from app.models.system import AppSetting
 from app.models.trip import Trip, TripPassenger, TripSegment
 from app.models.user import User
 from app.models.vehicle import Vehicle
-from app.services import accounting_engine, budget_engine
+from app.services import accounting_engine, budget_engine, convoy_engine
 from app.utils.money import ZERO, D, quantize_eur, quantize_liters
 from app.utils.time import format_it_date, format_it_dt, now_rome, to_rome
 
@@ -67,8 +67,12 @@ def query_trips_report_rows(
     if budget_id is not None:
         stmt = stmt.where(TripSegment.budget_id == budget_id)
 
+    rows_raw = db.execute(stmt).all()
+    convoy_ids = [seg.convoy_id for seg, _ in rows_raw if seg.convoy_id is not None]
+    convoy_map = convoy_engine.get_convoy_summary_map(db, convoy_ids, users_map=users_map) if convoy_ids else {}
+
     rows: list[dict[str, Any]] = []
-    for seg, trip in db.execute(stmt).all():
+    for seg, trip in rows_raw:
         seg_dt = to_rome(seg.started_at)
         if date_from and seg_dt and seg_dt < to_rome(date_from):
             continue
@@ -93,6 +97,13 @@ def query_trips_report_rows(
             cost_display = "In attesa pieno" if seg.cost_status == CostStatus.PROVISIONAL else "Anomalia"
             cost_num = 0.0
 
+        cinfo = convoy_map.get(seg.convoy_id) if seg.convoy_id is not None else None
+        convoy_label = (
+            f"{cinfo['name']} ({cinfo['vehicles_count']} auto, {cinfo['participants_count']} pers.)"
+            if cinfo
+            else "-"
+        )
+
         rows.append(
             {
                 "trip_id": trip.id,
@@ -109,6 +120,7 @@ def query_trips_report_rows(
                 "km_finali": seg.end_odometer if seg.end_odometer is not None else "-",
                 "km_percorsi": seg.distance_km if seg.distance_km is not None else 0,
                 "tipologia": seg.trip_type.value,
+                "convoglio": convoy_label,
                 "stato_costo": seg.cost_status.value,
                 "costo": cost_display,
                 "costo_valore": cost_num,
@@ -603,6 +615,7 @@ def export_report(
             ("Km Fin.", "km_finali"),
             ("Km", "km_percorsi"),
             ("Tipo", "tipologia"),
+            ("Convoglio", "convoglio"),
             ("Costo", "costo"),
         ]
         title = "Report Viaggi e Segmenti"

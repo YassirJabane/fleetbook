@@ -3,7 +3,7 @@ from app.models.budget import Budget, BudgetMember, BudgetTransaction
 from app.models.media import MediaFile
 from app.models.refuel import Refuel, RefuelCycle
 from app.models.system import AppSetting, AuditLog, IdempotencyKey, Notification, PushSubscription
-from app.models.trip import OdometerAnomaly, Trip, TripPassenger, TripSegment
+from app.models.trip import Convoy, OdometerAnomaly, Trip, TripPassenger, TripSegment
 from app.models.user import User
 from app.models.vehicle import Vehicle, VehicleDocument, VehicleEvent, VehicleIssue
 
@@ -15,6 +15,7 @@ __all__ = [
     "VehicleEvent",
     "VehicleIssue",
     "Trip",
+    "Convoy",
     "TripSegment",
     "TripPassenger",
     "OdometerAnomaly",

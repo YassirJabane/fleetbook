@@ -19,7 +19,7 @@ from app.models.refuel import Refuel, RefuelCycle
 from app.models.trip import TripPassenger, TripSegment
 from app.models.user import User
 from app.models.vehicle import Vehicle, VehicleEvent
-from app.services import accounting_engine, budget_engine
+from app.services import accounting_engine, budget_engine, convoy_engine
 from app.services.audit_engine import log_audit
 from app.services.notification_engine import create_notification
 from app.utils.money import (
@@ -551,10 +551,8 @@ def compute_cycle_breakdown(
                 work_amount_eur = quantize_eur(work_amount_eur + seg_cycle_cost)
                 has_work_cost = True
         elif seg.trip_type == TripType.PERSONAL and seg.driver_id is not None:
-            pax_ids = list(
-                db.scalars(select(TripPassenger.user_id).where(TripPassenger.segment_id == seg.id))
-            )
-            participants = sorted({seg.driver_id, *pax_ids})
+            own_participants = set(convoy_engine.get_segment_own_participants(db, seg))
+            participants = convoy_engine.get_segment_effective_participants(db, seg)
             n_occ = len(participants)
             personal_km += ov_km
             km_share = Decimal(ov_km) / Decimal(n_occ)
@@ -577,7 +575,8 @@ def compute_cycle_breakdown(
                     },
                 )
                 bucket["weighted_km"] += km_share
-                bucket["raw_km"] += ov_km
+                if uid in own_participants:
+                    bucket["raw_km"] += ov_km
                 bucket["segments_count"] += 1
                 if uid in cost_shares:
                     bucket["amount_eur"] = quantize_eur(bucket["amount_eur"] + cost_shares[uid])
@@ -644,9 +643,13 @@ def compute_cycle_breakdown(
                 "pct": us["usage_pct"],
                 "amount_eur": us["amount_eur"],
                 "detail": (
-                    f"{us['weighted_km']} km quota ({us['raw_km']} km percorsi)"
-                    if Decimal(str(us["weighted_km"])) != Decimal(str(us["raw_km"]))
-                    else f"{us['raw_km']} km (Svago)"
+                    f"{us['weighted_km']} km quota (convoglio)"
+                    if us["raw_km"] == 0
+                    else (
+                        f"{us['weighted_km']} km quota ({us['raw_km']} km percorsi)"
+                        if Decimal(str(us["weighted_km"])) != Decimal(str(us["raw_km"]))
+                        else f"{us['raw_km']} km (Svago)"
+                    )
                 ),
             }
         )

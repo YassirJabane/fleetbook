@@ -23,7 +23,7 @@ from app.schemas.common import (
     TripStopIn,
     TripUpdateIn,
 )
-from app.services import budget_engine, trip_engine
+from app.services import budget_engine, convoy_engine, trip_engine
 from app.utils.time import to_rome
 
 router = APIRouter(prefix="/api/trips", tags=["trips"])
@@ -37,11 +37,14 @@ def serialize_trip(db: Session, trip: Trip) -> dict:
             select(TripSegment).where(TripSegment.trip_id == trip.id).order_by(TripSegment.segment_index.asc())
         )
     )
+    convoy_ids = [s.convoy_id for s in segs if s.convoy_id is not None]
+    convoy_map = convoy_engine.get_convoy_summary_map(db, convoy_ids, users_map=users_map) if convoy_ids else {}
     seg_dicts = []
     for s in segs:
         pax_ids = list(
             db.scalars(select(TripPassenger.user_id).where(TripPassenger.segment_id == s.id))
         )
+        cinfo = convoy_map.get(s.convoy_id) if s.convoy_id is not None else None
         seg_dicts.append(
             {
                 "id": s.id,
@@ -68,6 +71,13 @@ def serialize_trip(db: Session, trip: Trip) -> dict:
                 "passenger_ids": pax_ids,
                 "passenger_names": [users_map.get(pid, f"#{pid}") for pid in pax_ids],
                 "budget_id": s.budget_id,
+                "convoy_id": s.convoy_id,
+                "convoy_name": cinfo["name"] if cinfo else None,
+                "convoy_participants_count": cinfo["participants_count"] if cinfo else None,
+                "convoy_vehicles_count": cinfo["vehicles_count"] if cinfo else None,
+                "convoy_total_cost": cinfo["total_cost_eur"] if cinfo else None,
+                "convoy_estimated_total_cost": cinfo["estimated_total_cost_eur"] if cinfo else None,
+                "convoy_participant_names": cinfo["participant_names"] if cinfo else [],
                 "notes": s.notes,
             }
         )
@@ -213,6 +223,9 @@ def api_start_trip(
         start_photo_id=payload.start_photo_id,
         budget_id=payload.budget_id,
         notes=payload.notes,
+        convoy_id=payload.convoy_id,
+        create_convoy=payload.create_convoy,
+        convoy_name=payload.convoy_name,
     )
     resp = {
         "trip": serialize_trip(db, trip),
@@ -312,6 +325,7 @@ def api_add_stop(
         photo_id=payload.photo_id,
         budget_id=payload.budget_id,
         notes=payload.notes,
+        convoy_id=payload.convoy_id,
     )
     resp = {
         "trip": serialize_trip(db, trip),
