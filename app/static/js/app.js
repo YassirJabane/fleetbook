@@ -141,7 +141,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
 
     startForm: { vehicle_id: "", vehicle_label: "", allowVehiclePick: false, driver_id: "", start_odometer: 0, trip_type: "WORK", origin: "Sede", destination: "", passenger_ids: [], budget_id: "", notes: "", photo: null, convoy_mode: "none", convoy_id: "", convoy_name: "" },
     stopForm: { trip_id: null, current_odometer: 0, next_destination: "", next_trip_type: "WORK", next_passenger_ids: [], budget_id: "", notes: "", photo: null, keep_convoy: false, current_convoy_id: null, current_convoy_name: "" },
-    convoyStartForm: { name: "", origin: "Sede", destination: "", notes: "", cars: [] },
+    convoyStartForm: { name: "", trip_type: "PERSONAL", origin: "Sede", destination: "", notes: "", cars: [] },
     convoyLinkForm: { segment_ids: [], convoy_id: "", name: "", notes: "" },
     replaceForm: {
       old_vehicle_id: null,
@@ -1615,7 +1615,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     },
 
     startConvoyDuplicateWarning() {
-      if (this.startForm.trip_type !== "PERSONAL" || this.startForm.convoy_mode !== "join" || !this.startForm.convoy_id) return "";
+      if (this.startForm.convoy_mode !== "join" || !this.startForm.convoy_id) return "";
       const found = (this.convoys || []).find((c) => Number(c.id) === Number(this.startForm.convoy_id));
       if (!found || !Array.isArray(found.participant_ids)) return "";
       const existing = new Set(found.participant_ids.map(Number));
@@ -1679,6 +1679,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
       }));
       this.convoyStartForm = {
         name: "",
+        trip_type: "PERSONAL",
         origin: "Sede",
         destination: "",
         notes: "",
@@ -1769,7 +1770,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     openLinkConvoyModal() {
       const ids = [...this.selectedConvoySegmentIds];
       if (ids.length === 0) {
-        this.toast("Seleziona almeno 2 tratte Svago da unire in convoglio", "warning");
+        this.toast("Seleziona almeno 2 tratte da unire in convoglio", "warning");
         return;
       }
       this.convoyLinkForm = {
@@ -2497,11 +2498,11 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
           passenger_ids: this.startForm.passenger_ids,
           budget_id: this.startForm.budget_id ? Number(this.startForm.budget_id) : null,
           notes: this.startForm.notes || null,
-          convoy_id: (this.startForm.trip_type === "PERSONAL" && this.startForm.convoy_mode === "join" && this.startForm.convoy_id)
+          convoy_id: (this.startForm.convoy_mode === "join" && this.startForm.convoy_id)
             ? Number(this.startForm.convoy_id)
             : null,
-          create_convoy: this.startForm.trip_type === "PERSONAL" && this.startForm.convoy_mode === "new",
-          convoy_name: (this.startForm.trip_type === "PERSONAL" && this.startForm.convoy_mode === "new" && this.startForm.convoy_name)
+          create_convoy: this.startForm.convoy_mode === "new",
+          convoy_name: (this.startForm.convoy_mode === "new" && this.startForm.convoy_name)
             ? this.startForm.convoy_name
             : null,
         };
@@ -2552,7 +2553,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
           next_passenger_ids: this.stopForm.next_passenger_ids,
           budget_id: this.stopForm.budget_id ? Number(this.stopForm.budget_id) : null,
           notes: this.stopForm.notes || null,
-          convoy_id: (this.stopForm.next_trip_type === "PERSONAL" && this.stopForm.keep_convoy && this.stopForm.current_convoy_id)
+          convoy_id: (this.stopForm.keep_convoy && this.stopForm.current_convoy_id)
             ? Number(this.stopForm.current_convoy_id)
             : null,
         };
@@ -2596,6 +2597,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
       try {
         const payload = {
           name: this.convoyStartForm.name || null,
+          trip_type: this.convoyStartForm.trip_type || "PERSONAL",
           origin: this.convoyStartForm.origin || "Sede",
           destination: this.convoyStartForm.destination,
           notes: this.convoyStartForm.notes || null,

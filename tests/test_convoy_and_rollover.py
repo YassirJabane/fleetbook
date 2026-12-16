@@ -526,3 +526,207 @@ def test_alembic_migration_0009_upgrade_and_downgrade(tmp_path):
     eng2.dispose()
 
     command.upgrade(cfg, "head")
+
+
+def test_work_convoy_start_join_link_and_export(
+    client: TestClient, db_session: Session, seeded_data
+):
+    """I convogli devono supportare sia Lavoro (WORK) sia Svago (PERSONAL), mantenendo 0 addebiti personali per WORK."""
+    v1 = seeded_data["v1"]
+    v2 = seeded_data["v2"]
+    vol_a = seeded_data["vol_a"]
+    vol_b = seeded_data["vol_b"]
+    vol_c = seeded_data["vol_c"]
+
+    _setup_full_cycle(client, v1.id, 50000, 50100, "20.00")
+    _setup_full_cycle(client, v2.id, 12000, 12100, "20.00")
+
+    # 1. Avvio convoglio multi-auto con modalità Lavoro (WORK)
+    r_start = client.post(
+        "/api/convoys/start",
+        json={
+            "name": "Servizio PS4L Convoglio",
+            "trip_type": "WORK",
+            "origin": "Sede",
+            "destination": "PS4L",
+            "cars": [
+                {"vehicle_id": v1.id, "driver_id": vol_a.id, "start_odometer": 50100, "passenger_ids": [vol_b.id]},
+                {"vehicle_id": v2.id, "driver_id": vol_c.id, "start_odometer": 12100, "passenger_ids": []},
+            ],
+        },
+        headers=headers_for("vol_a@example.com"),
+    )
+    assert r_start.status_code == 201, r_start.text
+    start_data = r_start.json()
+    cid1 = start_data["convoy"]["id"]
+    assert start_data["convoy"]["trip_type"] == "WORK"
+    assert start_data["convoy"]["has_personal"] is False
+    assert start_data["convoy"]["per_person_cost_eur"] is None
+
+    trips1 = start_data["trips"]
+    t_v1 = next(t for t in trips1 if t["vehicle_id"] == v1.id)
+    t_v2 = next(t for t in trips1 if t["vehicle_id"] == v2.id)
+    assert t_v1["segments"][0]["trip_type"] == "WORK"
+    assert t_v2["segments"][0]["trip_type"] == "WORK"
+
+    # Tappa mantenendo il convoglio in modalità WORK
+    r_stop = client.post(
+        f"/api/trips/{t_v1['id']}/stop",
+        json={
+            "current_odometer": 50140,
+            "next_destination": "PS4L Magazzino",
+            "next_trip_type": "WORK",
+            "next_passenger_ids": [vol_b.id],
+            "convoy_id": cid1,
+        },
+        headers=headers_for("vol_a@example.com"),
+    )
+    assert r_stop.status_code == 200, r_stop.text
+    assert r_stop.json()["trip"]["segments"][1]["convoy_id"] == cid1
+
+    # Chiusura dei due viaggi e consolidamento con pieni
+    assert client.post(
+        f"/api/trips/{t_v1['id']}/end",
+        json={"end_odometer": 50200},
+        headers=headers_for("vol_a@example.com"),
+    ).status_code == 200
+    assert client.post(
+        f"/api/trips/{t_v2['id']}/end",
+        json={"end_odometer": 12200},
+        headers=headers_for("vol_c@example.com"),
+    ).status_code == 200
+
+    assert client.post(
+        "/api/refuels",
+        json={"vehicle_id": v1.id, "odometer": 50200, "amount_eur": "20.00", "liters": "12.000", "refuel_type": "FULL"},
+        headers=headers_for("admin@example.com"),
+    ).status_code == 201
+    assert client.post(
+        "/api/refuels",
+        json={"vehicle_id": v2.id, "odometer": 12200, "amount_eur": "20.00", "liters": "12.000", "refuel_type": "FULL"},
+        headers=headers_for("admin@example.com"),
+    ).status_code == 201
+
+    # Nessun addebito personale generato dai segmenti WORK in convoglio
+    acc = client.get("/api/accounting/group-summary", headers=headers_for("admin@example.com")).json()
+    for u in acc["users"]:
+        assert Decimal(str(u["personal_consumed"])) == Decimal("0.00")
+
+    r_convoys = client.get("/api/convoys", headers=headers_for("admin@example.com"))
+    assert r_convoys.status_code == 200
+    c_item = next(c for c in r_convoys.json() if c["id"] == cid1)
+    assert c_item["trip_type"] == "WORK"
+    assert c_item["has_personal"] is False
+    assert c_item["per_person_cost_eur"] is None
+    assert Decimal(str(c_item["total_cost_eur"])) == Decimal("40.00")
+    assert c_item["vehicles_count"] == 2
+    assert c_item["participants_count"] == 3
+
+    # Export CSV deve includere il nome convoglio lavoro
+    csv_bytes, _, _ = export_engine.export_report(db_session, kind="trips", fmt="csv")
+    csv_out = csv_bytes.decode("utf-8")
+    assert "Servizio PS4L Convoglio" in csv_out
+    pdf_bytes, _, _ = export_engine.export_report(db_session, kind="trips", fmt="pdf")
+    assert pdf_bytes.startswith(b"%PDF")
+
+    # 2. Avvio singolo WORK con create_convoy=True + aggancio seconda auto WORK
+    r_j1 = client.post(
+        "/api/trips/start",
+        json={
+            "vehicle_id": v1.id,
+            "start_odometer": 50200,
+            "trip_type": "WORK",
+            "destination": "Ospedale",
+            "create_convoy": True,
+            "convoy_name": "Missione Ospedale",
+        },
+        headers=headers_for("vol_a@example.com"),
+    )
+    assert r_j1.status_code == 201, r_j1.text
+    cid2 = r_j1.json()["trip"]["segments"][0]["convoy_id"]
+    assert cid2 is not None
+
+    r_j2 = client.post(
+        "/api/trips/start",
+        json={
+            "vehicle_id": v2.id,
+            "start_odometer": 12200,
+            "trip_type": "WORK",
+            "destination": "Ospedale",
+            "convoy_id": cid2,
+        },
+        headers=headers_for("vol_b@example.com"),
+    )
+    assert r_j2.status_code == 201, r_j2.text
+    assert r_j2.json()["trip"]["segments"][0]["convoy_id"] == cid2
+
+    t_j1_id = r_j1.json()["trip"]["id"]
+    t_j2_id = r_j2.json()["trip"]["id"]
+    assert client.post(
+        f"/api/trips/{t_j1_id}/end",
+        json={"end_odometer": 50230},
+        headers=headers_for("vol_a@example.com"),
+    ).status_code == 200
+    assert client.post(
+        f"/api/trips/{t_j2_id}/end",
+        json={"end_odometer": 12230},
+        headers=headers_for("vol_b@example.com"),
+    ).status_code == 200
+
+    # 3. Viaggi retroattivi WORK collegati a posteriori tramite /api/convoys/link
+    now = now_rome()
+    r_ret1 = client.post(
+        "/api/trips/retroactive",
+        json={
+            "vehicle_id": v1.id,
+            "driver_id": vol_a.id,
+            "started_at": (now - timedelta(hours=3)).isoformat(),
+            "ended_at": (now - timedelta(hours=2)).isoformat(),
+            "segments": [
+                {
+                    "trip_type": "WORK",
+                    "origin": "Sede",
+                    "destination": "Deposito",
+                    "start_odometer": 50230,
+                    "end_odometer": 50250,
+                    "passenger_ids": [],
+                }
+            ],
+        },
+        headers=headers_for("admin@example.com"),
+    )
+    assert r_ret1.status_code == 201, r_ret1.text
+
+    r_ret2 = client.post(
+        "/api/trips/retroactive",
+        json={
+            "vehicle_id": v2.id,
+            "driver_id": vol_c.id,
+            "started_at": (now - timedelta(hours=3)).isoformat(),
+            "ended_at": (now - timedelta(hours=2)).isoformat(),
+            "segments": [
+                {
+                    "trip_type": "WORK",
+                    "origin": "Sede",
+                    "destination": "Deposito",
+                    "start_odometer": 12230,
+                    "end_odometer": 12250,
+                    "passenger_ids": [],
+                }
+            ],
+        },
+        headers=headers_for("admin@example.com"),
+    )
+    assert r_ret2.status_code == 201, r_ret2.text
+
+    seg_ret1_id = r_ret1.json()["trip"]["segments"][0]["id"]
+    seg_ret2_id = r_ret2.json()["trip"]["segments"][0]["id"]
+    r_link = client.post(
+        "/api/convoys/link",
+        json={"segment_ids": [seg_ret1_id, seg_ret2_id], "name": "Deposito Lavoro"},
+        headers=headers_for("admin@example.com"),
+    )
+    assert r_link.status_code == 200, r_link.text
+    assert r_link.json()["convoy"]["trip_type"] == "WORK"
+    assert r_link.json()["convoy"]["vehicles_count"] == 2
+

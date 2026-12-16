@@ -262,6 +262,7 @@ class ConvoyCarStartIn(BaseModel):
 
 class ConvoyStartIn(BaseModel):
     name: str | None = Field(default=None, max_length=150)
+    trip_type: TripType = TripType.PERSONAL
     origin: str = Field(default="Sede", min_length=1, max_length=200)
     destination: str = Field(min_length=1, max_length=200)
     notes: str | None = Field(default=None, max_length=2000)

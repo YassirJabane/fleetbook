@@ -305,7 +305,7 @@
                       Segmento #<span x-text="seg.segment_index"></span>:
                       <strong x-text="seg.origin"></strong> → <strong x-text="seg.destination"></strong>
                       • <span class="badge badge-neutral" x-text="tripTypeLabel(seg.trip_type)"></span>
-                      <span class="badge badge-convoy" x-show="seg.convoy_id" x-text="`Convoglio: ${seg.convoy_name}${seg.convoy_participants_count ? ' (' + seg.convoy_participants_count + ' pers.)' : ''}`"></span>
+                      <span class="badge badge-convoy" x-show="seg.convoy_id" x-text="`Convoglio: ${seg.convoy_name} (${seg.trip_type === 'PERSONAL' ? ((seg.convoy_participants_count || 1) + ' pers.') : ((seg.convoy_vehicles_count || 2) + ' auto')})`"></span>
                       • Km iniziali: <strong class="tabular" x-text="seg.start_odometer"></strong>
                       <span x-show="seg.passenger_names.length || seg.driver_name"> • A bordo: <span x-text="formatSegmentOccupants(seg)"></span></span>
                     </div>
@@ -589,7 +589,7 @@
         <template x-if="convoyLinkMode">
           <div class="convoy-select-bar mb-3">
             <div class="text-sm">
-              <strong>Modalità Unisci Convoglio:</strong> seleziona le tratte <strong>Svago</strong> delle auto che hanno viaggiato insieme
+              <strong>Modalità Unisci Convoglio:</strong> seleziona le tratte (<strong>Lavoro</strong> o <strong>Svago</strong>) delle auto che hanno viaggiato insieme
               (<span class="tabular" x-text="selectedConvoySegmentIds.length"></span> selezionate).
             </div>
             <div class="flex gap-2 wrap">
@@ -761,7 +761,7 @@
                       <tr>
                         <td class="tabular">
                           <div class="flex items-center gap-2">
-                            <input type="checkbox" aria-label="Seleziona tratta per convoglio" x-show="convoyLinkMode && seg.trip_type==='PERSONAL' && seg.status!=='CANCELLED' && !seg.is_unattributed_gap && !t.is_placeholder" :checked="selectedConvoySegmentIds.includes(seg.id)" @change="toggleConvoySegment(seg.id)" />
+                            <input type="checkbox" aria-label="Seleziona tratta per convoglio" x-show="convoyLinkMode && seg.trip_type!=='UNATTRIBUTED' && seg.status!=='CANCELLED' && !seg.is_unattributed_gap && !t.is_placeholder" :checked="selectedConvoySegmentIds.includes(seg.id)" @change="toggleConvoySegment(seg.id)" />
                             <span x-text="'#' + seg.segment_index"></span>
                           </div>
                         </td>
@@ -769,7 +769,7 @@
                           <div class="flex items-center gap-1 wrap">
                             <span class="badge" :class="seg.trip_type==='WORK' ? 'badge-info' : (seg.trip_type==='PERSONAL' ? 'badge-success' : 'badge-warning')" x-text="tripTypeLabel(seg.trip_type)"></span>
                             <template x-if="seg.convoy_id">
-                              <span class="badge badge-convoy" :title="`Partecipanti convoglio: ${(seg.convoy_participant_names || []).join(', ')}`" x-text="`Convoglio: ${seg.convoy_name}${seg.convoy_participants_count ? ' (1/' + seg.convoy_participants_count + ')' : ''}`"></span>
+                              <span class="badge badge-convoy" :title="seg.trip_type === 'PERSONAL' ? `Partecipanti convoglio: ${(seg.convoy_participant_names || []).join(', ')}` : `Convoglio Lavoro (${seg.convoy_vehicles_count || 2} auto • ${(seg.convoy_participant_names || []).join(', ')})`" x-text="`Convoglio: ${seg.convoy_name} (${seg.trip_type === 'PERSONAL' && seg.convoy_participants_count ? ('1/' + seg.convoy_participants_count) : ((seg.convoy_vehicles_count || 2) + ' auto')})`"></span>
                             </template>
                             <button type="button" class="btn btn-xs" x-show="seg.convoy_id && t.status!=='CANCELLED'" :disabled="busyActionKey !== null" @click="unlinkSegmentFromConvoy(seg.convoy_id, seg.id)" title="Scollega questa tratta dal convoglio">Scollega</button>
                           </div>
@@ -799,10 +799,10 @@
                   <div class="ios-list-item">
                     <div class="ios-list-top">
                       <div class="flex items-center gap-2 wrap min-w-0">
-                        <input type="checkbox" aria-label="Seleziona tratta per convoglio" x-show="convoyLinkMode && seg.trip_type==='PERSONAL' && seg.status!=='CANCELLED' && !seg.is_unattributed_gap && !t.is_placeholder" :checked="selectedConvoySegmentIds.includes(seg.id)" @change="toggleConvoySegment(seg.id)" />
+                        <input type="checkbox" aria-label="Seleziona tratta per convoglio" x-show="convoyLinkMode && seg.trip_type!=='UNATTRIBUTED' && seg.status!=='CANCELLED' && !seg.is_unattributed_gap && !t.is_placeholder" :checked="selectedConvoySegmentIds.includes(seg.id)" @change="toggleConvoySegment(seg.id)" />
                         <span class="badge badge-neutral tabular" x-text="'#' + seg.segment_index"></span>
                         <span class="badge" :class="seg.trip_type==='WORK' ? 'badge-info' : (seg.trip_type==='PERSONAL' ? 'badge-success' : 'badge-warning')" x-text="tripTypeLabel(seg.trip_type)"></span>
-                        <span class="badge badge-convoy" x-show="seg.convoy_id" x-text="`Convoglio: ${seg.convoy_name}${seg.convoy_participants_count ? ' (1/' + seg.convoy_participants_count + ')' : ''}`"></span>
+                        <span class="badge badge-convoy" x-show="seg.convoy_id" x-text="`Convoglio: ${seg.convoy_name} (${seg.trip_type === 'PERSONAL' && seg.convoy_participants_count ? ('1/' + seg.convoy_participants_count) : ((seg.convoy_vehicles_count || 2) + ' auto')})`"></span>
                         <span class="ios-list-title" x-text="`${seg.origin} → ${seg.destination}`"></span>
                       </div>
                       <span class="ios-list-meta tabular" x-text="seg.distance_km !== null ? seg.distance_km + ' km' : '-'"></span>
@@ -2356,8 +2356,8 @@
                   <button type="button" role="radio" class="trip-type-opt" :class="{active: startForm.trip_type==='PERSONAL'}" :aria-checked="startForm.trip_type==='PERSONAL'" @click="startForm.trip_type='PERSONAL'">Svago</button>
                 </div>
               </div>
-              <div class="field field-full" x-show="startForm.trip_type==='PERSONAL'">
-                <label class="label">Modalità Convoglio (2+ auto insieme, divisione equa tra tutti)</label>
+              <div class="field field-full">
+                <label class="label">Modalità Convoglio (2+ auto insieme)</label>
                 <div class="flex gap-2 wrap">
                   <button type="button" class="btn btn-sm" :class="{'btn-primary': startForm.convoy_mode==='none'}" @click="startForm.convoy_mode='none'">Auto singola</button>
                   <button type="button" class="btn btn-sm" :class="{'btn-primary': startForm.convoy_mode==='new'}" @click="startForm.convoy_mode='new'">+ Crea nuovo convoglio</button>
@@ -2371,7 +2371,7 @@
                   <select class="select" x-model="startForm.convoy_id" @change="onStartConvoyIdChange()">
                     <option value="">Seleziona convoglio attivo...</option>
                     <template x-for="c in activeConvoys()" :key="c.id">
-                      <option :value="String(c.id)" x-text="`${c.name} (${c.vehicles_count} auto, ${c.participants_count} pers. — ${c.destination || '-'})`"></option>
+                      <option :value="String(c.id)" x-text="`${c.name} (${c.trip_type === 'WORK' ? 'Lavoro' : (c.trip_type === 'MIXED' ? 'Misto' : 'Svago')} • ${c.vehicles_count} auto, ${c.participants_count} pers. — ${c.destination || '-'})`"></option>
                     </template>
                   </select>
                   <div class="alert alert-warning alert-compact mt-2" x-show="startConvoyDuplicateWarning()" x-text="startConvoyDuplicateWarning()"></div>
@@ -2467,7 +2467,7 @@
                   <button type="button" role="radio" class="trip-type-opt" :class="{active: stopForm.next_trip_type==='PERSONAL'}" :aria-checked="stopForm.next_trip_type==='PERSONAL'" @click="stopForm.next_trip_type='PERSONAL'">Svago</button>
                 </div>
               </div>
-              <div class="field field-full" x-show="stopForm.current_convoy_id && stopForm.next_trip_type==='PERSONAL'">
+              <div class="field field-full" x-show="stopForm.current_convoy_id">
                 <label class="check-row">
                   <input type="checkbox" x-model="stopForm.keep_convoy" />
                   <span>Mantieni questa tratta nel convoglio <strong x-text="stopForm.current_convoy_name || ('#' + stopForm.current_convoy_id)"></strong></span>
@@ -3591,14 +3591,22 @@
             <div class="card-header">
               <div>
                 <h3 class="card-title">Avvia Convoglio (2+ Auto)</h3>
-                <div class="card-sub">Il costo carburante di tutte le auto viene sommato e diviso equamente tra tutti i partecipanti</div>
+                <div class="card-sub" x-text="convoyStartForm.trip_type === 'PERSONAL' ? 'Svago: il costo carburante di tutte le auto viene sommato e diviso equamente tra tutti i partecipanti' : 'Lavoro: i km e consumi vengono imputati ai budget lavoro senza addebiti personali'"></div>
               </div>
               <button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button>
             </div>
             <div class="form-grid">
+              <div class="field field-full">
+                <label class="label">Modalità convoglio</label>
+                <div class="trip-type-slider" :class="{'is-personal': convoyStartForm.trip_type==='PERSONAL'}" role="radiogroup" aria-label="Modalità convoglio">
+                  <div class="trip-type-thumb" aria-hidden="true"></div>
+                  <button type="button" role="radio" class="trip-type-opt" :class="{active: convoyStartForm.trip_type==='WORK'}" :aria-checked="convoyStartForm.trip_type==='WORK'" @click="convoyStartForm.trip_type='WORK'">Lavoro</button>
+                  <button type="button" role="radio" class="trip-type-opt" :class="{active: convoyStartForm.trip_type==='PERSONAL'}" :aria-checked="convoyStartForm.trip_type==='PERSONAL'" @click="convoyStartForm.trip_type='PERSONAL'">Svago</button>
+                </div>
+              </div>
               <div class="field">
                 <label class="label">Nome convoglio (opz.)</label>
-                <input class="input" type="text" maxlength="150" placeholder="Es. Gita Cape Point" x-model="convoyStartForm.name" />
+                <input class="input" type="text" maxlength="150" placeholder="Es. Servizio PS4L / Gita Cape Point" x-model="convoyStartForm.name" />
               </div>
               <div class="field">
                 <label class="label">Partenza</label>
@@ -3657,8 +3665,18 @@
                 <div class="alert alert-compact" :class="(convoyStartPreview().dupUsers.length || convoyStartPreview().dupVehicles) ? 'alert-warning' : 'alert-info'">
                   <div class="text-sm">
                     <span x-show="!convoyStartPreview().dupUsers.length && !convoyStartPreview().dupVehicles">
-                      Partecipanti unici nel convoglio: <strong class="tabular" x-text="convoyStartPreview().totalPeople"></strong>
-                      • Ripartizione equa: <strong x-text="convoyStartPreview().shareLabel"></strong>
+                      <template x-if="convoyStartForm.trip_type === 'PERSONAL'">
+                        <span>
+                          Partecipanti unici nel convoglio: <strong class="tabular" x-text="convoyStartPreview().totalPeople"></strong>
+                          • Ripartizione equa: <strong x-text="convoyStartPreview().shareLabel"></strong>
+                        </span>
+                      </template>
+                      <template x-if="convoyStartForm.trip_type !== 'PERSONAL'">
+                        <span>
+                          Partecipanti totali: <strong class="tabular" x-text="convoyStartPreview().totalPeople"></strong> su <strong class="tabular" x-text="convoyStartForm.cars.length"></strong> auto
+                          • Modalità <strong>Lavoro</strong> (nessun addebito personale)
+                        </span>
+                      </template>
                     </span>
                     <span x-show="convoyStartPreview().dupVehicles">Attenzione: la stessa auto è selezionata più volte.</span>
                     <span x-show="convoyStartPreview().dupUsers.length > 0" x-text="`Attenzione: ${convoyStartPreview().dupUsers.join(', ')} su più auto contemporaneamente.`"></span>
@@ -3682,7 +3700,7 @@
             <div class="card-header">
               <div>
                 <h3 class="card-title">Unisci Tratte in Convoglio</h3>
-                <div class="card-sub"><span x-text="convoyLinkForm.segment_ids.length"></span> tratte Svago selezionate</div>
+                <div class="card-sub"><span x-text="convoyLinkForm.segment_ids.length"></span> tratte selezionate</div>
               </div>
               <button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button>
             </div>
@@ -3705,7 +3723,7 @@
                 <input class="input" type="text" x-model="convoyLinkForm.notes" />
               </div>
               <div class="field field-full">
-                <div class="hint">Tutti i costi consolidati e i cicli carburante delle auto coinvolte verranno ricalcolati automaticamente dividendo equamente tra tutti i partecipanti unici del convoglio.</div>
+                <div class="hint">Per le tratte <strong>Svago</strong>, i costi e i cicli carburante vengono ricalcolati dividendo equamente tra tutti i partecipanti del convoglio; per le tratte <strong>Lavoro</strong> restano sul budget aziendale con zero addebiti personali.</div>
               </div>
               <div class="field field-full">
                 <button class="btn btn-primary btn-block" :disabled="submitting" type="submit" x-text="submitting ? 'Salvataggio...' : 'Conferma Convoglio'"></button>
@@ -3879,11 +3897,11 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/vendor/chart.umd.min.js"></script>
-<script src="/static/js/icons.js?v=24"></script>
-<script src="/static/js/media.js?v=24"></script>
-<script src="/static/js/db.js?v=24"></script>
-<script src="/static/js/api.js?v=24"></script>
-<script src="/static/js/sync.js?v=24"></script>
-<script src="/static/js/app.js?v=24"></script>
+<script src="/static/js/icons.js?v=25"></script>
+<script src="/static/js/media.js?v=25"></script>
+<script src="/static/js/db.js?v=25"></script>
+<script src="/static/js/api.js?v=25"></script>
+<script src="/static/js/sync.js?v=25"></script>
+<script src="/static/js/app.js?v=25"></script>
 <script defer src="/static/js/vendor/alpine.min.js"></script>
 {% endblock %}

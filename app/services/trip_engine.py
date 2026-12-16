@@ -232,11 +232,7 @@ def start_trip(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Tipologia viaggio non consentita per l'avvio ordinario",
         )
-    if (convoy_id is not None or create_convoy) and trip_type != TripType.PERSONAL:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="La modalità convoglio è disponibile solo per viaggi Svago (PERSONAL)",
-        )
+    # Il blocco precedente rifiuta già UNATTRIBUTED; i convogli supportano sia WORK sia PERSONAL.
     if not destination or not destination.strip():
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Destinazione obbligatoria")
 
@@ -464,11 +460,7 @@ def add_intermediate_stop(
     """
     if next_trip_type == TripType.UNATTRIBUTED:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Tipologia non valida")
-    if convoy_id is not None and next_trip_type != TripType.PERSONAL:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="La modalità convoglio è disponibile solo per viaggi Svago (PERSONAL)",
-        )
+    # Il blocco precedente rifiuta già UNATTRIBUTED; i convogli supportano sia WORK sia PERSONAL.
     if not next_destination or not next_destination.strip():
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Destinazione successiva obbligatoria")
 
@@ -1376,11 +1368,7 @@ def update_trip(
                     detail=f"Segmento {idx + 1}: i km iniziali ({s['start_odometer']}) devono coincidere con i finali del precedente ({segments_data[idx - 1]['end_odometer']})",
                 )
             budget_engine.validate_active_budget(db, s.get("budget_id"))
-            if s.get("convoy_id") is not None and s["trip_type"] != TripType.PERSONAL:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Segmento {idx + 1}: la modalità convoglio è valida solo per viaggi Svago (PERSONAL)",
-                )
+            # Il blocco precedente rifiuta già UNATTRIBUTED; i convogli supportano sia WORK sia PERSONAL.
 
         first_start = int(segments_data[0]["start_odometer"])
         last_end = int(segments_data[-1]["end_odometer"])
@@ -1428,7 +1416,7 @@ def update_trip(
             seg_start_photo = eff_start_photo if idx == 1 else (None if clear_start_photo else prev_sp)
             seg_end_photo = eff_end_photo if idx == len(segments_data) else prev_ep
             raw_convoy = s.get("convoy_id") if s.get("convoy_id") is not None else old_convoy_by_idx.get(idx)
-            eff_seg_convoy = raw_convoy if s["trip_type"] == TripType.PERSONAL else None
+            eff_seg_convoy = raw_convoy if s["trip_type"] != TripType.UNATTRIBUTED else None
             if eff_seg_convoy is not None:
                 affected_cids.add(eff_seg_convoy)
             new_seg = TripSegment(

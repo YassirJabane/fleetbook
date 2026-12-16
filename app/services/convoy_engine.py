@@ -28,19 +28,27 @@ from app.utils.money import ZERO, D, quantize_eur
 from app.utils.time import now_rome
 
 
-def get_convoy_segments(db: Session, convoy_id: int) -> list[TripSegment]:
-    """Restituisce tutti i segmenti PERSONAL non annullati appartenenti al convoglio."""
+def get_convoy_segments(
+    db: Session,
+    convoy_id: int,
+    *,
+    only_personal: bool = False,
+) -> list[TripSegment]:
+    """Restituisce tutti i segmenti validi (non annullati) appartenenti al convoglio."""
+    filters = [
+        TripSegment.convoy_id == convoy_id,
+        TripSegment.status != SegmentStatus.CANCELLED,
+        Trip.status != TripStatus.CANCELLED,
+        TripSegment.is_unattributed_gap.is_(False),
+        TripSegment.trip_type != TripType.UNATTRIBUTED,
+    ]
+    if only_personal:
+        filters.append(TripSegment.trip_type == TripType.PERSONAL)
     return list(
         db.scalars(
             select(TripSegment)
             .join(Trip, TripSegment.trip_id == Trip.id)
-            .where(
-                TripSegment.convoy_id == convoy_id,
-                TripSegment.status != SegmentStatus.CANCELLED,
-                Trip.status != TripStatus.CANCELLED,
-                TripSegment.is_unattributed_gap.is_(False),
-                TripSegment.trip_type == TripType.PERSONAL,
-            )
+            .where(*filters)
             .order_by(TripSegment.id.asc())
         )
     )
@@ -71,7 +79,7 @@ def get_segment_effective_participants(db: Session, segment: TripSegment) -> lis
     ):
         return own
 
-    segs = get_convoy_segments(db, segment.convoy_id)
+    segs = get_convoy_segments(db, segment.convoy_id, only_personal=True)
     if not segs:
         return own
 
@@ -151,7 +159,7 @@ def get_convoy_summary_map(
             TripSegment.status != SegmentStatus.CANCELLED,
             Trip.status != TripStatus.CANCELLED,
             TripSegment.is_unattributed_gap.is_(False),
-            TripSegment.trip_type == TripType.PERSONAL,
+            TripSegment.trip_type != TripType.UNATTRIBUTED,
         )
         .order_by(TripSegment.started_at.asc(), TripSegment.id.asc())
     ).all()
@@ -218,6 +226,7 @@ def get_convoy_summary_map(
                     "participant_names": [users_map.get(uid, f"#{uid}") for uid in own_ids],
                     "origin": seg.origin,
                     "destination": seg.destination,
+                    "trip_type": seg.trip_type.value,
                     "distance_km": seg.distance_km,
                     "status": seg.status.value,
                     "cost_status": seg.cost_status.value,
@@ -228,12 +237,20 @@ def get_convoy_summary_map(
 
         sorted_pids = sorted(all_pids)
         duplicate_uids = sorted(uid for uid, cnt in occ_counter.items() if cnt > 1)
+        seg_types = {seg.trip_type for seg, _, _ in items}
+        has_personal = TripType.PERSONAL in seg_types
+        if not seg_types:
+            convoy_trip_type = None
+        elif len(seg_types) == 1:
+            convoy_trip_type = next(iter(seg_types)).value
+        else:
+            convoy_trip_type = "MIXED"
         total_cost_str = str(cons_sum) if all_consolidated else None
         est_cost_str = str(est_sum) if has_any_estimate else None
         ref_cost = cons_sum if all_consolidated else (est_sum if has_any_estimate else None)
         per_person_str = (
             str(quantize_eur(ref_cost / Decimal(len(sorted_pids))))
-            if ref_cost is not None and sorted_pids
+            if has_personal and ref_cost is not None and sorted_pids
             else None
         )
 
@@ -244,6 +261,8 @@ def get_convoy_summary_map(
             "notes": c.notes,
             "created_at": c.created_at,
             "is_active": is_active,
+            "trip_type": convoy_trip_type,
+            "has_personal": has_personal,
             "segments_count": len(items),
             "vehicles_count": len(vehicle_ids),
             "participants_count": len(sorted_pids),
@@ -265,7 +284,12 @@ def start_convoy_trips(
     actor: User,
     payload: ConvoyStartIn,
 ) -> tuple[Convoy, list[Trip], list[OdometerAnomaly]]:
-    """Avvia simultaneamente 2 o più auto in modalità convoglio PERSONAL con divisione equa globale."""
+    """Avvia simultaneamente 2 o più auto in modalità convoglio (Lavoro o Svago)."""
+    if payload.trip_type == TripType.UNATTRIBUTED:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Tipologia viaggio non consentita per l'avvio del convoglio",
+        )
     if len(payload.cars) < 2:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -454,7 +478,7 @@ def start_convoy_trips(
             vehicle_id=veh.id,
             segment_index=1,
             driver_id=drv.id,
-            trip_type=TripType.PERSONAL,
+            trip_type=payload.trip_type,
             origin=origin,
             destination=dest,
             start_odometer=start_odo,
@@ -499,6 +523,7 @@ def start_convoy_trips(
         after={
             "name": convoy.name,
             "destination": dest,
+            "trip_type": payload.trip_type.value,
             "trip_ids": [t.id for t in trips],
             "vehicle_ids": [t.vehicle_id for t in trips],
             "participants_count": len(seen_users),
@@ -540,10 +565,10 @@ def link_segments_to_convoy(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Impossibile includere un gap chilometrico non attribuito in un convoglio",
             )
-        if seg.trip_type != TripType.PERSONAL:
+        if seg.trip_type == TripType.UNATTRIBUTED:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Solo i viaggi Svago (PERSONAL) possono essere uniti in convoglio (segmento #{sid} è {seg.trip_type.value})",
+                detail=f"I segmenti non attribuiti non possono essere uniti in convoglio (segmento #{sid})",
             )
         segs.append(seg)
 
