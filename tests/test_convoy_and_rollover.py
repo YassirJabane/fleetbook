@@ -984,6 +984,16 @@ def test_vehicle_replacement_carryover_history_and_archived_retro_entries(
     assert v_a_after["is_active"] is False
     assert v_a_after["current_odometer"] == 1200
 
+    # Aggiorna il gruppo selezionando solo il veicolo attivo B: Auto A archiviata NON deve perdere budget_id
+    r_upd_bg = client.patch(
+        f"/api/budgets/{budget_id}",
+        json={"vehicle_ids": [car_b_id]},
+        headers=headers_for("admin@example.com"),
+    )
+    assert r_upd_bg.status_code == 200, r_upd_bg.text
+    v_a_after_bg = client.get(f"/api/vehicles/{car_a_id}", headers=headers_for("admin@example.com")).json()
+    assert v_a_after_bg["budget_id"] == budget_id
+
     v_b_after = client.get(f"/api/vehicles/{car_b_id}", headers=headers_for("admin@example.com")).json()
     assert v_b_after["rental_km"]["rollover_km"] == 400
 

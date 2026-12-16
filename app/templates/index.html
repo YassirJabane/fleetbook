@@ -483,7 +483,7 @@
             </label>
             <label class="check-label">
               <input type="checkbox" x-model="showArchivedVehicles" @change="loadFleet()" />
-              <span>Mostra archiviati</span>
+              <span>Mostra archiviati<span class="tabular" x-show="archivedVehiclesCount() > 0" x-text="` (${archivedVehiclesCount()})`"></span></span>
             </label>
             <template x-if="isAdmin">
               <div class="flex gap-2 wrap">
@@ -492,6 +492,12 @@
               </div>
             </template>
           </div>
+        </div>
+        <div class="alert alert-info mb-3 flex items-center justify-between wrap gap-2" x-show="!showArchivedVehicles && archivedVehiclesCount() > 0">
+          <div>
+            Ci sono <strong class="tabular" x-text="archivedVehiclesCount()"></strong> auto archiviate o sostituite nascoste dalla vista principale.
+          </div>
+          <button type="button" class="btn btn-sm btn-primary" @click="revealArchivedVehicles()">Mostra / Recupera auto archiviate</button>
         </div>
         <template x-if="!initialLoading && fleetVehicles.length === 0">
           <div class="card empty-state">
@@ -626,16 +632,9 @@
               <label class="label" for="trip-filter-veh">Veicolo</label>
               <select id="trip-filter-veh" class="select" x-model="tripFilters.vehicle_id" @change="loadTrips()">
                 <option value="">Tutti</option>
-                <optgroup label="Veicoli attivi">
-                  <template x-for="v in scopedVehiclesWithHistory().active" :key="v.id">
-                    <option :value="String(v.id)" x-text="`${v.name} (${v.plate})`"></option>
-                  </template>
-                </optgroup>
-                <optgroup label="Auto sostituite / archiviate" x-show="scopedVehiclesWithHistory().archived.length > 0">
-                  <template x-for="v in scopedVehiclesWithHistory().archived" :key="v.id">
-                    <option :value="String(v.id)" x-text="`${v.name} (${v.plate}) [Archiviata]`"></option>
-                  </template>
-                </optgroup>
+                <template x-for="v in scopedVehiclesWithHistory().all" :key="v.id">
+                  <option :value="String(v.id)" x-text="v.is_active ? `${v.name} (${v.plate})` : `${v.name} (${v.plate}) [Archiviata]`"></option>
+                </template>
               </select>
               <label class="check-row mt-1" x-show="selectedVehicleHasPredecessor(tripFilters.vehicle_id)">
                 <input type="checkbox" x-model="tripFilters.include_chain" @change="loadTrips()" />
@@ -884,16 +883,9 @@
               <label class="label" for="ref-filter-veh">Veicolo</label>
               <select id="ref-filter-veh" class="select" x-model="refuelFilters.vehicle_id" @change="loadRefuels()">
                 <option value="">Tutti i veicoli</option>
-                <optgroup label="Veicoli attivi">
-                  <template x-for="v in scopedVehiclesWithHistory().active" :key="v.id">
-                    <option :value="String(v.id)" x-text="`${v.name} (${v.plate})`"></option>
-                  </template>
-                </optgroup>
-                <optgroup label="Auto sostituite / archiviate" x-show="scopedVehiclesWithHistory().archived.length > 0">
-                  <template x-for="v in scopedVehiclesWithHistory().archived" :key="v.id">
-                    <option :value="String(v.id)" x-text="`${v.name} (${v.plate}) [Archiviata]`"></option>
-                  </template>
-                </optgroup>
+                <template x-for="v in scopedVehiclesWithHistory().all" :key="v.id">
+                  <option :value="String(v.id)" x-text="v.is_active ? `${v.name} (${v.plate})` : `${v.name} (${v.plate}) [Archiviata]`"></option>
+                </template>
               </select>
               <label class="check-row mt-1" x-show="selectedVehicleHasPredecessor(refuelFilters.vehicle_id)">
                 <input type="checkbox" x-model="refuelFilters.include_chain" @change="loadRefuels()" />
@@ -1553,16 +1545,9 @@
               <label class="label" for="iss-filter-veh">Veicolo</label>
               <select id="iss-filter-veh" class="select" x-model="issueFilters.vehicle_id" @change="loadIssues()">
                 <option value="">Tutti</option>
-                <optgroup label="Veicoli attivi">
-                  <template x-for="v in scopedVehiclesWithHistory().active" :key="v.id">
-                    <option :value="String(v.id)" x-text="`${v.name} (${v.plate})`"></option>
-                  </template>
-                </optgroup>
-                <optgroup label="Auto sostituite / archiviate" x-show="scopedVehiclesWithHistory().archived.length > 0">
-                  <template x-for="v in scopedVehiclesWithHistory().archived" :key="v.id">
-                    <option :value="String(v.id)" x-text="`${v.name} (${v.plate}) [Archiviata]`"></option>
-                  </template>
-                </optgroup>
+                <template x-for="v in scopedVehiclesWithHistory().all" :key="v.id">
+                  <option :value="String(v.id)" x-text="v.is_active ? `${v.name} (${v.plate})` : `${v.name} (${v.plate}) [Archiviata]`"></option>
+                </template>
               </select>
             </div>
             <div class="field">
@@ -1709,16 +1694,9 @@
               <label class="label" for="media-filter-veh">Veicolo</label>
               <select id="media-filter-veh" class="select" x-model="mediaFilters.vehicle_id" @change="loadMedia()">
                 <option value="">Tutti</option>
-                <optgroup label="Veicoli attivi">
-                  <template x-for="v in scopedVehiclesWithHistory().active" :key="v.id">
-                    <option :value="String(v.id)" x-text="`${v.name} (${v.plate})`"></option>
-                  </template>
-                </optgroup>
-                <optgroup label="Auto sostituite / archiviate" x-show="scopedVehiclesWithHistory().archived.length > 0">
-                  <template x-for="v in scopedVehiclesWithHistory().archived" :key="v.id">
-                    <option :value="String(v.id)" x-text="`${v.name} (${v.plate}) [Archiviata]`"></option>
-                  </template>
-                </optgroup>
+                <template x-for="v in scopedVehiclesWithHistory().all" :key="v.id">
+                  <option :value="String(v.id)" x-text="v.is_active ? `${v.name} (${v.plate})` : `${v.name} (${v.plate}) [Archiviata]`"></option>
+                </template>
               </select>
             </div>
             <div class="field">
@@ -1838,16 +1816,9 @@
               <label class="label" for="rep-veh">Veicolo</label>
               <select id="rep-veh" class="select" x-model="reportFilters.vehicle_id" @change="loadReportPreview()">
                 <option value="">Tutti</option>
-                <optgroup label="Veicoli attivi">
-                  <template x-for="v in scopedVehiclesWithHistory().active" :key="v.id">
-                    <option :value="String(v.id)" x-text="`${v.name} (${v.plate})`"></option>
-                  </template>
-                </optgroup>
-                <optgroup label="Auto sostituite / archiviate" x-show="scopedVehiclesWithHistory().archived.length > 0">
-                  <template x-for="v in scopedVehiclesWithHistory().archived" :key="v.id">
-                    <option :value="String(v.id)" x-text="`${v.name} (${v.plate}) [Archiviata]`"></option>
-                  </template>
-                </optgroup>
+                <template x-for="v in scopedVehiclesWithHistory().all" :key="v.id">
+                  <option :value="String(v.id)" x-text="v.is_active ? `${v.name} (${v.plate})` : `${v.name} (${v.plate}) [Archiviata]`"></option>
+                </template>
               </select>
               <label class="check-row mt-1" x-show="selectedVehicleHasPredecessor(reportFilters.vehicle_id)">
                 <input type="checkbox" x-model="reportFilters.include_chain" @change="loadReportPreview()" />
@@ -2661,16 +2632,9 @@
               <div class="field">
                 <label class="label">Veicolo</label>
                 <select class="select" required x-model="retroForm.vehicle_id" x-effect="allVehiclesHistory.length; dashboard.vehicles.length; retroForm.vehicle_id; $nextTick(() => { $el.value = String(retroForm.vehicle_id || ''); })" @change="onRetroVehicleChange()">
-                  <optgroup label="Veicoli attivi">
-                    <template x-for="v in scopedVehiclesWithHistory().active" :key="v.id">
-                      <option :value="String(v.id)" x-text="`${v.name} (${v.plate})`"></option>
-                    </template>
-                  </optgroup>
-                  <optgroup label="Auto sostituite / archiviate" x-show="scopedVehiclesWithHistory().archived.length > 0">
-                    <template x-for="v in scopedVehiclesWithHistory().archived" :key="v.id">
-                      <option :value="String(v.id)" x-text="`${v.name} (${v.plate}) [Archiviata]`"></option>
-                    </template>
-                  </optgroup>
+                  <template x-for="v in scopedVehiclesWithHistory().all" :key="v.id">
+                    <option :value="String(v.id)" x-text="v.is_active ? `${v.name} (${v.plate})` : `${v.name} (${v.plate}) [Archiviata]`"></option>
+                  </template>
                 </select>
                 <div class="alert alert-info alert-compact mt-2" x-show="vehicleByIdAny(retroForm.vehicle_id) && vehicleByIdAny(retroForm.vehicle_id).is_active === false">
                   Veicolo archiviato/sostituito: il viaggio verrà registrato nello storico dell'auto aggiornando numerazione e rollover senza riattivare il veicolo.
@@ -3066,12 +3030,7 @@
               <div class="field">
                 <label class="label">Veicolo</label>
                 <select class="select" required x-model="refuelForm.vehicle_id" x-effect="allVehiclesHistory.length; dashboard.vehicles.length; refuelForm.vehicle_id; $nextTick(() => { $el.value = String(refuelForm.vehicle_id || ''); })" @change="onRefuelVehicleChange()">
-                  <optgroup label="Veicoli attivi">
-                    <template x-for="v in scopedVehiclesWithHistory().active" :key="v.id"><option :value="String(v.id)" x-text="`${v.name} (${v.plate})`"></option></template>
-                  </optgroup>
-                  <optgroup label="Auto sostituite / archiviate" x-show="scopedVehiclesWithHistory().archived.length > 0">
-                    <template x-for="v in scopedVehiclesWithHistory().archived" :key="v.id"><option :value="String(v.id)" x-text="`${v.name} (${v.plate}) [Archiviata]`"></option></template>
-                  </optgroup>
+                  <template x-for="v in scopedVehiclesWithHistory().all" :key="v.id"><option :value="String(v.id)" x-text="v.is_active ? `${v.name} (${v.plate})` : `${v.name} (${v.plate}) [Archiviata]`"></option></template>
                 </select>
                 <div class="alert alert-info alert-compact mt-2" x-show="vehicleByIdAny(refuelForm.vehicle_id) && vehicleByIdAny(refuelForm.vehicle_id).is_active === false">
                   Veicolo archiviato/sostituito: il rifornimento aggiornerà i cicli e i costi storici dell'auto senza riattivarla.
@@ -4035,11 +3994,11 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/vendor/chart.umd.min.js"></script>
-<script src="/static/js/icons.js?v=26"></script>
-<script src="/static/js/media.js?v=26"></script>
-<script src="/static/js/db.js?v=26"></script>
-<script src="/static/js/api.js?v=26"></script>
-<script src="/static/js/sync.js?v=26"></script>
-<script src="/static/js/app.js?v=26"></script>
+<script src="/static/js/icons.js?v=27"></script>
+<script src="/static/js/media.js?v=27"></script>
+<script src="/static/js/db.js?v=27"></script>
+<script src="/static/js/api.js?v=27"></script>
+<script src="/static/js/sync.js?v=27"></script>
+<script src="/static/js/app.js?v=27"></script>
 <script defer src="/static/js/vendor/alpine.min.js"></script>
 {% endblock %}

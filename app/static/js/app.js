@@ -700,10 +700,20 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
           this.vehiclePredecessorChain(vid).forEach((cv) => scopedSet.add(Number(cv.id)));
         });
         archived = historyAll.filter(
-          (v) => !v.is_active && (scopedSet.has(Number(v.id)) || Number(v.budget_id) === Number(ab.id))
+          (v) => !v.is_active && (scopedSet.has(Number(v.id)) || Number(v.budget_id) === Number(ab.id) || v.budget_id === null)
         );
       }
       return { active, archived, all: [...active, ...archived] };
+    },
+
+    archivedVehiclesCount() {
+      return (this.allVehiclesHistory || []).filter((v) => !v.is_active).length;
+    },
+
+    revealArchivedVehicles() {
+      this.showArchivedVehicles = true;
+      this.showAllFleetVehicles = true;
+      return this.loadFleet();
     },
 
     selectedVehicleHasPredecessor(vehicleId) {

@@ -47,7 +47,7 @@ def _sync_budget_vehicles(db: Session, budget: Budget, vehicle_ids: list[int]) -
             )
         vehicles_by_id[vid] = v
 
-    for existing_v in db.scalars(select(Vehicle).where(Vehicle.budget_id == budget.id)):
+    for existing_v in db.scalars(select(Vehicle).where(Vehicle.budget_id == budget.id, Vehicle.is_active.is_(True))):
         if existing_v.id not in vehicles_by_id:
             existing_v.budget_id = None
 
