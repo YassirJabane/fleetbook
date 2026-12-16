@@ -1,3 +1,5 @@
+from collections import deque
+from collections.abc import Iterable
 from datetime import date
 
 from fastapi import HTTPException, status
@@ -15,6 +17,61 @@ from app.schemas.common import VehicleReplaceIn
 from app.services import budget_engine
 from app.services.audit_engine import log_audit
 from app.utils.time import now_rome, to_rome
+
+
+def get_vehicle_predecessor_chain_ids(db: Session, vehicle_id: int) -> list[int]:
+    """Restituisce gli ID della catena dal capostipite fino a `vehicle_id`."""
+    v = db.get(Vehicle, vehicle_id)
+    if not v:
+        return [vehicle_id]
+    chain: list[int] = [v.id]
+    visited: set[int] = {v.id}
+    curr = v
+    while curr.replaces_vehicle_id is not None and curr.replaces_vehicle_id not in visited:
+        prev = db.get(Vehicle, curr.replaces_vehicle_id)
+        if not prev:
+            break
+        visited.add(prev.id)
+        chain.append(prev.id)
+        curr = prev
+    chain.reverse()
+    return chain
+
+
+def get_vehicle_full_chain_ids(db: Session, vehicle_id: int) -> list[int]:
+    """Restituisce l'intera catena connessa ordinata dal veicolo più vecchio al più recente."""
+    ancestors = get_vehicle_predecessor_chain_ids(db, vehicle_id)
+    root_id = ancestors[0]
+    ordered: list[int] = []
+    visited: set[int] = set()
+    queue: deque[int] = deque([root_id])
+    while queue:
+        cid = queue.popleft()
+        if cid in visited:
+            continue
+        visited.add(cid)
+        ordered.append(cid)
+        children = list(
+            db.scalars(
+                select(Vehicle.id)
+                .where(Vehicle.replaces_vehicle_id == cid)
+                .order_by(Vehicle.rental_start_date.asc().nullslast(), Vehicle.id.asc())
+            )
+        )
+        for child_id in children:
+            if child_id not in visited:
+                queue.append(child_id)
+    return ordered or [vehicle_id]
+
+
+def expand_vehicle_ids_with_predecessors(db: Session, vehicle_ids: Iterable[int]) -> set[int]:
+    """Espande un insieme di ID veicolo includendo tutti i predecessori `replaces_vehicle_id`."""
+    expanded: set[int] = set()
+    for vid in vehicle_ids:
+        if vid is None:
+            continue
+        expanded.update(get_vehicle_predecessor_chain_ids(db, int(vid)))
+    return expanded
 
 
 def validate_replacement_link(
@@ -425,6 +482,8 @@ def replace_vehicle(
         },
         reason=payload.notes,
     )
+    from app.services import trip_engine
+    trip_engine.renumber_vehicle_trips(db, new_v.id)
     db.commit()
     db.refresh(old_v)
     db.refresh(new_v)

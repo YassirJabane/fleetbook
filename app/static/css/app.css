@@ -2113,3 +2113,76 @@ select option.opt-unassigned {
     scroll-behavior: auto !important;
   }
 }
+
+/* Linea temporale cambio veicolo mid-rent */
+.swap-timeline-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 0;
+}
+.swap-timeline-row::before,
+.swap-timeline-row::after {
+  content: "";
+  flex: 1 1 24px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--primary) 35%, var(--border-strong)));
+}
+.swap-timeline-row::after {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--primary) 35%, var(--border-strong)), transparent);
+}
+.swap-timeline-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--primary-soft) 55%, var(--bg-elevated));
+  border: 1px dashed color-mix(in srgb, var(--primary) 42%, var(--border-strong));
+  box-shadow: var(--shadow-sm);
+  max-width: 100%;
+}
+.swap-timeline-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  font-size: 12.5px;
+  color: var(--text);
+  min-width: 0;
+}
+.swap-timeline-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 700;
+  font-size: 11.5px;
+  color: var(--primary);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.swap-timeline-tr > .swap-timeline-td {
+  padding: 8px 10px;
+  background: color-mix(in srgb, var(--primary-soft) 40%, var(--bg-elevated));
+  border-top: 1px dashed color-mix(in srgb, var(--primary) 40%, var(--border-strong));
+  border-bottom: 1px dashed color-mix(in srgb, var(--primary) 40%, var(--border-strong));
+}
+.swap-timeline-tr .swap-timeline-card {
+  width: 100%;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  padding: 2px 4px;
+}
+@media (max-width: 640px) {
+  .swap-timeline-row::before,
+  .swap-timeline-row::after {
+    display: none;
+  }
+  .swap-timeline-card {
+    width: 100%;
+  }
+}

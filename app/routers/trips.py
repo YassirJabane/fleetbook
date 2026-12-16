@@ -23,7 +23,7 @@ from app.schemas.common import (
     TripStopIn,
     TripUpdateIn,
 )
-from app.services import budget_engine, convoy_engine, trip_engine
+from app.services import budget_engine, convoy_engine, rental_engine, trip_engine
 from app.utils.time import to_rome
 
 router = APIRouter(prefix="/api/trips", tags=["trips"])
@@ -93,6 +93,8 @@ def serialize_trip(db: Session, trip: Trip) -> dict:
         "vehicle_id": trip.vehicle_id,
         "vehicle_name": vehicle.name if vehicle else f"#{trip.vehicle_id}",
         "vehicle_plate": vehicle.plate if vehicle else "-",
+        "vehicle_is_active": vehicle.is_active if vehicle else True,
+        "replaces_vehicle_id": vehicle.replaces_vehicle_id if vehicle else None,
         "driver_id": trip.driver_id,
         "driver_name": users_map.get(trip.driver_id, "Non attribuito") if trip.driver_id else "Non attribuito",
         "status": trip.status.value,
@@ -114,6 +116,7 @@ def serialize_trip(db: Session, trip: Trip) -> dict:
 @router.get("")
 def list_trips(
     vehicle_id: int | None = None,
+    include_chain: bool = True,
     driver_id: int | None = None,
     trip_status: TripStatus | None = None,
     trip_type: TripType | None = None,
@@ -136,8 +139,16 @@ def list_trips(
         )
         budget_vehicle_ids = budget_engine.get_budget_vehicle_ids(db, budget_id)
 
+    target_vids: list[int] = []
+    rank: dict[int, int] = {}
     if vehicle_id is not None:
-        stmt = select(Trip).order_by(
+        target_vids = (
+            rental_engine.get_vehicle_predecessor_chain_ids(db, vehicle_id)
+            if include_chain
+            else [vehicle_id]
+        )
+        rank = {vid: idx for idx, vid in enumerate(target_vids)}
+        stmt = select(Trip).where(Trip.vehicle_id.in_(target_vids)).order_by(
             Trip.start_odometer.desc(),
             func.coalesce(Trip.end_odometer, Trip.start_odometer).desc(),
             Trip.id.desc(),
@@ -145,15 +156,14 @@ def list_trips(
     else:
         stmt = select(Trip).order_by(Trip.started_at.desc(), Trip.id.desc())
 
-    if vehicle_id is not None:
-        stmt = stmt.where(Trip.vehicle_id == vehicle_id)
     if driver_id is not None:
         stmt = stmt.where(Trip.driver_id == driver_id)
     if trip_status is not None:
         stmt = stmt.where(Trip.status == trip_status)
 
     out_limit = max(1, min(limit, 500))
-    scan_limit = max(out_limit, 500) if selected_budget is not None else out_limit
+    need_full_scan = selected_budget is not None or len(target_vids) > 1 or date_from is not None or date_to is not None or trip_type is not None
+    scan_limit = max(out_limit, 500) if need_full_scan else out_limit
 
     matched_trips: list[Trip] = []
     for t in db.scalars(stmt.limit(scan_limit)):
@@ -170,10 +180,26 @@ def list_trips(
             continue
         matched_trips.append(t)
 
-    if vehicle_id is None:
+    if vehicle_id is not None:
+        matched_trips.sort(
+            key=lambda t: (
+                rank.get(t.vehicle_id, 0),
+                t.start_odometer,
+                t.end_odometer if t.end_odometer is not None else t.start_odometer,
+                t.id,
+            ),
+            reverse=True,
+        )
+    else:
+        vid_set = {t.vehicle_id for t in matched_trips}
+        depth_by_vid = {
+            vid: len(rental_engine.get_vehicle_predecessor_chain_ids(db, vid))
+            for vid in vid_set
+        }
         matched_trips.sort(
             key=lambda t: (
                 (to_rome(t.started_at).date() if to_rome(t.started_at) else date.min),
+                depth_by_vid.get(t.vehicle_id, 1),
                 t.start_odometer,
                 t.end_odometer if t.end_odometer is not None else t.start_odometer,
                 t.id,

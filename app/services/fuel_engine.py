@@ -731,7 +731,7 @@ def create_refuel(
 ) -> Refuel:
     begin_immediate(db)
     vehicle = db.get(Vehicle, vehicle_id)
-    if not vehicle or not vehicle.is_active:
+    if not vehicle:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Veicolo non trovato")
 
     eff_budget_id = budget_id if budget_id is not None else vehicle.budget_id

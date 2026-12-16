@@ -20,7 +20,7 @@ from app.models.system import AppSetting
 from app.models.trip import Trip, TripPassenger, TripSegment
 from app.models.user import User
 from app.models.vehicle import Vehicle
-from app.services import accounting_engine, budget_engine, convoy_engine
+from app.services import accounting_engine, budget_engine, convoy_engine, rental_engine
 from app.utils.money import ZERO, D, quantize_eur, quantize_liters
 from app.utils.time import format_it_date, format_it_dt, now_rome, to_rome
 
@@ -41,6 +41,7 @@ def query_trips_report_rows(
     date_from: datetime | None = None,
     date_to: datetime | None = None,
     vehicle_id: int | None = None,
+    include_chain: bool = True,
     user_id: int | None = None,
     driver_id: int | None = None,
     trip_type: TripType | None = None,
@@ -56,8 +57,15 @@ def query_trips_report_rows(
         .where(Trip.status != TripStatus.CANCELLED, TripSegment.status != SegmentStatus.CANCELLED)
         .order_by(TripSegment.started_at.desc(), TripSegment.id.desc())
     )
+    rank: dict[int, int] = {}
     if vehicle_id is not None:
-        stmt = stmt.where(TripSegment.vehicle_id == vehicle_id)
+        target_vids = (
+            rental_engine.get_vehicle_predecessor_chain_ids(db, vehicle_id)
+            if include_chain
+            else [vehicle_id]
+        )
+        rank = {vid: idx for idx, vid in enumerate(target_vids)}
+        stmt = stmt.where(TripSegment.vehicle_id.in_(target_vids))
     if driver_id is not None:
         stmt = stmt.where(TripSegment.driver_id == driver_id)
     if trip_type is not None:
@@ -71,6 +79,7 @@ def query_trips_report_rows(
     if vehicle_id is not None:
         rows_raw.sort(
             key=lambda item: (
+                rank.get(item[0].vehicle_id, 0),
                 item[0].start_odometer,
                 item[0].end_odometer if item[0].end_odometer is not None else item[0].start_odometer,
                 item[0].id,
@@ -154,6 +163,7 @@ def query_fuel_report_rows(
     date_from: datetime | None = None,
     date_to: datetime | None = None,
     vehicle_id: int | None = None,
+    include_chain: bool = True,
     budget_id: int | None = None,
 ) -> list[dict[str, Any]]:
     users_map = {u.id: u.full_name for u in db.scalars(select(User))}
@@ -164,12 +174,29 @@ def query_fuel_report_rows(
         .where(Refuel.status == RefuelStatus.ACTIVE)
         .order_by(Refuel.refuel_date.desc(), Refuel.id.desc())
     )
+    rank: dict[int, int] = {}
     if vehicle_id is not None:
-        stmt = stmt.where(Refuel.vehicle_id == vehicle_id)
+        target_vids = (
+            rental_engine.get_vehicle_predecessor_chain_ids(db, vehicle_id)
+            if include_chain
+            else [vehicle_id]
+        )
+        rank = {vid: idx for idx, vid in enumerate(target_vids)}
+        stmt = stmt.where(Refuel.vehicle_id.in_(target_vids))
     if budget_id is not None:
         stmt = stmt.where(Refuel.budget_id == budget_id)
 
     refuels_list = list(db.scalars(stmt))
+    if vehicle_id is not None:
+        refuels_list.sort(
+            key=lambda r: (
+                rank.get(r.vehicle_id, 0),
+                r.odometer,
+                r.refuel_date,
+                r.id,
+            ),
+            reverse=True,
+        )
     vids = sorted({r.vehicle_id for r in refuels_list})
     delta_map: dict[int, int | None] = {}
     if vids:
@@ -617,6 +644,7 @@ def export_report(
             date_from=flt.get("date_from"),
             date_to=flt.get("date_to"),
             vehicle_id=flt.get("vehicle_id"),
+            include_chain=flt.get("include_chain", True),
             user_id=flt.get("user_id"),
             driver_id=flt.get("driver_id"),
             trip_type=flt.get("trip_type"),
@@ -647,6 +675,7 @@ def export_report(
             date_from=flt.get("date_from"),
             date_to=flt.get("date_to"),
             vehicle_id=flt.get("vehicle_id"),
+            include_chain=flt.get("include_chain", True),
             budget_id=flt.get("budget_id"),
         )
         headers = [

@@ -69,10 +69,15 @@ def _subtract_intervals(target_start: int, target_end: int, covered: list[tuple[
 
 def renumber_vehicle_trips(db: Session, vehicle_id: int) -> int:
     """
-    Assegna in modo deterministico il progressivo `trip_number` (1..N) per veicolo
-    ordinando tutti i viaggi reali non annullati in base al chilometraggio (e cronologia a parità).
+    Assegna in modo deterministico il progressivo `trip_number` (1..N) lungo l'intera catena
+    di sostituzione (`replaces_vehicle_id`), ordinando i viaggi reali non annullati per
+    generazione veicolo nella catena e quindi per chilometraggio (e cronologia a parità).
     """
-    trips = list(db.scalars(select(Trip).where(Trip.vehicle_id == vehicle_id)))
+    from app.services import rental_engine
+
+    chain_ids = rental_engine.get_vehicle_full_chain_ids(db, vehicle_id)
+    rank = {vid: idx for idx, vid in enumerate(chain_ids)}
+    trips = list(db.scalars(select(Trip).where(Trip.vehicle_id.in_(chain_ids))))
     real_trips: list[Trip] = []
     for t in trips:
         if t.status == TripStatus.CANCELLED or t.is_placeholder:
@@ -82,6 +87,7 @@ def renumber_vehicle_trips(db: Session, vehicle_id: int) -> int:
 
     real_trips.sort(
         key=lambda t: (
+            rank.get(t.vehicle_id, 0),
             t.start_odometer,
             t.end_odometer if t.end_odometer is not None else t.start_odometer,
             to_rome(t.started_at) or now_rome(),
@@ -95,11 +101,20 @@ def renumber_vehicle_trips(db: Session, vehicle_id: int) -> int:
 
 
 def renumber_all_vehicles_trips(db: Session) -> int:
-    """Rinumera i viaggi in ordine chilometrico per tutti i veicoli che hanno viaggi."""
+    """Rinumera i viaggi in ordine chilometrico per tutte le catene di veicoli che hanno viaggi."""
+    from app.services import rental_engine
+
     vids = sorted({int(vid) for vid in db.scalars(select(Trip.vehicle_id).distinct())})
+    seen: set[int] = set()
+    chains_count = 0
     for vid in vids:
+        if vid in seen:
+            continue
+        chain_ids = rental_engine.get_vehicle_full_chain_ids(db, vid)
         renumber_vehicle_trips(db, vid)
-    return len(vids)
+        seen.update(chain_ids)
+        chains_count += 1
+    return chains_count
 
 
 def reconcile_vehicle_anomalies(
@@ -990,7 +1005,7 @@ def create_retroactive_trip(
     begin_immediate(db)
 
     vehicle = db.get(Vehicle, vehicle_id)
-    if not vehicle or not vehicle.is_active:
+    if not vehicle:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Veicolo non trovato")
 
     if not driver.is_active:

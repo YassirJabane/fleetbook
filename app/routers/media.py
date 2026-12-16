@@ -11,7 +11,7 @@ from app.models.trip import Trip, TripSegment
 from app.models.user import User
 from app.models.vehicle import Vehicle, VehicleDocument, VehicleIssue
 from app.schemas.common import MediaReviewIn
-from app.services import budget_engine
+from app.services import budget_engine, rental_engine
 from app.services.audit_engine import log_audit
 from app.services.image_engine import delete_media_file_from_disk, resolve_media_path, save_uploaded_media
 from app.utils.time import now_rome
@@ -178,6 +178,7 @@ def list_media(
     entity_type: str | None = None,
     review_status: str | None = None,
     vehicle_id: int | None = None,
+    include_chain: bool = True,
     uploaded_by_id: int | None = None,
     budget_id: int | None = None,
     only_images: bool = False,
@@ -228,6 +229,14 @@ def list_media(
         "flagged": sum(1 for m, _ in workspace_rows if m.review_status == "FLAGGED"),
     }
 
+    target_vids_set: set[int] | None = None
+    if vehicle_id is not None:
+        target_vids_set = set(
+            rental_engine.get_vehicle_predecessor_chain_ids(db, vehicle_id)
+            if include_chain
+            else [vehicle_id]
+        )
+
     items: list[dict] = []
     for _m, item in workspace_rows:
         if only_images and not item["is_image"]:
@@ -236,7 +245,7 @@ def list_media(
             continue
         if review_status and item["review_status"] != review_status:
             continue
-        if vehicle_id is not None and item["vehicle_id"] != vehicle_id:
+        if target_vids_set is not None and item["vehicle_id"] not in target_vids_set:
             continue
         if uploaded_by_id is not None and item["uploaded_by_id"] != uploaded_by_id:
             continue

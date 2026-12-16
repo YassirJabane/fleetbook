@@ -14,7 +14,7 @@ from app.models.refuel import Refuel, RefuelCycle
 from app.models.user import User
 from app.models.vehicle import Vehicle
 from app.schemas.common import RefuelCreateIn, RefuelRectifyIn
-from app.services import accounting_engine, budget_engine, fuel_engine, trip_engine
+from app.services import accounting_engine, budget_engine, fuel_engine, rental_engine, trip_engine
 from app.services.audit_engine import log_audit
 from app.utils.money import D, quantize_eur, quantize_price_liter, resolve_monetary_input
 
@@ -39,6 +39,8 @@ def _serialize_refuel(
         "vehicle_id": r.vehicle_id,
         "vehicle_name": v.name if v else f"#{r.vehicle_id}",
         "vehicle_plate": v.plate if v else "-",
+        "vehicle_is_active": v.is_active if v else True,
+        "replaces_vehicle_id": v.replaces_vehicle_id if v else None,
         "payer_id": r.payer_id,
         "payer_name": payer.full_name if payer else f"#{r.payer_id}",
         "recorded_by_id": r.recorded_by_id,
@@ -70,16 +72,24 @@ def _serialize_refuel(
 @router.get("")
 def list_refuels(
     vehicle_id: int | None = None,
+    include_chain: bool = True,
     budget_id: int | None = None,
     include_voided: bool = False,
     db: Session = Depends(get_db),
     _user: User = Depends(get_current_user),
 ) -> list[dict]:
     stmt = select(Refuel).order_by(Refuel.refuel_date.desc(), Refuel.id.desc())
+    rank: dict[int, int] = {}
     if vehicle_id is not None:
-        stmt = stmt.where(Refuel.vehicle_id == vehicle_id)
+        target_vids = (
+            rental_engine.get_vehicle_predecessor_chain_ids(db, vehicle_id)
+            if include_chain
+            else [vehicle_id]
+        )
+        rank = {vid: idx for idx, vid in enumerate(target_vids)}
+        stmt = stmt.where(Refuel.vehicle_id.in_(target_vids))
     if budget_id is not None:
-        owned_vids = set(db.scalars(select(Vehicle.id).where(Vehicle.budget_id == budget_id)))
+        owned_vids = budget_engine.get_budget_vehicle_ids(db, budget_id)
         if owned_vids:
             stmt = stmt.where(
                 or_(
@@ -93,6 +103,16 @@ def list_refuels(
         r for r in db.scalars(stmt)
         if include_voided or r.status == RefuelStatus.ACTIVE
     ]
+    if vehicle_id is not None:
+        filtered.sort(
+            key=lambda r: (
+                rank.get(r.vehicle_id, 0),
+                r.odometer,
+                r.refuel_date,
+                r.id,
+            ),
+            reverse=True,
+        )
     vids = sorted({r.vehicle_id for r in filtered})
     delta_map: dict[int, tuple[int | None, int | None]] = {}
     if vids:
@@ -128,6 +148,7 @@ def list_refuels(
 @router.get("/cycles")
 def list_cycles(
     vehicle_id: int | None = None,
+    include_chain: bool = True,
     budget_id: int | None = None,
     db: Session = Depends(get_db),
     _user: User = Depends(get_current_user),
@@ -135,15 +156,28 @@ def list_cycles(
     vehicles = {v.id: v for v in db.scalars(select(Vehicle))}
     users_map = {u.id: u.full_name for u in db.scalars(select(User))}
     stmt = select(RefuelCycle).order_by(RefuelCycle.vehicle_id.asc(), RefuelCycle.start_odometer.desc(), RefuelCycle.id.desc())
+    rank: dict[int, int] = {}
     if vehicle_id is not None:
-        stmt = stmt.where(RefuelCycle.vehicle_id == vehicle_id)
+        target_vids = (
+            rental_engine.get_vehicle_predecessor_chain_ids(db, vehicle_id)
+            if include_chain
+            else [vehicle_id]
+        )
+        rank = {vid: idx for idx, vid in enumerate(target_vids)}
+        stmt = stmt.where(RefuelCycle.vehicle_id.in_(target_vids))
     if budget_id is not None:
         vids = budget_engine.get_budget_vehicle_ids(db, budget_id)
         if not vids:
             return []
         stmt = stmt.where(RefuelCycle.vehicle_id.in_(vids))
+    cycles_list = list(db.scalars(stmt))
+    if vehicle_id is not None:
+        cycles_list.sort(
+            key=lambda c: (rank.get(c.vehicle_id, 0), c.start_odometer, c.id),
+            reverse=True,
+        )
     result = []
-    for c in db.scalars(stmt):
+    for c in cycles_list:
         v_obj = vehicles.get(c.vehicle_id)
         lit_dec = D(c.total_liters)
         km_per_liter: float | None = None
@@ -159,6 +193,9 @@ def list_cycles(
                 "id": c.id,
                 "vehicle_id": c.vehicle_id,
                 "vehicle_name": v_obj.name if v_obj else f"#{c.vehicle_id}",
+                "vehicle_plate": v_obj.plate if v_obj else "-",
+                "vehicle_is_active": v_obj.is_active if v_obj else True,
+                "replaces_vehicle_id": v_obj.replaces_vehicle_id if v_obj else None,
                 "start_odometer": c.start_odometer,
                 "end_odometer": c.end_odometer,
                 "total_km": c.total_km,

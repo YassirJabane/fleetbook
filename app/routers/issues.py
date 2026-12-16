@@ -10,7 +10,7 @@ from app.models.enums import IssueStatus, NotificationSeverity
 from app.models.user import User
 from app.models.vehicle import Vehicle, VehicleEvent, VehicleIssue
 from app.schemas.common import IssueCreateIn, IssueUpdateIn
-from app.services import budget_engine
+from app.services import budget_engine, rental_engine
 from app.services.audit_engine import log_audit
 from app.services.notification_engine import create_notification
 from app.utils.time import now_rome
@@ -42,6 +42,7 @@ def _serialize_issue(db: Session, issue: VehicleIssue) -> dict:
 @router.get("")
 def list_issues(
     vehicle_id: int | None = None,
+    include_chain: bool = True,
     issue_status: IssueStatus | None = None,
     budget_id: int | None = None,
     db: Session = Depends(get_db),
@@ -49,7 +50,12 @@ def list_issues(
 ) -> list[dict]:
     stmt = select(VehicleIssue).order_by(VehicleIssue.created_at.desc(), VehicleIssue.id.desc())
     if vehicle_id is not None:
-        stmt = stmt.where(VehicleIssue.vehicle_id == vehicle_id)
+        target_vids = (
+            rental_engine.get_vehicle_predecessor_chain_ids(db, vehicle_id)
+            if include_chain
+            else [vehicle_id]
+        )
+        stmt = stmt.where(VehicleIssue.vehicle_id.in_(target_vids))
     if issue_status is not None:
         stmt = stmt.where(VehicleIssue.status == issue_status)
     if budget_id is not None:

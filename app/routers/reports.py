@@ -19,6 +19,7 @@ def preview_report(
     date_from: datetime | None = None,
     date_to: datetime | None = None,
     vehicle_id: int | None = None,
+    include_chain: bool = True,
     user_id: int | None = None,
     driver_id: int | None = None,
     trip_type: TripType | None = None,
@@ -55,6 +56,7 @@ def preview_report(
             date_from=date_from,
             date_to=date_to,
             vehicle_id=vehicle_id,
+            include_chain=include_chain,
             user_id=user_id,
             driver_id=driver_id,
             trip_type=trip_type,
@@ -63,7 +65,7 @@ def preview_report(
         )
     elif kind == "fuel":
         rows = export_engine.query_fuel_report_rows(
-            db, date_from=date_from, date_to=date_to, vehicle_id=vehicle_id, budget_id=budget_id
+            db, date_from=date_from, date_to=date_to, vehicle_id=vehicle_id, include_chain=include_chain, budget_id=budget_id
         )
     else:
         rows = export_engine.query_accounting_report_rows(db, budget_id=budget_id)
@@ -78,6 +80,7 @@ def download_report(
     date_from: datetime | None = None,
     date_to: datetime | None = None,
     vehicle_id: int | None = None,
+    include_chain: bool = True,
     user_id: int | None = None,
     driver_id: int | None = None,
     trip_type: TripType | None = None,
@@ -108,6 +111,7 @@ def download_report(
                 "date_from": date_from,
                 "date_to": date_to,
                 "vehicle_id": vehicle_id,
+                "include_chain": include_chain,
                 "user_id": effective_user_id,
                 "driver_id": driver_id,
                 "trip_type": trip_type,

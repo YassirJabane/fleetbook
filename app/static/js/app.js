@@ -106,7 +106,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     issues: [],
     mediaItems: [],
     mediaCounts: { total: 0, pending: 0, verified: 0, flagged: 0 },
-    mediaFilters: { review_status: "", entity_type: "", vehicle_id: "", uploaded_by_id: "" },
+    mediaFilters: { review_status: "", entity_type: "", vehicle_id: "", include_chain: true, uploaded_by_id: "" },
     auditLogs: [],
     dbDiagnostics: null,
     dbRepairResult: null,
@@ -117,9 +117,9 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     unreadNotificationsCount: 0,
     pushState: { supported: false, permission: "default", subscribed: false, subscribedCount: 0, busy: false, isIosNeedsInstall: false },
     reportPreview: { kind: "trips", rows: [], count: 0, statement: null },
-    reportFilters: { kind: "trips", vehicle_id: "", driver_id: "", user_id: "", budget_id: initialBudgetId, trip_type: "", destination: "", date_from: "", date_to: "" },
-    tripFilters: { vehicle_id: "", status: "", trip_type: "", driver_id: "", date_from: "", date_to: "", search: "" },
-    refuelFilters: { vehicle_id: "" },
+    reportFilters: { kind: "trips", vehicle_id: "", include_chain: true, driver_id: "", user_id: "", budget_id: initialBudgetId, trip_type: "", destination: "", date_from: "", date_to: "" },
+    tripFilters: { vehicle_id: "", include_chain: true, status: "", trip_type: "", driver_id: "", date_from: "", date_to: "", search: "" },
+    refuelFilters: { vehicle_id: "", include_chain: true },
     issueFilters: { vehicle_id: "", status: "" },
     ledgerFilters: { user_id: "", entry_type: "", search: "" },
     selectedVehicleDetail: null,
@@ -662,6 +662,188 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
       });
     },
 
+    vehicleByIdAny(id) {
+      if (id === null || id === undefined || id === "") return null;
+      const num = Number(id);
+      return (this.allVehiclesHistory || []).find((x) => Number(x.id) === num)
+        || (this.dashboard?.vehicles || []).find((x) => Number(x.id) === num)
+        || null;
+    },
+
+    vehiclePredecessorChain(vehicleId) {
+      const chain = [];
+      const seen = new Set();
+      let curr = this.vehicleByIdAny(vehicleId);
+      while (curr && !seen.has(Number(curr.id))) {
+        seen.add(Number(curr.id));
+        chain.push(curr);
+        curr = curr.replaces_vehicle_id ? this.vehicleByIdAny(curr.replaces_vehicle_id) : null;
+      }
+      return chain;
+    },
+
+    scopedVehiclesWithHistory() {
+      const active = this.orderedDashboardVehicles();
+      const activeIds = new Set(active.map((v) => Number(v.id)));
+      const ab = this.activeBudget;
+      const historyAll = this.allVehiclesHistory || [];
+      let archived = [];
+      if (!ab) {
+        archived = historyAll.filter((v) => !v.is_active && !activeIds.has(Number(v.id)));
+      } else {
+        const scopedSet = new Set([
+          ...activeIds,
+          ...(ab.vehicle_ids || []).map(Number),
+          ...(ab.vehicle_id ? [Number(ab.vehicle_id)] : []),
+        ]);
+        [...scopedSet].forEach((vid) => {
+          this.vehiclePredecessorChain(vid).forEach((cv) => scopedSet.add(Number(cv.id)));
+        });
+        archived = historyAll.filter(
+          (v) => !v.is_active && (scopedSet.has(Number(v.id)) || Number(v.budget_id) === Number(ab.id))
+        );
+      }
+      return { active, archived, all: [...active, ...archived] };
+    },
+
+    selectedVehicleHasPredecessor(vehicleId) {
+      const v = this.vehicleByIdAny(vehicleId);
+      return Boolean(v && v.replaces_vehicle_id);
+    },
+
+    vehicleSwapTransitionFor(newVehicleId) {
+      const newV = this.vehicleByIdAny(newVehicleId);
+      if (!newV || !newV.replaces_vehicle_id) return null;
+      const oldV = this.vehicleByIdAny(newV.replaces_vehicle_id);
+      if (!oldV) return null;
+      const rkm = newV.rental_km || null;
+      const swapDate = oldV.rental_end_date || newV.rental_start_date || (rkm ? rkm.rental_start_date : null);
+      const rolloverKm = rkm && rkm.rollover_km !== undefined && rkm.rollover_km !== null
+        ? Number(rkm.rollover_km)
+        : null;
+      const newStartOdo = newV.rental_start_odometer !== null && newV.rental_start_odometer !== undefined
+        ? Number(newV.rental_start_odometer)
+        : (rkm && rkm.start_odometer !== undefined && rkm.start_odometer !== null ? Number(rkm.start_odometer) : 0);
+      return {
+        oldVehicle: oldV,
+        newVehicle: newV,
+        swapDate,
+        oldFinalOdometer: Number(oldV.current_odometer || 0),
+        newStartOdometer: newStartOdo,
+        rolloverKm,
+      };
+    },
+
+    _buildSwapTimeline(rows, selectedVehicleId, includeChain, getVehIdFn, itemKeyFn, rowKind) {
+      const list = rows || [];
+      if (selectedVehicleId && includeChain !== false && this.selectedVehicleHasPredecessor(selectedVehicleId)) {
+        const chain = this.vehiclePredecessorChain(selectedVehicleId);
+        if (chain.length >= 2) {
+          const buckets = new Map();
+          chain.forEach((cv) => buckets.set(Number(cv.id), []));
+          const overflow = [];
+          list.forEach((row) => {
+            const vid = Number(getVehIdFn(row));
+            if (buckets.has(vid)) buckets.get(vid).push(row);
+            else overflow.push(row);
+          });
+          const hasAnyInChain = chain.some((cv) => (buckets.get(Number(cv.id)) || []).length > 0);
+          if (!hasAnyInChain && overflow.length === 0) return [];
+          const out = [];
+          chain.forEach((cv, idx) => {
+            (buckets.get(Number(cv.id)) || []).forEach((row) => {
+              out.push({ kind: rowKind, key: itemKeyFn(row), [rowKind]: row, transition: null });
+            });
+            if (idx < chain.length - 1) {
+              const oldV = chain[idx + 1];
+              const hasLower = chain.slice(idx + 1).some((lv) => (buckets.get(Number(lv.id)) || []).length > 0);
+              if (hasLower || (buckets.get(Number(cv.id)) || []).length > 0) {
+                const tr = this.vehicleSwapTransitionFor(cv.id);
+                if (tr) {
+                  out.push({
+                    kind: "swap",
+                    key: `swap-${rowKind}-${cv.id}-${oldV.id}`,
+                    [rowKind]: null,
+                    transition: tr,
+                  });
+                }
+              }
+            }
+          });
+          overflow.forEach((row) => {
+            out.push({ kind: rowKind, key: itemKeyFn(row), [rowKind]: row, transition: null });
+          });
+          return out;
+        }
+      }
+
+      const successorByOldId = new Map();
+      const scopedAll = this.scopedVehiclesWithHistory().all;
+      const scopedSet = new Set(scopedAll.map((v) => Number(v.id)));
+      scopedAll.forEach((v) => {
+        if (v.replaces_vehicle_id && scopedSet.has(Number(v.replaces_vehicle_id))) {
+          const oldId = Number(v.replaces_vehicle_id);
+          if (!successorByOldId.has(oldId) || v.is_active) {
+            successorByOldId.set(oldId, v);
+          }
+        }
+      });
+
+      const out = [];
+      const emittedNewIds = new Set();
+      list.forEach((row) => {
+        const vid = Number(getVehIdFn(row));
+        const succ = !selectedVehicleId ? successorByOldId.get(vid) : null;
+        if (succ && !emittedNewIds.has(Number(succ.id))) {
+          const tr = this.vehicleSwapTransitionFor(succ.id);
+          if (tr) {
+            emittedNewIds.add(Number(succ.id));
+            out.push({
+              kind: "swap",
+              key: `swap-${rowKind}-${succ.id}-${vid}`,
+              [rowKind]: null,
+              transition: tr,
+            });
+          }
+        }
+        out.push({ kind: rowKind, key: itemKeyFn(row), [rowKind]: row, transition: null });
+      });
+      return out;
+    },
+
+    tripsTimelineItems() {
+      return this._buildSwapTimeline(
+        this.filteredTrips(),
+        this.tripFilters.vehicle_id,
+        this.tripFilters.include_chain,
+        (t) => t.vehicle_id,
+        (t) => `t-${t.id}`,
+        "trip"
+      );
+    },
+
+    cyclesTimelineItems() {
+      return this._buildSwapTimeline(
+        this.cycles || [],
+        this.refuelFilters.vehicle_id,
+        this.refuelFilters.include_chain,
+        (c) => c.vehicle_id,
+        (c) => `c-${c.id}`,
+        "cycle"
+      );
+    },
+
+    refuelsTimelineItems() {
+      return this._buildSwapTimeline(
+        this.refuels || [],
+        this.refuelFilters.vehicle_id,
+        this.refuelFilters.include_chain,
+        (r) => r.vehicle_id,
+        (r) => `r-${r.id}`,
+        "refuel"
+      );
+    },
+
     groupNameById(budgetId) {
       if (!budgetId) return "";
       const b = this.budgets.find((x) => Number(x.id) === Number(budgetId));
@@ -1001,7 +1183,10 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
       const reqBudgetId = String(this.activeBudgetId || "");
       try {
         const params = new URLSearchParams();
-        if (this.tripFilters.vehicle_id) params.set("vehicle_id", this.tripFilters.vehicle_id);
+        if (this.tripFilters.vehicle_id) {
+          params.set("vehicle_id", this.tripFilters.vehicle_id);
+          if (this.tripFilters.include_chain === false) params.set("include_chain", "false");
+        }
         if (this.tripFilters.status) params.set("trip_status", this.tripFilters.status);
         if (this.tripFilters.trip_type) params.set("trip_type", this.tripFilters.trip_type);
         if (this.tripFilters.driver_id) params.set("driver_id", this.tripFilters.driver_id);
@@ -1082,6 +1267,9 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
       const reqBudgetId = String(this.activeBudgetId || "");
       try {
         const extra = this.refuelFilters.vehicle_id ? { vehicle_id: this.refuelFilters.vehicle_id } : {};
+        if (this.refuelFilters.vehicle_id && this.refuelFilters.include_chain === false) {
+          extra.include_chain = "false";
+        }
         const rq = this.budgetQs(extra);
         const [r, c] = await Promise.all([
           this.fetchWithCache("refuels" + rq, "/api/refuels" + rq),
@@ -1172,7 +1360,10 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         if (this.activeBudgetId) p.set("budget_id", this.activeBudgetId);
         if (this.mediaFilters.review_status) p.set("review_status", this.mediaFilters.review_status);
         if (this.mediaFilters.entity_type) p.set("entity_type", this.mediaFilters.entity_type);
-        if (this.mediaFilters.vehicle_id) p.set("vehicle_id", this.mediaFilters.vehicle_id);
+        if (this.mediaFilters.vehicle_id) {
+          p.set("vehicle_id", this.mediaFilters.vehicle_id);
+          if (this.mediaFilters.include_chain === false) p.set("include_chain", "false");
+        }
         if (this.mediaFilters.uploaded_by_id) p.set("uploaded_by_id", this.mediaFilters.uploaded_by_id);
         const qs = p.toString() ? `?${p.toString()}` : "";
         const res = await this.fetchWithCache("media" + qs, "/api/media" + qs);
@@ -1807,9 +1998,9 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     openRetroTripModal(vehicle = null) {
       const ab = this.activeBudget;
       const primaryId = ab ? (ab.vehicle_id || (Array.isArray(ab.vehicle_ids) && ab.vehicle_ids[0])) : null;
-      const ordered = this.orderedDashboardVehicles();
-      const groupVeh = primaryId ? ordered.find((x) => Number(x.id) === Number(primaryId)) : null;
-      const v = vehicle || groupVeh || ordered[0];
+      const scoped = this.scopedVehiclesWithHistory().all;
+      const groupVeh = primaryId ? scoped.find((x) => Number(x.id) === Number(primaryId)) : null;
+      const v = vehicle || groupVeh || scoped[0];
       const baseKm = v ? v.current_odometer : 0;
       const nowStr = this.toLocalInputDT(new Date());
       this.retroForm = {
@@ -1828,7 +2019,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
             start_odometer: baseKm,
             end_odometer: baseKm,
             passenger_ids: [],
-            budget_id: this.activeBudgetId ? String(this.activeBudgetId) : "",
+            budget_id: this.activeBudgetId ? String(this.activeBudgetId) : (v && v.budget_id ? String(v.budget_id) : ""),
           },
         ],
       };
@@ -1836,7 +2027,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     },
 
     onRetroVehicleChange() {
-      const v = this.orderedDashboardVehicles().find((x) => String(x.id) === String(this.retroForm.vehicle_id));
+      const v = this.vehicleByIdAny(this.retroForm.vehicle_id);
       if (v && this.retroForm.segments.length === 1) {
         this.retroForm.segments[0].start_odometer = v.current_odometer;
         this.retroForm.segments[0].end_odometer = v.current_odometer;
@@ -1948,7 +2139,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     },
 
     onRefuelVehicleChange() {
-      const v = this.orderedDashboardVehicles().find((x) => String(x.id) === String(this.refuelForm.vehicle_id));
+      const v = this.vehicleByIdAny(this.refuelForm.vehicle_id);
       if (v) {
         this.refuelForm.odometer = v.current_odometer;
       }
@@ -1979,9 +2170,9 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     openRefuelModal(vehicle = null) {
       const ab = this.activeBudget;
       const primaryId = ab ? (ab.vehicle_id || (Array.isArray(ab.vehicle_ids) && ab.vehicle_ids[0])) : null;
-      const ordered = this.orderedDashboardVehicles();
-      const groupVeh = primaryId ? ordered.find((x) => Number(x.id) === Number(primaryId)) : null;
-      const v = vehicle || groupVeh || ordered[0];
+      const scoped = this.scopedVehiclesWithHistory().all;
+      const groupVeh = primaryId ? scoped.find((x) => Number(x.id) === Number(primaryId)) : null;
+      const v = vehicle || groupVeh || scoped[0];
       this.refuelForm = {
         vehicle_id: v ? String(v.id) : "",
         payer_id: this.user.id ? String(this.user.id) : "",
@@ -1992,7 +2183,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         exchange_rate_zar_per_eur: String(this.zarPerEur || 20),
         liters: "",
         refuel_type: "FULL",
-        budget_id: this.activeBudgetId ? String(this.activeBudgetId) : "",
+        budget_id: this.activeBudgetId ? String(this.activeBudgetId) : (v && v.budget_id ? String(v.budget_id) : ""),
         notes: "",
         photo: null,
       };
@@ -2362,17 +2553,17 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     },
 
     async resetMediaFilters() {
-      this.mediaFilters = { review_status: "", entity_type: "", vehicle_id: "", uploaded_by_id: "" };
+      this.mediaFilters = { review_status: "", entity_type: "", vehicle_id: "", include_chain: true, uploaded_by_id: "" };
       await this.loadMedia();
     },
 
     async resetTripFilters() {
-      this.tripFilters = { vehicle_id: "", status: "", trip_type: "", driver_id: "", date_from: "", date_to: "", search: "" };
+      this.tripFilters = { vehicle_id: "", include_chain: true, status: "", trip_type: "", driver_id: "", date_from: "", date_to: "", search: "" };
       await this.loadTrips();
     },
 
     async resetRefuelFilters() {
-      this.refuelFilters = { vehicle_id: "" };
+      this.refuelFilters = { vehicle_id: "", include_chain: true };
       await this.loadRefuels();
     },
 
@@ -3469,7 +3660,10 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
 
     buildReportQuery() {
       const p = new URLSearchParams();
-      if (this.reportFilters.vehicle_id) p.set("vehicle_id", this.reportFilters.vehicle_id);
+      if (this.reportFilters.vehicle_id) {
+        p.set("vehicle_id", this.reportFilters.vehicle_id);
+        if (this.reportFilters.include_chain === false) p.set("include_chain", "false");
+      }
       if (this.reportFilters.driver_id) p.set("driver_id", this.reportFilters.driver_id);
       if (this.reportFilters.user_id) p.set("user_id", this.reportFilters.user_id);
       if (this.reportFilters.budget_id) p.set("budget_id", this.reportFilters.budget_id);

@@ -100,16 +100,26 @@ def run_db_diagnostics(db: Session) -> dict:
                 if t.start_odometer != min_s or (max_e is not None and t.end_odometer != max_e):
                     trip_bounds_mismatches += 1
 
-    for vid, v_trips in trips_by_vehicle.items():
+    from app.services import rental_engine
+
+    checked_chains: set[int] = set()
+    for vid in sorted(trips_by_vehicle):
+        if vid in checked_chains:
+            continue
+        chain_ids = rental_engine.get_vehicle_full_chain_ids(db, vid)
+        checked_chains.update(chain_ids)
+        rank = {cid: idx for idx, cid in enumerate(chain_ids)}
         real_v_trips: list[Trip] = []
-        for t in v_trips:
-            if t.status == TripStatus.CANCELLED or t.is_placeholder:
-                if t.trip_number is not None:
-                    out_of_order_trip_numbers += 1
-            else:
-                real_v_trips.append(t)
+        for cid in chain_ids:
+            for t in trips_by_vehicle.get(cid, []):
+                if t.status == TripStatus.CANCELLED or t.is_placeholder:
+                    if t.trip_number is not None:
+                        out_of_order_trip_numbers += 1
+                else:
+                    real_v_trips.append(t)
         real_v_trips.sort(
             key=lambda t: (
+                rank.get(t.vehicle_id, 0),
                 t.start_odometer,
                 t.end_odometer if t.end_odometer is not None else t.start_odometer,
                 to_rome(t.started_at) or now_rome(),

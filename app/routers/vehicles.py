@@ -13,7 +13,7 @@ from app.models.trip import OdometerAnomaly, Trip
 from app.models.user import User
 from app.models.vehicle import Vehicle, VehicleDocument, VehicleEvent
 from app.schemas.common import VehicleCreateIn, VehicleDocumentIn, VehicleReplaceIn, VehicleUpdateIn
-from app.services import budget_engine, fuel_engine, rental_engine
+from app.services import budget_engine, fuel_engine, rental_engine, trip_engine
 from app.services.audit_engine import log_audit
 from app.utils.money import ZERO, D, quantize_eur, quantize_liters, quantize_unit_cost
 from app.utils.time import now_rome
@@ -287,6 +287,8 @@ def create_vehicle(
     )
     db.add(v)
     db.flush()
+    if payload.replaces_vehicle_id is not None:
+        trip_engine.renumber_vehicle_trips(db, v.id)
     db.add(
         VehicleEvent(
             vehicle_id=v.id,
@@ -376,8 +378,11 @@ def update_vehicle(
     old_rental_start_odo = v.rental_start_odometer
     if "rental_start_odometer" in payload.model_fields_set:
         v.rental_start_odometer = payload.rental_start_odometer
+    old_replaces_id = v.replaces_vehicle_id
+    replaces_changed = False
     if "replaces_vehicle_id" in payload.model_fields_set:
         rental_engine.validate_replacement_link(db, v.id, payload.replaces_vehicle_id)
+        replaces_changed = v.replaces_vehicle_id != payload.replaces_vehicle_id
         v.replaces_vehicle_id = payload.replaces_vehicle_id
     if "rental_rollover_km_override" in payload.model_fields_set:
         v.rental_rollover_km_override = payload.rental_rollover_km_override
@@ -429,6 +434,11 @@ def update_vehicle(
     if "rental_start_odometer" in payload.model_fields_set and v.rental_start_odometer != old_rental_start_odo:
         db.flush()
         fuel_engine.recalculate_vehicle_cycles(db, v.id, actor_id=admin.id)
+    if replaces_changed:
+        db.flush()
+        trip_engine.renumber_vehicle_trips(db, v.id)
+        if old_replaces_id is not None:
+            trip_engine.renumber_vehicle_trips(db, old_replaces_id)
 
     db.commit()
     db.refresh(v)

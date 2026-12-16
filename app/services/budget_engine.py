@@ -423,12 +423,16 @@ def get_budget_statement_items(db: Session, budget: Budget) -> list[dict]:
 
 
 def get_budget_vehicle_ids(db: Session, budget_id: int) -> set[int]:
-    """Restituisce gli ID veicolo associati al workspace/gruppo (esclusivi o veicolo principale)."""
+    """Restituisce gli ID veicolo associati al workspace/gruppo includendo i predecessori sostituiti."""
     vids = set(db.scalars(select(Vehicle.id).where(Vehicle.budget_id == budget_id)))
     b = db.get(Budget, budget_id)
     if b and b.vehicle_id is not None:
         vids.add(b.vehicle_id)
-    return vids
+    if not vids:
+        return vids
+    from app.services import rental_engine
+
+    return rental_engine.expand_vehicle_ids_with_predecessors(db, vids)
 
 
 def trip_matches_budget(

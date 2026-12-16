@@ -566,8 +566,12 @@
                     <button type="button" class="btn btn-sm btn-danger-soft" :disabled="busyActionKey !== null" @click="deleteOrArchiveVehicle(v)"><span x-html="icon('trash', 13)"></span><span>Rimuovi</span></button>
                   </div>
                 </template>
-                <template x-if="isAdmin && !v.is_active">
-                  <button type="button" class="btn btn-sm btn-warning" :disabled="busyActionKey !== null" @click="restoreVehicle(v)">Ripristina</button>
+                <template x-if="!v.is_active">
+                  <div class="flex gap-2 wrap">
+                    <button type="button" class="btn btn-sm" @click="openRetroTripModal(v)">+ Viaggio storico</button>
+                    <button type="button" class="btn btn-sm" @click="openRefuelModal(v)">+ Rifornimento storico</button>
+                    <button type="button" class="btn btn-sm btn-warning" x-show="isAdmin" :disabled="busyActionKey !== null" @click="restoreVehicle(v)">Ripristina</button>
+                  </div>
                 </template>
               </div>
             </div>
@@ -622,10 +626,21 @@
               <label class="label" for="trip-filter-veh">Veicolo</label>
               <select id="trip-filter-veh" class="select" x-model="tripFilters.vehicle_id" @change="loadTrips()">
                 <option value="">Tutti</option>
-                <template x-for="v in dashboard.vehicles" :key="v.id">
-                  <option :value="v.id" x-text="`${v.name} (${v.plate})`"></option>
-                </template>
+                <optgroup label="Veicoli attivi">
+                  <template x-for="v in scopedVehiclesWithHistory().active" :key="v.id">
+                    <option :value="String(v.id)" x-text="`${v.name} (${v.plate})`"></option>
+                  </template>
+                </optgroup>
+                <optgroup label="Auto sostituite / archiviate" x-show="scopedVehiclesWithHistory().archived.length > 0">
+                  <template x-for="v in scopedVehiclesWithHistory().archived" :key="v.id">
+                    <option :value="String(v.id)" x-text="`${v.name} (${v.plate}) [Archiviata]`"></option>
+                  </template>
+                </optgroup>
               </select>
+              <label class="check-row mt-1" x-show="selectedVehicleHasPredecessor(tripFilters.vehicle_id)">
+                <input type="checkbox" x-model="tripFilters.include_chain" @change="loadTrips()" />
+                <span class="text-xs">Includi storico auto precedente</span>
+              </label>
             </div>
             <div class="field">
               <label class="label" for="trip-filter-status">Stato</label>
@@ -699,47 +714,66 @@
         </template>
 
         <div class="stack">
-          <template x-for="t in filteredTrips()" :key="t.id">
-            <div class="card">
-              <div class="card-header">
-                <div>
-                  <div class="flex items-center gap-2 wrap">
-                    <strong x-text="t.is_placeholder ? `Gap #${t.id} — ${t.vehicle_name}` : `Viaggio #${t.trip_number || t.id} — ${t.vehicle_name}`"></strong>
-                    <span class="badge badge-neutral badge-compact" x-show="!t.is_placeholder && t.trip_number" x-text="`ID ${t.id}`"></span>
-                    <span class="plate-badge" x-text="t.vehicle_plate"></span>
-                    <span class="badge" :class="statusBadge(t.status).cls" x-text="statusBadge(t.status).label"></span>
-                    <template x-if="t.is_placeholder">
-                      <span class="badge badge-warning">Gap non attribuito</span>
-                    </template>
+          <template x-for="item in tripsTimelineItems()" :key="item.key">
+            <div :class="item.kind === 'swap' ? 'swap-timeline-row' : 'card'">
+              <template x-if="item.kind === 'swap' && item.transition">
+                <div class="swap-timeline-card">
+                  <div class="swap-timeline-meta">
+                    <span class="swap-timeline-badge"><span x-html="icon('swap', 13)"></span><span>Cambio auto<span x-show="item.transition.swapDate" x-text="` • ${fmtShortIsoDate(item.transition.swapDate)}`"></span></span></span>
+                    <span class="tabular">
+                      <strong x-text="`${item.transition.oldVehicle.name} (${item.transition.oldVehicle.plate})`"></strong>
+                      (<span x-text="`${item.transition.oldFinalOdometer.toLocaleString('it-IT')} km`"></span>)
+                      →
+                      <strong x-text="`${item.transition.newVehicle.name} (${item.transition.newVehicle.plate})`"></strong>
+                      (<span x-text="`${item.transition.newStartOdometer.toLocaleString('it-IT')} km`"></span>)
+                    </span>
+                    <span class="badge badge-compact" :class="item.transition.rolloverKm >= 0 ? 'badge-info' : 'badge-warning'" x-show="item.transition.rolloverKm !== null" x-text="item.transition.rolloverKm !== null ? `Rollover ${item.transition.rolloverKm >= 0 ? '+' : ''}${item.transition.rolloverKm.toLocaleString('it-IT')} km` : ''"></span>
                   </div>
-                  <div class="card-sub flex items-center gap-2 wrap">
-                    <span>Guidatore:</span>
-                    <template x-if="t.status!=='CANCELLED' && !t.is_placeholder">
-                      <select :aria-label="`Guidatore viaggio #${t.id}`" class="select select-xs" :class="selectUserGroupClass(t.driver_id)" :disabled="busyActionKey !== null" :value="t.driver_id ? String(t.driver_id) : ''" x-effect="activeUsers.length; t.driver_id; $nextTick(() => { $el.value = t.driver_id ? String(t.driver_id) : ''; })" @change="changeTripDriver(t, $event.target.value)">
-                        <option value="">Seleziona...</option>
-                        <template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="String(u.id)" x-text="userOptionLabel(u)"></option></template>
-                      </select>
-                    </template>
-                    <template x-if="t.status==='CANCELLED' || t.is_placeholder">
-                      <strong x-text="t.driver_name"></strong>
-                    </template>
-                    <span>• Inizio: <span x-text="fmtDate(t.started_at)"></span></span>
-                    <span x-show="t.ended_at"> • Fine: <span x-text="fmtDate(t.ended_at)"></span></span>
-                    <span>• Km: <strong class="tabular" x-text="t.start_odometer"></strong> → <strong class="tabular" x-text="t.end_odometer ?? '...'"></strong></span>
-                    <span class="tabular" x-show="t.total_km !== null" x-text="` (${t.total_km} km)`"></span>
+                  <button type="button" class="btn btn-xs" @click="openRetroTripModal(item.transition.oldVehicle)" x-text="`+ Viaggio su ${item.transition.oldVehicle.name}`"></button>
+                </div>
+              </template>
+              <template x-if="item.kind === 'trip' && item.trip">
+                <div x-data="{ get t() { return item.trip; } }">
+                  <div class="card-header">
+                    <div>
+                      <div class="flex items-center gap-2 wrap">
+                        <strong x-text="t.is_placeholder ? `Gap #${t.id} — ${t.vehicle_name}` : `Viaggio #${t.trip_number || t.id} — ${t.vehicle_name}`"></strong>
+                        <span class="badge badge-neutral badge-compact" x-show="!t.is_placeholder && t.trip_number" x-text="`ID ${t.id}`"></span>
+                        <span class="plate-badge" x-text="t.vehicle_plate"></span>
+                        <span class="badge badge-neutral" x-show="t.vehicle_is_active === false">Archiviata</span>
+                        <span class="badge" :class="statusBadge(t.status).cls" x-text="statusBadge(t.status).label"></span>
+                        <template x-if="t.is_placeholder">
+                          <span class="badge badge-warning">Gap non attribuito</span>
+                        </template>
+                      </div>
+                      <div class="card-sub flex items-center gap-2 wrap">
+                        <span>Guidatore:</span>
+                        <template x-if="t.status!=='CANCELLED' && !t.is_placeholder">
+                          <select :aria-label="`Guidatore viaggio #${t.id}`" class="select select-xs" :class="selectUserGroupClass(t.driver_id)" :disabled="busyActionKey !== null" :value="t.driver_id ? String(t.driver_id) : ''" x-effect="activeUsers.length; t.driver_id; $nextTick(() => { $el.value = t.driver_id ? String(t.driver_id) : ''; })" @change="changeTripDriver(t, $event.target.value)">
+                            <option value="">Seleziona...</option>
+                            <template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="String(u.id)" x-text="userOptionLabel(u)"></option></template>
+                          </select>
+                        </template>
+                        <template x-if="t.status==='CANCELLED' || t.is_placeholder">
+                          <strong x-text="t.driver_name"></strong>
+                        </template>
+                        <span>• Inizio: <span x-text="fmtDate(t.started_at)"></span></span>
+                        <span x-show="t.ended_at"> • Fine: <span x-text="fmtDate(t.ended_at)"></span></span>
+                        <span>• Km: <strong class="tabular" x-text="t.start_odometer"></strong> → <strong class="tabular" x-text="t.end_odometer ?? '...'"></strong></span>
+                        <span class="tabular" x-show="t.total_km !== null" x-text="` (${t.total_km} km)`"></span>
+                      </div>
+                    </div>
+                    <div class="flex gap-2 wrap">
+                      <button type="button" class="btn btn-sm" x-show="t.start_photo_id" @click="viewPhoto(t.start_photo_id)">Foto inizio</button>
+                      <button type="button" class="btn btn-sm" x-show="t.end_photo_id" @click="viewPhoto(t.end_photo_id)">Foto fine</button>
+                      <button type="button" class="btn btn-sm btn-primary" x-show="t.status==='ACTIVE'" @click="openStopTripModal(t)">Tappa / Cambio</button>
+                      <button type="button" class="btn btn-sm btn-warning" x-show="t.status==='ACTIVE'" @click="openEndTripModal(t)">Termina</button>
+                      <button type="button" class="btn btn-sm btn-danger" x-show="t.status==='ACTIVE' && isAdmin" @click="openForceCloseModal(t)">Chiusura Admin</button>
+                      <button type="button" class="btn btn-sm" x-show="t.status!=='ACTIVE' && t.status!=='CANCELLED' && !t.is_placeholder && (t.driver_id===user.id || isAdmin)" @click="openEditTripModal(t)"><span x-html="icon('edit', 13)"></span><span>Modifica</span></button>
+                      <button type="button" class="btn btn-sm" x-show="t.status!=='CANCELLED' && (t.driver_id===user.id || isAdmin)" @click="openCancelTripModal(t)">Annulla</button>
+                      <button type="button" class="btn btn-sm btn-danger-soft" :disabled="busyActionKey !== null" x-show="t.driver_id===user.id || isAdmin" @click="deleteTrip(t)"><span x-html="icon('trash', 13)"></span><span>Elimina</span></button>
+                    </div>
                   </div>
-                </div>
-                <div class="flex gap-2 wrap">
-                  <button type="button" class="btn btn-sm" x-show="t.start_photo_id" @click="viewPhoto(t.start_photo_id)">Foto inizio</button>
-                  <button type="button" class="btn btn-sm" x-show="t.end_photo_id" @click="viewPhoto(t.end_photo_id)">Foto fine</button>
-                  <button type="button" class="btn btn-sm btn-primary" x-show="t.status==='ACTIVE'" @click="openStopTripModal(t)">Tappa / Cambio</button>
-                  <button type="button" class="btn btn-sm btn-warning" x-show="t.status==='ACTIVE'" @click="openEndTripModal(t)">Termina</button>
-                  <button type="button" class="btn btn-sm btn-danger" x-show="t.status==='ACTIVE' && isAdmin" @click="openForceCloseModal(t)">Chiusura Admin</button>
-                  <button type="button" class="btn btn-sm" x-show="t.status!=='ACTIVE' && t.status!=='CANCELLED' && !t.is_placeholder && (t.driver_id===user.id || isAdmin)" @click="openEditTripModal(t)"><span x-html="icon('edit', 13)"></span><span>Modifica</span></button>
-                  <button type="button" class="btn btn-sm" x-show="t.status!=='CANCELLED' && (t.driver_id===user.id || isAdmin)" @click="openCancelTripModal(t)">Annulla</button>
-                  <button type="button" class="btn btn-sm btn-danger-soft" :disabled="busyActionKey !== null" x-show="t.driver_id===user.id || isAdmin" @click="deleteTrip(t)"><span x-html="icon('trash', 13)"></span><span>Elimina</span></button>
-                </div>
-              </div>
 
               <!-- Segmenti indipendenti -->
               <div class="table-wrap desktop-table-only">
@@ -826,6 +860,8 @@
                   <strong>Nota chiusura/annullamento:</strong> <span x-text="t.cancel_reason || t.force_close_reason"></span>
                 </div>
               </template>
+                </div>
+              </template>
             </div>
           </template>
         </div>
@@ -848,10 +884,21 @@
               <label class="label" for="ref-filter-veh">Veicolo</label>
               <select id="ref-filter-veh" class="select" x-model="refuelFilters.vehicle_id" @change="loadRefuels()">
                 <option value="">Tutti i veicoli</option>
-                <template x-for="v in dashboard.vehicles" :key="v.id">
-                  <option :value="String(v.id)" x-text="`${v.name} (${v.plate})`"></option>
-                </template>
+                <optgroup label="Veicoli attivi">
+                  <template x-for="v in scopedVehiclesWithHistory().active" :key="v.id">
+                    <option :value="String(v.id)" x-text="`${v.name} (${v.plate})`"></option>
+                  </template>
+                </optgroup>
+                <optgroup label="Auto sostituite / archiviate" x-show="scopedVehiclesWithHistory().archived.length > 0">
+                  <template x-for="v in scopedVehiclesWithHistory().archived" :key="v.id">
+                    <option :value="String(v.id)" x-text="`${v.name} (${v.plate}) [Archiviata]`"></option>
+                  </template>
+                </optgroup>
               </select>
+              <label class="check-row mt-1" x-show="selectedVehicleHasPredecessor(refuelFilters.vehicle_id)">
+                <input type="checkbox" x-model="refuelFilters.include_chain" @change="loadRefuels()" />
+                <span class="text-xs">Includi storico auto precedente</span>
+              </label>
             </div>
           </div>
         </div>
@@ -894,18 +941,36 @@
           </template>
 
           <div class="stack" x-show="cycles.length > 0">
-            <template x-for="c in cycles" :key="c.id">
-              <div class="cycle-card">
-                <div class="cycle-card-head">
-                  <div class="flex items-center gap-2 wrap">
-                    <strong class="text-base-lg" x-text="c.vehicle_name"></strong>
-                    <span class="badge badge-neutral tabular" x-text="`${c.start_odometer !== null && c.start_odometer !== undefined ? Number(c.start_odometer).toLocaleString('it-IT') : '0'} → ${c.end_odometer !== null && c.end_odometer !== undefined ? Number(c.end_odometer).toLocaleString('it-IT') : 'in corso'} km`"></span>
-                    <span class="badge badge-neutral tabular" x-show="c.total_km !== null && c.total_km !== undefined" x-text="c.total_km !== null && c.total_km !== undefined ? `${Number(c.total_km).toLocaleString('it-IT')} km` : ''"></span>
-                    <span class="badge badge-neutral tabular" x-show="c.status === 'OPEN' && c.live_km_since_start !== null && c.live_km_since_start !== undefined" x-text="c.live_km_since_start !== null && c.live_km_since_start !== undefined ? `+${Number(c.live_km_since_start).toLocaleString('it-IT')} km percorsi` : ''"></span>
-                    <span class="badge badge-info" x-show="c.is_initial_cycle">1° Ciclo iniziale</span>
+            <template x-for="item in cyclesTimelineItems()" :key="item.key">
+              <div :class="item.kind === 'swap' ? 'swap-timeline-row' : 'cycle-card'">
+                <template x-if="item.kind === 'swap' && item.transition">
+                  <div class="swap-timeline-card">
+                    <div class="swap-timeline-meta">
+                      <span class="swap-timeline-badge"><span x-html="icon('swap', 13)"></span><span>Cambio auto<span x-show="item.transition.swapDate" x-text="` • ${fmtShortIsoDate(item.transition.swapDate)}`"></span></span></span>
+                      <span class="tabular">
+                        <strong x-text="`${item.transition.oldVehicle.name} (${item.transition.oldVehicle.plate})`"></strong>
+                        (<span x-text="`${item.transition.oldFinalOdometer.toLocaleString('it-IT')} km`"></span>)
+                        →
+                        <strong x-text="`${item.transition.newVehicle.name} (${item.transition.newVehicle.plate})`"></strong>
+                        (<span x-text="`${item.transition.newStartOdometer.toLocaleString('it-IT')} km`"></span>)
+                      </span>
+                    </div>
+                    <button type="button" class="btn btn-xs" @click="openRefuelModal(item.transition.oldVehicle)" x-text="`+ Pieno su ${item.transition.oldVehicle.name}`"></button>
                   </div>
-                  <span class="badge" :class="cycleStatusBadge(c.status).cls" x-text="cycleStatusBadge(c.status).label"></span>
-                </div>
+                </template>
+                <template x-if="item.kind === 'cycle' && item.cycle">
+                  <div x-data="{ get c() { return item.cycle; } }">
+                    <div class="cycle-card-head">
+                      <div class="flex items-center gap-2 wrap">
+                        <strong class="text-base-lg" x-text="c.vehicle_name"></strong>
+                        <span class="badge badge-neutral" x-show="c.vehicle_is_active === false">Archiviata</span>
+                        <span class="badge badge-neutral tabular" x-text="`${c.start_odometer !== null && c.start_odometer !== undefined ? Number(c.start_odometer).toLocaleString('it-IT') : '0'} → ${c.end_odometer !== null && c.end_odometer !== undefined ? Number(c.end_odometer).toLocaleString('it-IT') : 'in corso'} km`"></span>
+                        <span class="badge badge-neutral tabular" x-show="c.total_km !== null && c.total_km !== undefined" x-text="c.total_km !== null && c.total_km !== undefined ? `${Number(c.total_km).toLocaleString('it-IT')} km` : ''"></span>
+                        <span class="badge badge-neutral tabular" x-show="c.status === 'OPEN' && c.live_km_since_start !== null && c.live_km_since_start !== undefined" x-text="c.live_km_since_start !== null && c.live_km_since_start !== undefined ? `+${Number(c.live_km_since_start).toLocaleString('it-IT')} km percorsi` : ''"></span>
+                        <span class="badge badge-info" x-show="c.is_initial_cycle">1° Ciclo iniziale</span>
+                      </div>
+                      <span class="badge" :class="cycleStatusBadge(c.status).cls" x-text="cycleStatusBadge(c.status).label"></span>
+                    </div>
 
                 <div class="cycle-kpi-row tabular">
                   <div class="cycle-kpi-item">
@@ -981,6 +1046,8 @@
                     Nota: ci sono <strong x-text="c.breakdown && c.breakdown.unattributed_km ? Number(c.breakdown.unattributed_km).toLocaleString('it-IT') + ' km' : ''"></strong> tra <span x-text="c.start_odometer !== null && c.start_odometer !== undefined ? Number(c.start_odometer).toLocaleString('it-IT') : ''"></span> e <span x-text="c.end_odometer !== null && c.end_odometer !== undefined ? Number(c.end_odometer).toLocaleString('it-IT') : ''"></span> km non coperti da viaggi registrati (eventuali spostamenti mancanti o pregressi).
                   </div>
                 </div>
+                  </div>
+                </template>
               </div>
             </template>
           </div>
@@ -1012,28 +1079,40 @@
                     </td>
                   </tr>
                 </template>
-                <template x-for="r in refuels" :key="r.id">
-                  <tr>
-                    <td class="nowrap" x-text="fmtDate(r.refuel_date)"></td>
-                    <td>
-                      <div x-text="r.vehicle_name"></div>
-                      <div class="text-xs text-muted" x-show="r.notes" x-text="r.notes"></div>
+                <template x-for="item in refuelsTimelineItems()" :key="item.key">
+                  <tr :class="item.kind === 'swap' ? 'swap-timeline-tr' : ''">
+                    <td colspan="10" class="swap-timeline-td" x-show="item.kind === 'swap'">
+                      <div class="swap-timeline-card" x-show="item.transition">
+                        <div class="swap-timeline-meta">
+                          <span class="swap-timeline-badge"><span x-html="icon('swap', 13)"></span><span>Cambio auto<span x-show="item.transition && item.transition.swapDate" x-text="item.transition && item.transition.swapDate ? ` • ${fmtShortIsoDate(item.transition.swapDate)}` : ''"></span></span></span>
+                          <span class="tabular" x-text="item.transition ? `${item.transition.oldVehicle.name} (${item.transition.oldFinalOdometer.toLocaleString('it-IT')} km) → ${item.transition.newVehicle.name} (${item.transition.newStartOdometer.toLocaleString('it-IT')} km)` : ''"></span>
+                        </div>
+                        <button type="button" class="btn btn-xs" @click="item.transition && openRefuelModal(item.transition.oldVehicle)" x-text="item.transition ? `+ Pieno su ${item.transition.oldVehicle.name}` : '+ Pieno precedente'"></button>
+                      </div>
                     </td>
-                    <td x-text="r.payer_name"></td>
-                    <td class="num" x-text="r.odometer !== null && r.odometer !== undefined ? Number(r.odometer).toLocaleString('it-IT') : '-'"></td>
-                    <td class="num tabular">
-                      <span class="badge badge-neutral badge-compact" x-show="r.km_since_prev !== null && r.km_since_prev !== undefined" x-text="r.km_since_prev !== null && r.km_since_prev !== undefined ? `+${Number(r.km_since_prev).toLocaleString('it-IT')} km` : ''" :title="r.prev_odometer !== null && r.prev_odometer !== undefined ? `Da ${Number(r.prev_odometer).toLocaleString('it-IT')} a ${Number(r.odometer || 0).toLocaleString('it-IT')} km` : ''"></span>
-                      <span class="text-muted" x-show="r.km_since_prev === null || r.km_since_prev === undefined">-</span>
+                    <td class="nowrap" x-show="item.kind === 'refuel'" x-text="item.refuel ? fmtDate(item.refuel.refuel_date) : ''"></td>
+                    <td x-show="item.kind === 'refuel'">
+                      <div class="flex items-center gap-1 wrap">
+                        <span x-text="item.refuel ? item.refuel.vehicle_name : ''"></span>
+                        <span class="badge badge-neutral badge-compact" x-show="item.refuel && item.refuel.vehicle_is_active === false">Archiviata</span>
+                      </div>
+                      <div class="text-xs text-muted" x-show="item.refuel && item.refuel.notes" x-text="item.refuel ? item.refuel.notes : ''"></div>
                     </td>
-                    <td class="num" x-text="Number(r.liters).toFixed(2)"></td>
-                    <td class="num" x-text="fmtRefuelReceipt(r)"></td>
-                    <td class="num" x-text="fmtRefuelUnitPrice(r)"></td>
-                    <td><span class="badge" :class="r.refuel_type==='FULL' ? 'badge-info' : 'badge-neutral'" x-text="r.refuel_type==='FULL' ? 'Pieno' : 'Parziale'"></span></td>
-                    <td>
-                      <div class="table-actions">
-                        <button type="button" class="btn btn-sm" x-show="r.receipt_photo_id" @click="viewPhoto(r.receipt_photo_id)">Foto</button>
-                        <button type="button" class="btn btn-sm btn-warning" x-show="isAdmin" @click="openRectifyModal(r)">Rettifica</button>
-                        <button type="button" class="btn btn-sm btn-danger-soft" :disabled="busyActionKey !== null" x-show="isAdmin || Number(r.recorded_by_id) === Number(user.id)" @click="deleteRefuel(r)"><span x-html="icon('trash', 13)"></span><span>Elimina</span></button>
+                    <td x-show="item.kind === 'refuel'" x-text="item.refuel ? item.refuel.payer_name : ''"></td>
+                    <td class="num" x-show="item.kind === 'refuel'" x-text="item.refuel && item.refuel.odometer !== null && item.refuel.odometer !== undefined ? Number(item.refuel.odometer).toLocaleString('it-IT') : '-'"></td>
+                    <td class="num tabular" x-show="item.kind === 'refuel'">
+                      <span class="badge badge-neutral badge-compact" x-show="item.refuel && item.refuel.km_since_prev !== null && item.refuel.km_since_prev !== undefined" x-text="item.refuel && item.refuel.km_since_prev !== null && item.refuel.km_since_prev !== undefined ? `+${Number(item.refuel.km_since_prev).toLocaleString('it-IT')} km` : ''" :title="item.refuel && item.refuel.prev_odometer !== null && item.refuel.prev_odometer !== undefined ? `Da ${Number(item.refuel.prev_odometer).toLocaleString('it-IT')} a ${Number(item.refuel.odometer || 0).toLocaleString('it-IT')} km` : ''"></span>
+                      <span class="text-muted" x-show="!item.refuel || item.refuel.km_since_prev === null || item.refuel.km_since_prev === undefined">-</span>
+                    </td>
+                    <td class="num" x-show="item.kind === 'refuel'" x-text="item.refuel ? Number(item.refuel.liters).toFixed(2) : ''"></td>
+                    <td class="num" x-show="item.kind === 'refuel'" x-text="item.refuel ? fmtRefuelReceipt(item.refuel) : ''"></td>
+                    <td class="num" x-show="item.kind === 'refuel'" x-text="item.refuel ? fmtRefuelUnitPrice(item.refuel) : ''"></td>
+                    <td x-show="item.kind === 'refuel'"><span class="badge" :class="item.refuel && item.refuel.refuel_type==='FULL' ? 'badge-info' : 'badge-neutral'" x-text="item.refuel && item.refuel.refuel_type==='FULL' ? 'Pieno' : 'Parziale'"></span></td>
+                    <td x-show="item.kind === 'refuel'">
+                      <div class="table-actions" x-show="item.refuel">
+                        <button type="button" class="btn btn-sm" x-show="item.refuel && item.refuel.receipt_photo_id" @click="item.refuel && viewPhoto(item.refuel.receipt_photo_id)">Foto</button>
+                        <button type="button" class="btn btn-sm btn-warning" x-show="isAdmin && item.refuel" @click="item.refuel && openRectifyModal(item.refuel)">Rettifica</button>
+                        <button type="button" class="btn btn-sm btn-danger-soft" :disabled="busyActionKey !== null" x-show="item.refuel && (isAdmin || Number(item.refuel.recorded_by_id) === Number(user.id))" @click="item.refuel && deleteRefuel(item.refuel)"><span x-html="icon('trash', 13)"></span><span>Elimina</span></button>
                       </div>
                     </td>
                   </tr>
@@ -1046,28 +1125,42 @@
               <div class="empty-state empty-state-compact">Nessun rifornimento registrato per questa selezione.</div>
             </template>
             <div class="ios-list" x-show="refuels.length > 0">
-              <template x-for="r in refuels" :key="r.id">
-                <div class="ios-list-item">
-                  <div class="ios-list-top">
-                    <div class="flex items-center gap-2 wrap min-w-0">
-                      <span class="ios-list-title" x-text="r.vehicle_name"></span>
-                      <span class="badge" :class="r.refuel_type==='FULL' ? 'badge-info' : 'badge-neutral'" x-text="r.refuel_type==='FULL' ? 'Pieno' : 'Parziale'"></span>
+              <template x-for="item in refuelsTimelineItems()" :key="item.key">
+                <div :class="item.kind === 'swap' ? 'swap-timeline-row p-2' : 'ios-list-item'">
+                  <template x-if="item.kind === 'swap' && item.transition">
+                    <div class="swap-timeline-card">
+                      <div class="swap-timeline-meta">
+                        <span class="swap-timeline-badge"><span x-html="icon('swap', 13)"></span><span>Cambio auto<span x-show="item.transition.swapDate" x-text="` • ${fmtShortIsoDate(item.transition.swapDate)}`"></span></span></span>
+                        <span class="tabular" x-text="`${item.transition.oldVehicle.name} (${item.transition.oldFinalOdometer.toLocaleString('it-IT')} km) → ${item.transition.newVehicle.name} (${item.transition.newStartOdometer.toLocaleString('it-IT')} km)`"></span>
+                      </div>
+                      <button type="button" class="btn btn-xs" @click="openRefuelModal(item.transition.oldVehicle)" x-text="`+ Pieno su ${item.transition.oldVehicle.name}`"></button>
                     </div>
-                    <span class="ios-list-meta tabular" x-text="fmtRefuelReceipt(r)"></span>
-                  </div>
-                  <div class="ios-list-sub tabular">
-                    <span x-text="fmtDate(r.refuel_date)"></span>
-                    <span x-text="r.payer_name"></span>
-                    <span x-text="r.odometer !== null && r.odometer !== undefined ? `${Number(r.odometer).toLocaleString('it-IT')} km` : '-'"></span>
-                    <span class="badge badge-neutral badge-compact" x-show="r.km_since_prev !== null && r.km_since_prev !== undefined" x-text="r.km_since_prev !== null && r.km_since_prev !== undefined ? `+${Number(r.km_since_prev).toLocaleString('it-IT')} km` : ''"></span>
-                    <span x-text="`${Number(r.liters).toFixed(2)} L (${fmtRefuelUnitPrice(r)})`"></span>
-                    <span x-show="r.notes" x-text="r.notes"></span>
-                  </div>
-                  <div class="ios-list-actions" x-show="r.receipt_photo_id || isAdmin || Number(r.recorded_by_id) === Number(user.id)">
-                    <button type="button" class="btn btn-xs" x-show="r.receipt_photo_id" @click="viewPhoto(r.receipt_photo_id)">Foto</button>
-                    <button type="button" class="btn btn-xs btn-warning" x-show="isAdmin" @click="openRectifyModal(r)">Rettifica</button>
-                    <button type="button" class="btn btn-xs btn-danger-soft" :disabled="busyActionKey !== null" x-show="isAdmin || Number(r.recorded_by_id) === Number(user.id)" @click="deleteRefuel(r)"><span x-html="icon('trash', 12)"></span><span>Elimina</span></button>
-                  </div>
+                  </template>
+                  <template x-if="item.kind === 'refuel' && item.refuel">
+                    <div x-data="{ get r() { return item.refuel; } }">
+                      <div class="ios-list-top">
+                        <div class="flex items-center gap-2 wrap min-w-0">
+                          <span class="ios-list-title" x-text="r.vehicle_name"></span>
+                          <span class="badge badge-neutral badge-compact" x-show="r.vehicle_is_active === false">Archiviata</span>
+                          <span class="badge" :class="r.refuel_type==='FULL' ? 'badge-info' : 'badge-neutral'" x-text="r.refuel_type==='FULL' ? 'Pieno' : 'Parziale'"></span>
+                        </div>
+                        <span class="ios-list-meta tabular" x-text="fmtRefuelReceipt(r)"></span>
+                      </div>
+                      <div class="ios-list-sub tabular">
+                        <span x-text="fmtDate(r.refuel_date)"></span>
+                        <span x-text="r.payer_name"></span>
+                        <span x-text="r.odometer !== null && r.odometer !== undefined ? `${Number(r.odometer).toLocaleString('it-IT')} km` : '-'"></span>
+                        <span class="badge badge-neutral badge-compact" x-show="r.km_since_prev !== null && r.km_since_prev !== undefined" x-text="r.km_since_prev !== null && r.km_since_prev !== undefined ? `+${Number(r.km_since_prev).toLocaleString('it-IT')} km` : ''"></span>
+                        <span x-text="`${Number(r.liters).toFixed(2)} L (${fmtRefuelUnitPrice(r)})`"></span>
+                        <span x-show="r.notes" x-text="r.notes"></span>
+                      </div>
+                      <div class="ios-list-actions" x-show="r.receipt_photo_id || isAdmin || Number(r.recorded_by_id) === Number(user.id)">
+                        <button type="button" class="btn btn-xs" x-show="r.receipt_photo_id" @click="viewPhoto(r.receipt_photo_id)">Foto</button>
+                        <button type="button" class="btn btn-xs btn-warning" x-show="isAdmin" @click="openRectifyModal(r)">Rettifica</button>
+                        <button type="button" class="btn btn-xs btn-danger-soft" :disabled="busyActionKey !== null" x-show="isAdmin || Number(r.recorded_by_id) === Number(user.id)" @click="deleteRefuel(r)"><span x-html="icon('trash', 12)"></span><span>Elimina</span></button>
+                      </div>
+                    </div>
+                  </template>
                 </div>
               </template>
             </div>
@@ -1460,9 +1553,16 @@
               <label class="label" for="iss-filter-veh">Veicolo</label>
               <select id="iss-filter-veh" class="select" x-model="issueFilters.vehicle_id" @change="loadIssues()">
                 <option value="">Tutti</option>
-                <template x-for="v in dashboard.vehicles" :key="v.id">
-                  <option :value="String(v.id)" x-text="`${v.name} (${v.plate})`"></option>
-                </template>
+                <optgroup label="Veicoli attivi">
+                  <template x-for="v in scopedVehiclesWithHistory().active" :key="v.id">
+                    <option :value="String(v.id)" x-text="`${v.name} (${v.plate})`"></option>
+                  </template>
+                </optgroup>
+                <optgroup label="Auto sostituite / archiviate" x-show="scopedVehiclesWithHistory().archived.length > 0">
+                  <template x-for="v in scopedVehiclesWithHistory().archived" :key="v.id">
+                    <option :value="String(v.id)" x-text="`${v.name} (${v.plate}) [Archiviata]`"></option>
+                  </template>
+                </optgroup>
               </select>
             </div>
             <div class="field">
@@ -1609,9 +1709,16 @@
               <label class="label" for="media-filter-veh">Veicolo</label>
               <select id="media-filter-veh" class="select" x-model="mediaFilters.vehicle_id" @change="loadMedia()">
                 <option value="">Tutti</option>
-                <template x-for="v in dashboard.vehicles" :key="v.id">
-                  <option :value="v.id" x-text="v.name"></option>
-                </template>
+                <optgroup label="Veicoli attivi">
+                  <template x-for="v in scopedVehiclesWithHistory().active" :key="v.id">
+                    <option :value="String(v.id)" x-text="`${v.name} (${v.plate})`"></option>
+                  </template>
+                </optgroup>
+                <optgroup label="Auto sostituite / archiviate" x-show="scopedVehiclesWithHistory().archived.length > 0">
+                  <template x-for="v in scopedVehiclesWithHistory().archived" :key="v.id">
+                    <option :value="String(v.id)" x-text="`${v.name} (${v.plate}) [Archiviata]`"></option>
+                  </template>
+                </optgroup>
               </select>
             </div>
             <div class="field">
@@ -1731,8 +1838,21 @@
               <label class="label" for="rep-veh">Veicolo</label>
               <select id="rep-veh" class="select" x-model="reportFilters.vehicle_id" @change="loadReportPreview()">
                 <option value="">Tutti</option>
-                <template x-for="v in dashboard.vehicles" :key="v.id"><option :value="v.id" x-text="`${v.name} (${v.plate})`"></option></template>
+                <optgroup label="Veicoli attivi">
+                  <template x-for="v in scopedVehiclesWithHistory().active" :key="v.id">
+                    <option :value="String(v.id)" x-text="`${v.name} (${v.plate})`"></option>
+                  </template>
+                </optgroup>
+                <optgroup label="Auto sostituite / archiviate" x-show="scopedVehiclesWithHistory().archived.length > 0">
+                  <template x-for="v in scopedVehiclesWithHistory().archived" :key="v.id">
+                    <option :value="String(v.id)" x-text="`${v.name} (${v.plate}) [Archiviata]`"></option>
+                  </template>
+                </optgroup>
               </select>
+              <label class="check-row mt-1" x-show="selectedVehicleHasPredecessor(reportFilters.vehicle_id)">
+                <input type="checkbox" x-model="reportFilters.include_chain" @change="loadReportPreview()" />
+                <span class="text-xs">Includi storico auto precedente</span>
+              </label>
             </div>
             <div class="field" x-show="reportFilters.kind==='trips'">
               <label class="label" for="rep-driver">Guidatore</label>
@@ -2540,11 +2660,21 @@
             <div class="form-grid">
               <div class="field">
                 <label class="label">Veicolo</label>
-                <select class="select" required x-model="retroForm.vehicle_id" x-effect="dashboard.vehicles.length; retroForm.vehicle_id; $nextTick(() => { $el.value = String(retroForm.vehicle_id || ''); })" @change="onRetroVehicleChange()">
-                  <template x-for="v in orderedDashboardVehicles()" :key="v.id">
-                    <option :value="String(v.id)" x-text="`${v.name} (${v.plate})`"></option>
-                  </template>
+                <select class="select" required x-model="retroForm.vehicle_id" x-effect="allVehiclesHistory.length; dashboard.vehicles.length; retroForm.vehicle_id; $nextTick(() => { $el.value = String(retroForm.vehicle_id || ''); })" @change="onRetroVehicleChange()">
+                  <optgroup label="Veicoli attivi">
+                    <template x-for="v in scopedVehiclesWithHistory().active" :key="v.id">
+                      <option :value="String(v.id)" x-text="`${v.name} (${v.plate})`"></option>
+                    </template>
+                  </optgroup>
+                  <optgroup label="Auto sostituite / archiviate" x-show="scopedVehiclesWithHistory().archived.length > 0">
+                    <template x-for="v in scopedVehiclesWithHistory().archived" :key="v.id">
+                      <option :value="String(v.id)" x-text="`${v.name} (${v.plate}) [Archiviata]`"></option>
+                    </template>
+                  </optgroup>
                 </select>
+                <div class="alert alert-info alert-compact mt-2" x-show="vehicleByIdAny(retroForm.vehicle_id) && vehicleByIdAny(retroForm.vehicle_id).is_active === false">
+                  Veicolo archiviato/sostituito: il viaggio verrà registrato nello storico dell'auto aggiornando numerazione e rollover senza riattivare il veicolo.
+                </div>
               </div>
               <div class="field">
                 <label class="label">Guidatore</label>
@@ -2935,9 +3065,17 @@
             <div class="form-grid">
               <div class="field">
                 <label class="label">Veicolo</label>
-                <select class="select" required x-model="refuelForm.vehicle_id" x-effect="dashboard.vehicles.length; refuelForm.vehicle_id; $nextTick(() => { $el.value = String(refuelForm.vehicle_id || ''); })" @change="onRefuelVehicleChange()">
-                  <template x-for="v in orderedDashboardVehicles()" :key="v.id"><option :value="String(v.id)" x-text="`${v.name} (${v.plate})`"></option></template>
+                <select class="select" required x-model="refuelForm.vehicle_id" x-effect="allVehiclesHistory.length; dashboard.vehicles.length; refuelForm.vehicle_id; $nextTick(() => { $el.value = String(refuelForm.vehicle_id || ''); })" @change="onRefuelVehicleChange()">
+                  <optgroup label="Veicoli attivi">
+                    <template x-for="v in scopedVehiclesWithHistory().active" :key="v.id"><option :value="String(v.id)" x-text="`${v.name} (${v.plate})`"></option></template>
+                  </optgroup>
+                  <optgroup label="Auto sostituite / archiviate" x-show="scopedVehiclesWithHistory().archived.length > 0">
+                    <template x-for="v in scopedVehiclesWithHistory().archived" :key="v.id"><option :value="String(v.id)" x-text="`${v.name} (${v.plate}) [Archiviata]`"></option></template>
+                  </optgroup>
                 </select>
+                <div class="alert alert-info alert-compact mt-2" x-show="vehicleByIdAny(refuelForm.vehicle_id) && vehicleByIdAny(refuelForm.vehicle_id).is_active === false">
+                  Veicolo archiviato/sostituito: il rifornimento aggiornerà i cicli e i costi storici dell'auto senza riattivarla.
+                </div>
               </div>
               <div class="field">
                 <label class="label">Tipologia rifornimento</label>
@@ -3897,11 +4035,11 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/vendor/chart.umd.min.js"></script>
-<script src="/static/js/icons.js?v=25"></script>
-<script src="/static/js/media.js?v=25"></script>
-<script src="/static/js/db.js?v=25"></script>
-<script src="/static/js/api.js?v=25"></script>
-<script src="/static/js/sync.js?v=25"></script>
-<script src="/static/js/app.js?v=25"></script>
+<script src="/static/js/icons.js?v=26"></script>
+<script src="/static/js/media.js?v=26"></script>
+<script src="/static/js/db.js?v=26"></script>
+<script src="/static/js/api.js?v=26"></script>
+<script src="/static/js/sync.js?v=26"></script>
+<script src="/static/js/app.js?v=26"></script>
 <script defer src="/static/js/vendor/alpine.min.js"></script>
 {% endblock %}

@@ -730,3 +730,267 @@ def test_work_convoy_start_join_link_and_export(
     assert r_link.json()["convoy"]["trip_type"] == "WORK"
     assert r_link.json()["convoy"]["vehicles_count"] == 2
 
+
+def test_vehicle_replacement_carryover_history_and_archived_retro_entries(
+    client: TestClient, seeded_data
+):
+    """
+    Verifica:
+    1) Carry-over storico di viaggi, rifornimenti, cicli, budget e report lungo la catena `replaces_vehicle_id`.
+    2) Numerazione continua `#1..#N` sulla catena (`#1..#3` vecchia -> `#4` nuova, aggiornata a `#5` se si aggiunge un viaggio mancante sulla vecchia).
+    3) Possibilità di inserire viaggi a posteriori e rifornimenti sull'auto archiviata mantenendo bloccato `/api/trips/start`,
+       e ricalcolo automatico di odometro uscente e rollover sull'auto sostitutiva.
+    """
+    today = now_rome().date()
+    start_date = (today - timedelta(days=5)).isoformat()
+    vol_a = seeded_data["vol_a"]
+    now = now_rome()
+
+    # Crea gruppo/budget e veicolo iniziale A assegnato al gruppo
+    r_car_a = client.post(
+        "/api/vehicles",
+        json={
+            "name": "Auto Storica A",
+            "make": "Suzuki",
+            "model": "Swift",
+            "plate": "OLD001AA",
+            "current_odometer": 1000,
+            "rental_start_date": start_date,
+            "rental_daily_km_limit": 100,
+            "rental_start_odometer": 1000,
+        },
+        headers=headers_for("admin@example.com"),
+    )
+    assert r_car_a.status_code == 201, r_car_a.text
+    car_a_id = r_car_a.json()["id"]
+
+    r_bg = client.post(
+        "/api/budgets",
+        json={
+            "name": "Gruppo CarryOver",
+            "category": "PERSONAL_POOL",
+            "allocated_amount_eur": "0.00",
+            "vehicle_id": car_a_id,
+            "vehicle_ids": [car_a_id],
+            "member_ids": [vol_a.id],
+            "auto_track_work_costs": True,
+            "auto_track_members_personal": True,
+        },
+        headers=headers_for("admin@example.com"),
+    )
+    assert r_bg.status_code == 201, r_bg.text
+    budget_id = r_bg.json()["id"]
+
+    # Pieno iniziale su Auto A a 1000 km
+    assert client.post(
+        "/api/refuels",
+        json={
+            "vehicle_id": car_a_id,
+            "odometer": 1000,
+            "amount_eur": "30.00",
+            "liters": "18.000",
+            "refuel_type": "FULL",
+            "budget_id": budget_id,
+        },
+        headers=headers_for("admin@example.com"),
+    ).status_code == 201
+
+    # 3 viaggi su Auto A (1000->1050, 1050->1100, 1100->1150)
+    for idx, (s_odo, e_odo) in enumerate([(1000, 1050), (1050, 1100), (1100, 1150)], start=1):
+        r_t = client.post(
+            "/api/trips/retroactive",
+            json={
+                "vehicle_id": car_a_id,
+                "driver_id": vol_a.id,
+                "started_at": (now - timedelta(days=4 - idx, hours=2)).isoformat(),
+                "ended_at": (now - timedelta(days=4 - idx, hours=1)).isoformat(),
+                "segments": [
+                    {
+                        "trip_type": "WORK",
+                        "origin": "Sede",
+                        "destination": f"Tappa A{idx}",
+                        "start_odometer": s_odo,
+                        "end_odometer": e_odo,
+                        "passenger_ids": [],
+                        "budget_id": budget_id,
+                    }
+                ],
+            },
+            headers=headers_for("admin@example.com"),
+        )
+        assert r_t.status_code == 201, r_t.text
+
+    # Pieno di chiusura ciclo su Auto A a 1150 km
+    assert client.post(
+        "/api/refuels",
+        json={
+            "vehicle_id": car_a_id,
+            "odometer": 1150,
+            "amount_eur": "15.00",
+            "liters": "9.000",
+            "refuel_type": "FULL",
+            "budget_id": budget_id,
+        },
+        headers=headers_for("admin@example.com"),
+    ).status_code == 201
+
+    # Sostituisci Auto A con Auto B (start_odometer=20, archiviamo Auto A)
+    r_rep = client.post(
+        f"/api/vehicles/{car_a_id}/replace",
+        json={
+            "swap_date": today.isoformat(),
+            "old_final_odometer": 1150,
+            "archive_old_vehicle": True,
+            "mode": "create",
+            "new_name": "Auto Nuova B",
+            "new_make": "VW",
+            "new_model": "Polo",
+            "new_plate": "NEW002BB",
+            "new_start_odometer": 20,
+            "new_daily_km_limit": 100,
+        },
+        headers=headers_for("admin@example.com"),
+    )
+    assert r_rep.status_code == 200, r_rep.text
+    car_b = r_rep.json()["new_vehicle"]
+    car_b_id = car_b["id"]
+    assert r_rep.json()["rollover_km"] == 450
+
+    # Registra 1 viaggio su Auto B (20 -> 60 km)
+    r_tb = client.post(
+        "/api/trips/retroactive",
+        json={
+            "vehicle_id": car_b_id,
+            "driver_id": vol_a.id,
+            "started_at": (now - timedelta(minutes=45)).isoformat(),
+            "ended_at": (now - timedelta(minutes=15)).isoformat(),
+            "segments": [
+                {
+                    "trip_type": "WORK",
+                    "origin": "Sede",
+                    "destination": "Cliente B1",
+                    "start_odometer": 20,
+                    "end_odometer": 60,
+                    "passenger_ids": [],
+                    "budget_id": budget_id,
+                }
+            ],
+        },
+        headers=headers_for("admin@example.com"),
+    )
+    assert r_tb.status_code == 201, r_tb.text
+    assert r_tb.json()["trip"]["trip_number"] == 4
+
+    # 1) GET /api/trips?vehicle_id=B ha tutti e 4 i viaggi (B in cima #4, poi A #3,#2,#1)
+    r_chain_trips = client.get(f"/api/trips?vehicle_id={car_b_id}", headers=headers_for("admin@example.com"))
+    assert r_chain_trips.status_code == 200
+    trips_chain = r_chain_trips.json()
+    assert [t["vehicle_id"] for t in trips_chain] == [car_b_id, car_a_id, car_a_id, car_a_id]
+    assert [t["trip_number"] for t in trips_chain] == [4, 3, 2, 1]
+    assert trips_chain[0]["vehicle_is_active"] is True
+    assert trips_chain[0]["replaces_vehicle_id"] == car_a_id
+    assert trips_chain[1]["vehicle_is_active"] is False
+
+    # Con include_chain=false mostra solo Auto B
+    r_only_b = client.get(
+        f"/api/trips?vehicle_id={car_b_id}&include_chain=false",
+        headers=headers_for("admin@example.com"),
+    )
+    assert r_only_b.status_code == 200
+    assert [t["vehicle_id"] for t in r_only_b.json()] == [car_b_id]
+
+    # Budget query include tutta la catena
+    r_bg_trips = client.get(f"/api/trips?budget_id={budget_id}", headers=headers_for("admin@example.com"))
+    assert r_bg_trips.status_code == 200
+    assert len(r_bg_trips.json()) == 4
+
+    # Carry-over anche su Rifornimenti, Cicli e Report (preview + CSV)
+    r_chain_ref = client.get(f"/api/refuels?vehicle_id={car_b_id}", headers=headers_for("admin@example.com"))
+    assert r_chain_ref.status_code == 200 and len(r_chain_ref.json()) == 2
+    assert client.get(
+        f"/api/refuels?vehicle_id={car_b_id}&include_chain=false",
+        headers=headers_for("admin@example.com"),
+    ).json() == []
+
+    r_chain_cyc = client.get(f"/api/refuels/cycles?vehicle_id={car_b_id}", headers=headers_for("admin@example.com"))
+    assert r_chain_cyc.status_code == 200 and len(r_chain_cyc.json()) >= 1
+
+    r_rep_prev = client.get(f"/api/reports/trips?vehicle_id={car_b_id}", headers=headers_for("admin@example.com"))
+    assert r_rep_prev.status_code == 200
+    assert r_rep_prev.json()["count"] == 4
+    assert [r["destinazione"] for r in r_rep_prev.json()["rows"]] == [
+        "Cliente B1",
+        "Tappa A3",
+        "Tappa A2",
+        "Tappa A1",
+    ]
+    r_rep_csv = client.get(f"/api/reports/trips/csv?vehicle_id={car_b_id}", headers=headers_for("admin@example.com"))
+    assert r_rep_csv.status_code == 200
+    assert "Auto Storica A" in r_rep_csv.text and "Auto Nuova B" in r_rep_csv.text
+
+    # 2) Avvio live su Auto A archiviata resta bloccato (404)
+    r_live_arch = client.post(
+        "/api/trips/start",
+        json={
+            "vehicle_id": car_a_id,
+            "start_odometer": 1150,
+            "trip_type": "WORK",
+            "destination": "Bloccato",
+        },
+        headers=headers_for("vol_a@example.com"),
+    )
+    assert r_live_arch.status_code == 404
+
+    # 3) Viaggio a posteriori e rifornimento su Auto A archiviata riescono e aggiornano numerazione + rollover di B
+    r_arch_retro = client.post(
+        "/api/trips/retroactive",
+        json={
+            "vehicle_id": car_a_id,
+            "driver_id": vol_a.id,
+            "started_at": (now - timedelta(hours=4)).isoformat(),
+            "ended_at": (now - timedelta(hours=3)).isoformat(),
+            "segments": [
+                {
+                    "trip_type": "WORK",
+                    "origin": "Sede",
+                    "destination": "Recupero A4",
+                    "start_odometer": 1150,
+                    "end_odometer": 1200,
+                    "passenger_ids": [],
+                    "budget_id": budget_id,
+                }
+            ],
+        },
+        headers=headers_for("admin@example.com"),
+    )
+    assert r_arch_retro.status_code == 201, r_arch_retro.text
+
+    r_arch_ref = client.post(
+        "/api/refuels",
+        json={
+            "vehicle_id": car_a_id,
+            "odometer": 1200,
+            "amount_eur": "10.00",
+            "liters": "6.000",
+            "refuel_type": "FULL",
+            "budget_id": budget_id,
+        },
+        headers=headers_for("admin@example.com"),
+    )
+    assert r_arch_ref.status_code == 201, r_arch_ref.text
+
+    # Verifica Auto A resta archiviata, numerazione catena aggiornata (#5 su B, #4..#1 su A) e rollover sceso a +400 km
+    v_a_after = client.get(f"/api/vehicles/{car_a_id}", headers=headers_for("admin@example.com")).json()
+    assert v_a_after["is_active"] is False
+    assert v_a_after["current_odometer"] == 1200
+
+    v_b_after = client.get(f"/api/vehicles/{car_b_id}", headers=headers_for("admin@example.com")).json()
+    assert v_b_after["rental_km"]["rollover_km"] == 400
+
+    trips_after = client.get(f"/api/trips?vehicle_id={car_b_id}", headers=headers_for("admin@example.com")).json()
+    assert [t["trip_number"] for t in trips_after] == [5, 4, 3, 2, 1]
+
+    # Diagnostica DB non segnala trip_number fuori ordine sulla catena
+    diag = client.get("/api/admin/db-diagnostics", headers=headers_for("admin@example.com")).json()
+    assert diag["issues"]["out_of_order_trip_numbers"] == 0
+
