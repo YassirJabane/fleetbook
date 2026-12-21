@@ -7,9 +7,9 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.middleware.permissions import get_current_user, require_admin
 from app.models.budget import Budget
-from app.models.enums import AnomalyStatus, CycleStatus, RefuelStatus, TripStatus, VehicleStatus
+from app.models.enums import AnomalyStatus, CycleStatus, RefuelStatus, SegmentStatus, TripStatus, VehicleStatus
 from app.models.refuel import Refuel, RefuelCycle
-from app.models.trip import OdometerAnomaly, Trip
+from app.models.trip import OdometerAnomaly, Trip, TripSegment
 from app.models.user import User
 from app.models.vehicle import Vehicle, VehicleDocument, VehicleEvent
 from app.schemas.common import VehicleCreateIn, VehicleDocumentIn, VehicleReplaceIn, VehicleUpdateIn
@@ -63,10 +63,23 @@ def _serialize_vehicle(db: Session, v: Vehicle) -> dict:
     active_trip = db.scalar(
         select(Trip).where(Trip.vehicle_id == v.id, Trip.status == TripStatus.ACTIVE)
     )
+    active_driver_id = None
     active_driver_name = None
-    if active_trip and active_trip.driver_id:
-        drv = db.get(User, active_trip.driver_id)
-        active_driver_name = drv.full_name if drv else None
+    if active_trip:
+        active_seg = db.scalar(
+            select(TripSegment)
+            .where(TripSegment.trip_id == active_trip.id, TripSegment.status == SegmentStatus.ACTIVE)
+            .order_by(TripSegment.segment_index.desc())
+            .limit(1)
+        )
+        active_driver_id = (
+            active_seg.driver_id
+            if active_seg and active_seg.driver_id is not None
+            else active_trip.driver_id
+        )
+        if active_driver_id:
+            drv = db.get(User, active_driver_id)
+            active_driver_name = drv.full_name if drv else None
 
     last_refuel = db.scalar(
         select(Refuel)
@@ -111,7 +124,7 @@ def _serialize_vehicle(db: Session, v: Vehicle) -> dict:
         "active_trip": (
             {
                 "id": active_trip.id,
-                "driver_id": active_trip.driver_id,
+                "driver_id": active_driver_id,
                 "driver_name": active_driver_name,
                 "started_at": active_trip.started_at,
                 "start_odometer": active_trip.start_odometer,
@@ -311,26 +324,6 @@ def create_vehicle(
     return _serialize_vehicle(db, v)
 
 
-@router.post("/{vehicle_id}/replace")
-def replace_vehicle_mid_rent(
-    vehicle_id: int,
-    payload: VehicleReplaceIn,
-    db: Session = Depends(get_db),
-    admin: User = Depends(require_admin),
-) -> dict:
-    old_v, new_v, rollover_km = rental_engine.replace_vehicle(
-        db,
-        old_vehicle_id=vehicle_id,
-        payload=payload,
-        admin=admin,
-    )
-    return {
-        "old_vehicle": _serialize_vehicle(db, old_v),
-        "new_vehicle": _serialize_vehicle(db, new_v),
-        "rollover_km": rollover_km,
-    }
-
-
 @router.patch("/{vehicle_id}")
 def update_vehicle(
     vehicle_id: int,
@@ -443,26 +436,6 @@ def update_vehicle(
     db.commit()
     db.refresh(v)
     return _serialize_vehicle(db, v)
-
-
-@router.post("/{vehicle_id}/replace")
-def replace_vehicle_mid_rent(
-    vehicle_id: int,
-    payload: VehicleReplaceIn,
-    db: Session = Depends(get_db),
-    admin: User = Depends(require_admin),
-) -> dict:
-    old_v, new_v, rollover_km = rental_engine.replace_vehicle(
-        db,
-        old_vehicle_id=vehicle_id,
-        payload=payload,
-        admin=admin,
-    )
-    return {
-        "old_vehicle": _serialize_vehicle(db, old_v),
-        "new_vehicle": _serialize_vehicle(db, new_v),
-        "rollover_km": rollover_km,
-    }
 
 
 @router.post("/{vehicle_id}/documents", status_code=status.HTTP_201_CREATED)

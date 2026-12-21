@@ -147,13 +147,20 @@ def run_db_diagnostics(db: Session) -> dict:
                 ):
                     covered_open_anomalies += 1
             elif ph_seg and ph_seg.is_unattributed_gap and ph_seg.status != SegmentStatus.CANCELLED:
-                uncovered = trip_engine._subtract_intervals(
-                    ph_seg.start_odometer, ph_seg.end_odometer or ph_seg.start_odometer, covered
-                )
-                if len(uncovered) == 0 or (
-                    ph_seg.end_odometer is not None
-                    and sum(b - a for a, b in uncovered) < (ph_seg.end_odometer - ph_seg.start_odometer)
-                ):
+                if anom.status == AnomalyStatus.DISMISSED:
+                    duplicate_placeholders += 1
+                else:
+                    uncovered = trip_engine._subtract_intervals(
+                        ph_seg.start_odometer, ph_seg.end_odometer or ph_seg.start_odometer, covered
+                    )
+                    if len(uncovered) == 0 or (
+                        ph_seg.end_odometer is not None
+                        and sum(b - a for a, b in uncovered) < (ph_seg.end_odometer - ph_seg.start_odometer)
+                    ):
+                        duplicate_placeholders += 1
+            elif anom.status == AnomalyStatus.DISMISSED and anom.placeholder_trip_id:
+                ph_trip = trips.get(anom.placeholder_trip_id)
+                if ph_trip and ph_trip.is_placeholder and ph_trip.status != TripStatus.CANCELLED:
                     duplicate_placeholders += 1
 
     stuck_in_use_vehicles = 0

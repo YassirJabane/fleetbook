@@ -1,12 +1,12 @@
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.middleware.permissions import get_current_user, require_admin
 from app.models.accounting import AccountingEntry
-from app.models.enums import UserRole
-from app.models.trip import Trip
+from app.models.enums import SegmentStatus, UserRole
+from app.models.trip import Trip, TripSegment
 from app.models.user import User
 from app.schemas.common import UserCreateIn, UserOut, UserUpdateIn
 from app.services import accounting_engine, budget_engine
@@ -238,8 +238,17 @@ def get_user_activity(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Utente non trovato")
 
     summary = accounting_engine.get_user_balance_summary(db, user_id)
+    user_seg_trip_ids = select(TripSegment.trip_id).where(
+        TripSegment.driver_id == user_id,
+        TripSegment.status != SegmentStatus.CANCELLED,
+    )
     trips = list(
-        db.scalars(select(Trip).where(Trip.driver_id == user_id).order_by(Trip.started_at.desc()).limit(20))
+        db.scalars(
+            select(Trip)
+            .where(or_(Trip.driver_id == user_id, Trip.id.in_(user_seg_trip_ids)))
+            .order_by(Trip.started_at.desc())
+            .limit(20)
+        )
     )
     entries = list(
         db.scalars(

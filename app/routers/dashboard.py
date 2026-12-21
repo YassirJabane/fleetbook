@@ -1,7 +1,7 @@
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -113,10 +113,17 @@ def get_dashboard(
 
     my_balance = accounting_engine.get_user_balance_summary(db, current_user.id, budget_id=budget_id)
 
+    recent_seg_trip_ids = select(TripSegment.trip_id).where(
+        TripSegment.driver_id == current_user.id,
+        TripSegment.status != SegmentStatus.CANCELLED,
+    )
     recent_trip_candidates = list(
         db.scalars(
             select(Trip)
-            .where(Trip.driver_id == current_user.id, Trip.status != TripStatus.CANCELLED)
+            .where(
+                or_(Trip.driver_id == current_user.id, Trip.id.in_(recent_seg_trip_ids)),
+                Trip.status != TripStatus.CANCELLED,
+            )
             .order_by(Trip.started_at.desc())
             .limit(30 if budget_id is not None else 5)
         )

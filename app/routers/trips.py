@@ -1,14 +1,14 @@
 from datetime import date, datetime
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.middleware.idempotency import check_idempotency, save_idempotency_result
 from app.middleware.permissions import get_current_user, require_admin
 from app.models.budget import Budget, BudgetMember
-from app.models.enums import TripStatus, TripType, UserRole
+from app.models.enums import SegmentStatus, TripStatus, TripType, UserRole
 from app.models.trip import Trip, TripPassenger, TripSegment
 from app.models.user import User
 from app.models.vehicle import Vehicle
@@ -82,6 +82,14 @@ def serialize_trip(db: Session, trip: Trip) -> dict:
             }
         )
 
+    driver_ids: list[int] = []
+    for s in segs:
+        if s.status != SegmentStatus.CANCELLED and s.driver_id is not None and s.driver_id not in driver_ids:
+            driver_ids.append(s.driver_id)
+    if not driver_ids and trip.driver_id is not None:
+        driver_ids.append(trip.driver_id)
+    driver_names = [users_map.get(did, "Non attribuito") for did in driver_ids]
+
     total_km = (
         (trip.end_odometer - trip.start_odometer)
         if trip.end_odometer is not None
@@ -97,6 +105,9 @@ def serialize_trip(db: Session, trip: Trip) -> dict:
         "replaces_vehicle_id": vehicle.replaces_vehicle_id if vehicle else None,
         "driver_id": trip.driver_id,
         "driver_name": users_map.get(trip.driver_id, "Non attribuito") if trip.driver_id else "Non attribuito",
+        "driver_ids": driver_ids,
+        "driver_names": driver_names,
+        "has_multiple_drivers": len(driver_ids) > 1,
         "status": trip.status.value,
         "is_placeholder": trip.is_placeholder,
         "started_at": trip.started_at,
@@ -157,7 +168,11 @@ def list_trips(
         stmt = select(Trip).order_by(Trip.started_at.desc(), Trip.id.desc())
 
     if driver_id is not None:
-        stmt = stmt.where(Trip.driver_id == driver_id)
+        seg_trip_ids = select(TripSegment.trip_id).where(
+            TripSegment.driver_id == driver_id,
+            TripSegment.status != SegmentStatus.CANCELLED,
+        )
+        stmt = stmt.where(or_(Trip.driver_id == driver_id, Trip.id.in_(seg_trip_ids)))
     if trip_status is not None:
         stmt = stmt.where(Trip.status == trip_status)
 
@@ -363,6 +378,7 @@ def api_add_stop(
         current_odometer=payload.current_odometer,
         next_destination=payload.next_destination,
         next_trip_type=payload.next_trip_type,
+        next_driver_id=payload.next_driver_id,
         next_passenger_ids=payload.next_passenger_ids,
         photo_id=payload.photo_id,
         budget_id=payload.budget_id,
@@ -480,6 +496,24 @@ def api_change_trip_driver(
     trip = trip_engine.change_trip_driver(
         db,
         trip_id=trip_id,
+        actor=current_user,
+        driver_id=payload.driver_id,
+    )
+    return {"trip": serialize_trip(db, trip)}
+
+
+@router.patch("/{trip_id}/segments/{segment_id}/driver")
+def api_change_segment_driver(
+    trip_id: int,
+    segment_id: int,
+    payload: TripDriverUpdateIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    trip = trip_engine.change_segment_driver(
+        db,
+        trip_id=trip_id,
+        segment_id=segment_id,
         actor=current_user,
         driver_id=payload.driver_id,
     )

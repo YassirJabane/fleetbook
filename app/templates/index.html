@@ -273,7 +273,7 @@
               <div class="card-header">
                 <div>
                   <h2 class="card-title">Viaggio in Corso</h2>
-                  <div class="card-sub">Usa "Tappa / Cambio passeggeri" per dividere il tragitto in segmenti indipendenti</div>
+                  <div class="card-sub">Usa "Tappa / Cambio guidatore o passeggeri" per dividere il tragitto in segmenti indipendenti</div>
                 </div>
                 <span class="badge badge-info"><span class="status-dot status-dot-info"></span><span>In movimento</span></span>
               </div>
@@ -286,8 +286,8 @@
                         <span class="plate-badge" x-text="at.vehicle_plate"></span>
                       </div>
                       <div class="text-muted text-sm mt-1 flex items-center gap-2 wrap">
-                        <span>Guidatore:</span>
-                        <select :aria-label="`Guidatore viaggio #${at.id}`" class="select select-xs" :class="selectUserGroupClass(at.driver_id)" :disabled="busyActionKey !== null" :value="at.driver_id ? String(at.driver_id) : ''" x-effect="activeUsers.length; at.driver_id; $nextTick(() => { $el.value = at.driver_id ? String(at.driver_id) : ''; })" @change="changeTripDriver(at, $event.target.value)">
+                        <span x-text="at.segments && at.segments.length > 1 ? 'Guidatore (tratta attuale):' : 'Guidatore:'"></span>
+                        <select :aria-label="`Guidatore viaggio #${at.id}`" class="select select-xs" :class="selectUserGroupClass(activeSegmentOf(at)?.driver_id || at.driver_id)" :disabled="busyActionKey !== null" :value="(activeSegmentOf(at)?.driver_id || at.driver_id) ? String(activeSegmentOf(at)?.driver_id || at.driver_id) : ''" x-effect="activeUsers.length; activeSegmentOf(at)?.driver_id; at.driver_id; $nextTick(() => { const d = activeSegmentOf(at)?.driver_id || at.driver_id; $el.value = d ? String(d) : ''; })" @change="at.segments && at.segments.length > 1 ? changeSegmentDriver(at, activeSegmentOf(at), $event.target.value) : changeTripDriver(at, $event.target.value)">
                           <option value="">Seleziona...</option>
                           <template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="String(u.id)" x-text="userOptionLabel(u)"></option></template>
                         </select>
@@ -295,9 +295,9 @@
                       </div>
                     </div>
                     <div class="flex gap-2 wrap">
-                      <button type="button" class="btn btn-sm btn-primary" @click="openStopTripModal(at)"><span x-html="icon('route', 14)"></span><span>Tappa / Cambio passeggeri</span></button>
+                      <button type="button" class="btn btn-sm btn-primary" @click="openStopTripModal(at)"><span x-html="icon('route', 14)"></span><span>Tappa / Cambio guidatore o passeggeri</span></button>
                       <button type="button" class="btn btn-sm btn-warning" @click="openEndTripModal(at)">Termina viaggio</button>
-                      <button type="button" class="btn btn-sm" x-show="at.driver_id === user.id || isAdmin" @click="openCancelTripModal(at)">Annulla</button>
+                      <button type="button" class="btn btn-sm" x-show="isTripDriverOrAdmin(at)" @click="openCancelTripModal(at)">Annulla</button>
                     </div>
                   </div>
                   <template x-for="seg in at.segments.filter(s => s.status==='ACTIVE')" :key="seg.id">
@@ -576,6 +576,7 @@
                   <div class="flex gap-2 wrap">
                     <button type="button" class="btn btn-sm" @click="openRetroTripModal(v)">+ Viaggio storico</button>
                     <button type="button" class="btn btn-sm" @click="openRefuelModal(v)">+ Rifornimento storico</button>
+                    <button type="button" class="btn btn-sm" x-show="isAdmin" @click="openVehicleModal(v)">Modifica</button>
                     <button type="button" class="btn btn-sm btn-warning" x-show="isAdmin" :disabled="busyActionKey !== null" @click="restoreVehicle(v)">Ripristina</button>
                   </div>
                 </template>
@@ -746,15 +747,26 @@
                         </template>
                       </div>
                       <div class="card-sub flex items-center gap-2 wrap">
-                        <span>Guidatore:</span>
-                        <template x-if="t.status!=='CANCELLED' && !t.is_placeholder">
-                          <select :aria-label="`Guidatore viaggio #${t.id}`" class="select select-xs" :class="selectUserGroupClass(t.driver_id)" :disabled="busyActionKey !== null" :value="t.driver_id ? String(t.driver_id) : ''" x-effect="activeUsers.length; t.driver_id; $nextTick(() => { $el.value = t.driver_id ? String(t.driver_id) : ''; })" @change="changeTripDriver(t, $event.target.value)">
-                            <option value="">Seleziona...</option>
-                            <template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="String(u.id)" x-text="userOptionLabel(u)"></option></template>
-                          </select>
+                        <template x-if="t.status!=='CANCELLED' && !t.is_placeholder && !t.has_multiple_drivers">
+                          <span class="flex items-center gap-2 wrap">
+                            <span>Guidatore:</span>
+                            <select :aria-label="`Guidatore viaggio #${t.id}`" class="select select-xs" :class="selectUserGroupClass(t.driver_id)" :disabled="busyActionKey !== null" :value="t.driver_id ? String(t.driver_id) : ''" x-effect="activeUsers.length; t.driver_id; $nextTick(() => { $el.value = t.driver_id ? String(t.driver_id) : ''; })" @change="changeTripDriver(t, $event.target.value)">
+                              <option value="">Seleziona...</option>
+                              <template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="String(u.id)" x-text="userOptionLabel(u)"></option></template>
+                            </select>
+                          </span>
+                        </template>
+                        <template x-if="t.has_multiple_drivers && t.status!=='CANCELLED' && !t.is_placeholder">
+                          <span class="flex items-center gap-1 wrap">
+                            <span>Guidatori:</span>
+                            <span class="badge badge-info badge-compact" x-text="(t.driver_names || []).join(' → ')"></span>
+                          </span>
                         </template>
                         <template x-if="t.status==='CANCELLED' || t.is_placeholder">
-                          <strong x-text="t.driver_name"></strong>
+                          <span class="flex items-center gap-1">
+                            <span>Guidatore:</span>
+                            <strong x-text="t.driver_name"></strong>
+                          </span>
                         </template>
                         <span>• Inizio: <span x-text="fmtDate(t.started_at)"></span></span>
                         <span x-show="t.ended_at"> • Fine: <span x-text="fmtDate(t.ended_at)"></span></span>
@@ -768,9 +780,9 @@
                       <button type="button" class="btn btn-sm btn-primary" x-show="t.status==='ACTIVE'" @click="openStopTripModal(t)">Tappa / Cambio</button>
                       <button type="button" class="btn btn-sm btn-warning" x-show="t.status==='ACTIVE'" @click="openEndTripModal(t)">Termina</button>
                       <button type="button" class="btn btn-sm btn-danger" x-show="t.status==='ACTIVE' && isAdmin" @click="openForceCloseModal(t)">Chiusura Admin</button>
-                      <button type="button" class="btn btn-sm" x-show="t.status!=='ACTIVE' && t.status!=='CANCELLED' && !t.is_placeholder && (t.driver_id===user.id || isAdmin)" @click="openEditTripModal(t)"><span x-html="icon('edit', 13)"></span><span>Modifica</span></button>
-                      <button type="button" class="btn btn-sm" x-show="t.status!=='CANCELLED' && (t.driver_id===user.id || isAdmin)" @click="openCancelTripModal(t)">Annulla</button>
-                      <button type="button" class="btn btn-sm btn-danger-soft" :disabled="busyActionKey !== null" x-show="t.driver_id===user.id || isAdmin" @click="deleteTrip(t)"><span x-html="icon('trash', 13)"></span><span>Elimina</span></button>
+                      <button type="button" class="btn btn-sm" x-show="t.status!=='ACTIVE' && t.status!=='CANCELLED' && !t.is_placeholder && isTripDriverOrAdmin(t)" @click="openEditTripModal(t)"><span x-html="icon('edit', 13)"></span><span>Modifica</span></button>
+                      <button type="button" class="btn btn-sm" x-show="t.status!=='CANCELLED' && isTripDriverOrAdmin(t)" @click="openCancelTripModal(t)">Annulla</button>
+                      <button type="button" class="btn btn-sm btn-danger-soft" :disabled="busyActionKey !== null" x-show="isTripDriverOrAdmin(t)" @click="deleteTrip(t)"><span x-html="icon('trash', 13)"></span><span>Elimina</span></button>
                     </div>
                   </div>
 
@@ -782,7 +794,8 @@
                       <th>Seg.</th>
                       <th>Tipologia</th>
                       <th>Tratta</th>
-                      <th>A bordo</th>
+                      <th>Guidatore</th>
+                      <th>Passeggeri</th>
                       <th class="num">Km</th>
                       <th>Stato Costo</th>
                       <th class="num">Costo</th>
@@ -808,7 +821,18 @@
                           </div>
                         </td>
                         <td x-text="`${seg.origin} → ${seg.destination}`"></td>
-                        <td x-text="formatSegmentOccupants(seg)"></td>
+                        <td>
+                          <template x-if="t.status!=='CANCELLED' && !t.is_placeholder && !seg.is_unattributed_gap && seg.status!=='CANCELLED'">
+                            <select :aria-label="`Guidatore segmento #${seg.segment_index} viaggio #${t.id}`" class="select select-xs" :class="selectUserGroupClass(seg.driver_id)" :disabled="busyActionKey !== null" :value="seg.driver_id ? String(seg.driver_id) : ''" x-effect="activeUsers.length; seg.driver_id; $nextTick(() => { $el.value = seg.driver_id ? String(seg.driver_id) : ''; })" @change="changeSegmentDriver(t, seg, $event.target.value)">
+                              <option value="">Seleziona...</option>
+                              <template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="String(u.id)" x-text="userOptionLabel(u)"></option></template>
+                            </select>
+                          </template>
+                          <template x-if="t.status==='CANCELLED' || t.is_placeholder || seg.is_unattributed_gap || seg.status==='CANCELLED'">
+                            <span x-text="seg.is_unattributed_gap ? 'Non attribuito' : seg.driver_name"></span>
+                          </template>
+                        </td>
+                        <td x-text="formatSegmentPassengers(seg)"></td>
                         <td class="num" x-text="seg.distance_km !== null ? seg.distance_km + ' km' : '-'"></td>
                         <td><span class="badge" :class="statusBadge(seg.cost_status).cls" x-text="statusBadge(seg.cost_status).label"></span></td>
                         <td class="num">
@@ -840,8 +864,20 @@
                       </div>
                       <span class="ios-list-meta tabular" x-text="seg.distance_km !== null ? seg.distance_km + ' km' : '-'"></span>
                     </div>
-                    <div class="ios-list-sub">
-                      <span x-text="formatSegmentOccupants(seg)"></span>
+                    <div class="ios-list-sub flex items-center gap-2 wrap">
+                      <template x-if="t.status!=='CANCELLED' && !t.is_placeholder && !seg.is_unattributed_gap && seg.status!=='CANCELLED'">
+                        <span class="flex items-center gap-1 wrap">
+                          <span class="text-xs text-muted">Guid.:</span>
+                          <select :aria-label="`Guidatore segmento #${seg.segment_index} viaggio #${t.id}`" class="select select-xs" :class="selectUserGroupClass(seg.driver_id)" :disabled="busyActionKey !== null" :value="seg.driver_id ? String(seg.driver_id) : ''" x-effect="activeUsers.length; seg.driver_id; $nextTick(() => { $el.value = seg.driver_id ? String(seg.driver_id) : ''; })" @change="changeSegmentDriver(t, seg, $event.target.value)">
+                            <option value="">Seleziona...</option>
+                            <template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="String(u.id)" x-text="userOptionLabel(u)"></option></template>
+                          </select>
+                        </span>
+                      </template>
+                      <template x-if="t.status==='CANCELLED' || t.is_placeholder || seg.is_unattributed_gap || seg.status==='CANCELLED'">
+                        <span x-text="seg.is_unattributed_gap ? 'Non attribuito' : seg.driver_name"></span>
+                      </template>
+                      <span class="text-xs text-muted" x-show="seg.passenger_names && seg.passenger_names.length" x-text="`• Pax: ${seg.passenger_names.join(', ')}`"></span>
                       <span class="badge" :class="statusBadge(seg.cost_status).cls" x-text="statusBadge(seg.cost_status).label"></span>
                       <strong class="tabular" x-show="seg.total_cost !== null || seg.estimated_cost !== null" x-text="seg.total_cost !== null ? fmtEur(seg.total_cost) : '~' + fmtEur(seg.estimated_cost)"></strong>
                       <span class="text-xs text-muted tabular" x-show="segmentPerPersonCost(seg) !== null" x-text="`(${fmtEur(segmentPerPersonCost(seg))}/pers.)`"></span>
@@ -2532,10 +2568,10 @@
           </form>
         </template>
 
-        <!-- Modale Tappa / Cambio Passeggeri -->
+        <!-- Modale Tappa / Cambio Guidatore o Passeggeri -->
         <template x-if="modal==='stopTrip'">
           <form @submit.prevent="submitStopTrip()">
-            <div class="card-header"><h3 class="card-title">Tappa / Cambio passeggeri</h3><button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button></div>
+            <div class="card-header"><h3 class="card-title">Tappa / Cambio guidatore o passeggeri</h3><button type="button" class="btn btn-sm btn-ghost btn-icon" aria-label="Chiudi" @click="closeModal()" x-html="icon('x', 16)"></button></div>
             <div class="form-grid">
               <template x-if="stopTripTarget">
                 <div class="field field-full alert alert-info alert-compact">
@@ -2570,10 +2606,22 @@
                 <input class="input" type="text" required x-model="stopForm.next_destination" />
               </div>
               <div class="field field-full">
+                <label class="label">Guidatore prossimo segmento</label>
+                <div class="flex items-center gap-2">
+                  <select class="select flex-1" :class="selectUserGroupClass(stopForm.next_driver_id)" required x-model="stopForm.next_driver_id" x-effect="activeUsers.length; stopForm.next_driver_id; $nextTick(() => { $el.value = String(stopForm.next_driver_id || ''); })" @change="onStopDriverChange()">
+                    <option value="">Seleziona chi guiderà</option>
+                    <template x-for="u in sortedActiveUsers()" :key="u.id">
+                      <option :class="userOptionClass(u)" :value="String(u.id)" x-text="userOptionLabel(u)"></option>
+                    </template>
+                  </select>
+                  <button type="button" class="btn btn-sm" @click="stopForm.next_driver_id = String(user.id); onStopDriverChange()" title="Imposta te stesso come guidatore">Io</button>
+                </div>
+              </div>
+              <div class="field field-full">
                 <label class="label">Occupanti per il nuovo segmento</label>
-                <div class="hint mb-2">Guidatore: <strong x-text="stopTripTarget ? stopTripTarget.driver_name : 'Non attribuito'"></strong>. Seleziona manualmente i passeggeri (anche di altri gruppi):</div>
+                <div class="hint mb-2">Guidatore: <strong x-text="userNameById(stopForm.next_driver_id)"></strong>. Seleziona manualmente i passeggeri (anche di altri gruppi):</div>
                 <div class="flex gap-2 wrap">
-                  <template x-for="u in sortedPassengersFor(stopTripTarget ? stopTripTarget.driver_id : null)" :key="u.id">
+                  <template x-for="u in sortedPassengersFor(stopForm.next_driver_id)" :key="u.id">
                     <button type="button" class="pax-chip" :class="{selected: stopForm.next_passenger_ids.includes(u.id), 'pax-chip-other': userGroupRelation(u) === 'other'}" :aria-pressed="stopForm.next_passenger_ids.includes(u.id)" @click="togglePax(stopForm.next_passenger_ids, u.id)" x-text="u.full_name + (userGroupRelation(u) === 'other' ? ` (${(u.budget_names && u.budget_names[0]) || 'altro gruppo'})` : '')"></button>
                   </template>
                 </div>
@@ -2701,10 +2749,19 @@
                         <input class="input" type="number" :min="seg.start_odometer || 0" required x-model="seg.end_odometer" />
                       </div>
                       <div class="field field-full">
+                        <label class="label">Guidatore segmento</label>
+                        <select class="select" :class="selectUserGroupClass(seg.driver_id || retroForm.driver_id)" required x-model="seg.driver_id" x-effect="activeUsers.length; seg.driver_id; retroForm.driver_id; $nextTick(() => { $el.value = String(seg.driver_id || retroForm.driver_id || ''); })" @change="onRetroSegmentDriverChange(idx)">
+                          <option value="">Seleziona guidatore</option>
+                          <template x-for="u in sortedActiveUsers()" :key="u.id">
+                            <option :class="userOptionClass(u)" :value="String(u.id)" x-text="userOptionLabel(u)"></option>
+                          </template>
+                        </select>
+                      </div>
+                      <div class="field field-full">
                         <label class="label">Occupanti</label>
-                        <div class="hint mb-1">Guidatore: <strong x-text="userNameById(retroForm.driver_id)"></strong> (incluso). Passeggeri (anche altri gruppi):</div>
+                        <div class="hint mb-1">Guidatore: <strong x-text="userNameById(seg.driver_id || retroForm.driver_id)"></strong> (incluso). Passeggeri (anche altri gruppi):</div>
                         <div class="flex gap-2 wrap">
-                          <template x-for="u in sortedPassengersFor(retroForm.driver_id)" :key="u.id">
+                          <template x-for="u in sortedPassengersFor(seg.driver_id || retroForm.driver_id)" :key="u.id">
                             <button type="button" class="pax-chip" :class="{selected: seg.passenger_ids.includes(u.id), 'pax-chip-other': userGroupRelation(u) === 'other'}" :aria-pressed="seg.passenger_ids.includes(u.id)" @click="togglePax(seg.passenger_ids, u.id)" x-text="u.full_name + (userGroupRelation(u) === 'other' ? ` (${(u.budget_names && u.budget_names[0]) || 'altro gruppo'})` : '')"></button>
                           </template>
                         </div>
@@ -2785,11 +2842,14 @@
                 <input class="input" type="text" :value="editTripForm.vehicle_label" disabled />
               </div>
               <div class="field">
-                <label class="label">Guidatore</label>
-                <select class="select" :class="selectUserGroupClass(editTripForm.driver_id)" required x-model="editTripForm.driver_id" x-effect="activeUsers.length; editTripForm.driver_id; $nextTick(() => { $el.value = String(editTripForm.driver_id || ''); })" @change="onEditTripDriverChange()">
-                  <option value="">Seleziona guidatore</option>
-                  <template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="String(u.id)" x-text="userOptionLabel(u)"></option></template>
-                </select>
+                <label class="label">Guidatore predefinito</label>
+                <div class="flex items-center gap-2 wrap">
+                  <select class="select flex-1" :class="selectUserGroupClass(editTripForm.driver_id)" required x-model="editTripForm.driver_id" x-effect="activeUsers.length; editTripForm.driver_id; $nextTick(() => { $el.value = String(editTripForm.driver_id || ''); })" @change="onEditTripDriverChange()">
+                    <option value="">Seleziona guidatore</option>
+                    <template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="String(u.id)" x-text="userOptionLabel(u)"></option></template>
+                  </select>
+                  <button type="button" class="btn btn-sm" x-show="editTripForm.segments.length > 1" @click="applyEditDriverToAllSegments()" title="Imposta questo guidatore su tutte le tratte">Applica a tutti</button>
+                </div>
               </div>
               <div class="field">
                 <label class="label">Data/ora inizio</label>
@@ -2840,10 +2900,17 @@
                         <input class="input" type="number" :min="seg.start_odometer || 0" required x-model="seg.end_odometer" />
                       </div>
                       <div class="field field-full">
+                        <label class="label">Guidatore segmento</label>
+                        <select class="select" :class="selectUserGroupClass(seg.driver_id || editTripForm.driver_id)" required x-model="seg.driver_id" x-effect="activeUsers.length; seg.driver_id; editTripForm.driver_id; $nextTick(() => { $el.value = String(seg.driver_id || editTripForm.driver_id || ''); })" @change="onEditSegmentDriverChange(idx)">
+                          <option value="">Seleziona guidatore</option>
+                          <template x-for="u in sortedActiveUsers()" :key="u.id"><option :class="userOptionClass(u)" :value="String(u.id)" x-text="userOptionLabel(u)"></option></template>
+                        </select>
+                      </div>
+                      <div class="field field-full">
                         <label class="label">Occupanti (anche altri gruppi)</label>
-                        <div class="hint mb-1">Guidatore: <strong x-text="userNameById(editTripForm.driver_id)"></strong> (incluso). Passeggeri:</div>
+                        <div class="hint mb-1">Guidatore: <strong x-text="userNameById(seg.driver_id || editTripForm.driver_id)"></strong> (incluso). Passeggeri:</div>
                         <div class="flex gap-2 wrap">
-                          <template x-for="u in sortedPassengersFor(editTripForm.driver_id)" :key="u.id">
+                          <template x-for="u in sortedPassengersFor(seg.driver_id || editTripForm.driver_id)" :key="u.id">
                             <button type="button" class="pax-chip" :class="{selected: seg.passenger_ids.includes(u.id), 'pax-chip-other': userGroupRelation(u) === 'other'}" :aria-pressed="seg.passenger_ids.includes(u.id)" @click="togglePax(seg.passenger_ids, u.id)" x-text="u.full_name + (userGroupRelation(u) === 'other' ? ` (${(u.budget_names && u.budget_names[0]) || 'altro gruppo'})` : '')"></button>
                           </template>
                         </div>
@@ -3994,11 +4061,11 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/vendor/chart.umd.min.js"></script>
-<script src="/static/js/icons.js?v=27"></script>
-<script src="/static/js/media.js?v=27"></script>
-<script src="/static/js/db.js?v=27"></script>
-<script src="/static/js/api.js?v=27"></script>
-<script src="/static/js/sync.js?v=27"></script>
-<script src="/static/js/app.js?v=27"></script>
+<script src="/static/js/icons.js?v=28"></script>
+<script src="/static/js/media.js?v=28"></script>
+<script src="/static/js/db.js?v=28"></script>
+<script src="/static/js/api.js?v=28"></script>
+<script src="/static/js/sync.js?v=28"></script>
+<script src="/static/js/app.js?v=28"></script>
 <script defer src="/static/js/vendor/alpine.min.js"></script>
 {% endblock %}

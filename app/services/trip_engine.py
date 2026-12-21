@@ -186,7 +186,22 @@ def reconcile_vehicle_anomalies(
                         ph_trip.end_odometer = rem_e
                     shrunk_open += 1
         else:
-            if ph_seg and ph_seg.is_unattributed_gap and ph_seg.status != SegmentStatus.CANCELLED:
+            if anom.status == AnomalyStatus.DISMISSED:
+                changed = False
+                if ph_seg and ph_seg.is_unattributed_gap and ph_seg.status != SegmentStatus.CANCELLED:
+                    ph_seg.status = SegmentStatus.CANCELLED
+                    ph_seg.cost_status = CostStatus.CANCELLED
+                    changed = True
+                if ph_trip and ph_trip.is_placeholder and ph_trip.status != TripStatus.CANCELLED:
+                    ph_trip.status = TripStatus.CANCELLED
+                    ph_trip.cancelled_at = now
+                    ph_trip.cancelled_by_id = actor_id
+                    ph_trip.cancel_reason = "Anomalia archiviata: placeholder annullato in riconciliazione"
+                    ph_trip.trip_number = None
+                    changed = True
+                if changed:
+                    cleaned_placeholders += 1
+            elif ph_seg and ph_seg.is_unattributed_gap and ph_seg.status != SegmentStatus.CANCELLED:
                 uncovered = _subtract_intervals(ph_seg.start_odometer, ph_seg.end_odometer or ph_seg.start_odometer, covered)
                 if len(uncovered) == 0 or (
                     ph_seg.end_odometer is not None
@@ -208,6 +223,39 @@ def reconcile_vehicle_anomalies(
         "shrunk_open": shrunk_open,
         "cleaned_placeholders": cleaned_placeholders,
     }
+
+
+def _validate_active_driver(db: Session, driver_id: int) -> User:
+    user = db.get(User, driver_id)
+    if not user or not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Guidatore selezionato non valido o disattivato",
+        )
+    return user
+
+
+def _sync_trip_primary_driver(trip: Trip) -> None:
+    """Allinea trip.driver_id al guidatore del primo segmento attivo/non annullato."""
+    ordered = sorted(
+        (s for s in trip.segments if s.status != SegmentStatus.CANCELLED),
+        key=lambda s: (s.segment_index, s.id or 0),
+    )
+    for s in ordered:
+        if s.driver_id is not None:
+            trip.driver_id = s.driver_id
+            return
+
+
+def _is_trip_driver_or_admin(trip: Trip, actor: User) -> bool:
+    if actor.role.value == "admin":
+        return True
+    if trip.driver_id == actor.id:
+        return True
+    return any(
+        s.status != SegmentStatus.CANCELLED and s.driver_id == actor.id
+        for s in trip.segments
+    )
 
 
 def _attach_passengers(db: Session, segment_id: int, passenger_ids: list[int], driver_id: int | None) -> None:
@@ -462,6 +510,7 @@ def add_intermediate_stop(
     current_odometer: int,
     next_destination: str,
     next_trip_type: TripType,
+    next_driver_id: int | None = None,
     next_passenger_ids: list[int] | None = None,
     photo_id: int | None = None,
     budget_id: int | None = None,
@@ -469,9 +518,9 @@ def add_intermediate_stop(
     convoy_id: int | None = None,
 ) -> tuple[Trip, TripSegment, TripSegment]:
     """
-    TAPPA / CAMBIO PASSEGGERI:
+    TAPPA / CAMBIO GUIDATORE O PASSEGGERI:
     Chiude il segmento corrente e apre immediatamente il successivo nella stessa transazione,
-    mantenendo il guidatore e consentendo la variazione di passeggeri, destinazione e tipologia.
+    consentendo la variazione di guidatore, passeggeri, destinazione e tipologia.
     """
     if next_trip_type == TripType.UNATTRIBUTED:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Tipologia non valida")
@@ -508,12 +557,16 @@ def add_intermediate_stop(
     active_seg.status = SegmentStatus.COMPLETED
 
     vehicle = db.get(Vehicle, trip.vehicle_id)
+    if next_driver_id is not None:
+        eff_next_driver_id = _validate_active_driver(db, next_driver_id).id
+    else:
+        eff_next_driver_id = active_seg.driver_id if active_seg.driver_id is not None else trip.driver_id
     next_seg_budget_id = budget_id if budget_id is not None else (vehicle.budget_id if vehicle else None)
     next_seg = TripSegment(
         trip_id=trip.id,
         vehicle_id=trip.vehicle_id,
         segment_index=active_seg.segment_index + 1,
-        driver_id=trip.driver_id,
+        driver_id=eff_next_driver_id,
         trip_type=next_trip_type,
         origin=active_seg.destination,
         destination=next_destination.strip(),
@@ -530,7 +583,7 @@ def add_intermediate_stop(
     db.add(next_seg)
     db.flush()
 
-    _attach_passengers(db, next_seg.id, next_passenger_ids or [], trip.driver_id)
+    _attach_passengers(db, next_seg.id, next_passenger_ids or [], eff_next_driver_id)
 
     if vehicle and current_odometer > vehicle.current_odometer:
         vehicle.current_odometer = current_odometer
@@ -554,6 +607,7 @@ def add_intermediate_stop(
             "odometer": current_odometer,
             "next_destination": next_destination.strip(),
             "next_trip_type": next_trip_type.value,
+            "next_driver_id": eff_next_driver_id,
         },
     )
     db.commit()
@@ -683,7 +737,7 @@ def cancel_trip(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Viaggio non trovato")
     if trip.status == TripStatus.CANCELLED:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Viaggio già annullato")
-    if trip.driver_id != actor.id and actor.role.value != "admin":
+    if not _is_trip_driver_or_admin(trip, actor):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Non autorizzato ad annullare questo viaggio")
 
     was_active = trip.status == TripStatus.ACTIVE
@@ -854,12 +908,26 @@ def reconstruct_odometer_anomaly(
     trip = db.get(Trip, anomaly.placeholder_trip_id) if anomaly.placeholder_trip_id else None
 
     if dismiss:
+        now = now_rome()
         anomaly.status = AnomalyStatus.DISMISSED
         anomaly.resolved_by_id = admin_user.id
-        anomaly.resolved_at = now_rome()
+        anomaly.resolved_at = now
         anomaly.resolution_notes = resolution_notes.strip()
-        if seg:
+        if trip and trip.is_placeholder and trip.status != TripStatus.CANCELLED:
+            trip.status = TripStatus.CANCELLED
+            trip.cancelled_at = now
+            trip.cancelled_by_id = admin_user.id
+            trip.cancel_reason = f"Anomalia archiviata: {resolution_notes.strip()}"
+            trip.trip_number = None
+        if seg and seg.is_unattributed_gap and seg.status != SegmentStatus.CANCELLED:
+            seg.status = SegmentStatus.CANCELLED
+            seg.cost_status = CostStatus.CANCELLED
             seg.notes = f"Anomalia archiviata: {resolution_notes.strip()}"
+        db.flush()
+        vehicle = db.get(Vehicle, anomaly.vehicle_id)
+        if vehicle:
+            _recompute_vehicle_odometer(db, vehicle)
+        fuel_engine.recalculate_vehicle_cycles(db, anomaly.vehicle_id, actor_id=admin_user.id)
     else:
         if driver_id is None or trip_type == TripType.UNATTRIBUTED:
             raise HTTPException(
@@ -1125,11 +1193,16 @@ def create_retroactive_trip(
     db.flush()
 
     for idx, s in enumerate(segments_data, start=1):
+        raw_seg_drv = s.get("driver_id")
+        if raw_seg_drv is not None and int(raw_seg_drv) != driver.id:
+            seg_driver_id = _validate_active_driver(db, int(raw_seg_drv)).id
+        else:
+            seg_driver_id = driver.id
         seg = TripSegment(
             trip_id=trip.id,
             vehicle_id=vehicle_id,
             segment_index=idx,
-            driver_id=driver.id,
+            driver_id=seg_driver_id,
             trip_type=s["trip_type"],
             origin=str(s["origin"]).strip() or "Sede",
             destination=str(s["destination"]).strip(),
@@ -1149,7 +1222,10 @@ def create_retroactive_trip(
         )
         db.add(seg)
         db.flush()
-        _attach_passengers(db, seg.id, s.get("passenger_ids") or [], driver.id)
+        _attach_passengers(db, seg.id, s.get("passenger_ids") or [], seg_driver_id)
+
+    db.flush()
+    _sync_trip_primary_driver(trip)
 
     db.add(
         VehicleEvent(
@@ -1237,12 +1313,7 @@ def change_trip_driver(
     if trip.is_placeholder:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Usa la ricostruzione anomalie per i gap non attribuiti")
 
-    new_driver = db.get(User, driver_id)
-    if not new_driver or not new_driver.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Guidatore selezionato non valido o disattivato",
-        )
+    new_driver = _validate_active_driver(db, driver_id)
 
     old_driver_id = trip.driver_id
     if old_driver_id == new_driver.id:
@@ -1272,6 +1343,65 @@ def change_trip_driver(
         entity_id=trip.id,
         before={"driver_id": old_driver_id},
         after={"driver_id": new_driver.id},
+    )
+    db.commit()
+    db.refresh(trip)
+    return trip
+
+
+def change_segment_driver(
+    db: Session,
+    *,
+    trip_id: int,
+    segment_id: int,
+    actor: User,
+    driver_id: int,
+) -> Trip:
+    """Consente a qualsiasi utente autenticato di aggiornare il guidatore di un singolo segmento."""
+    begin_immediate(db)
+    trip = db.get(Trip, trip_id)
+    if not trip:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Viaggio non trovato")
+    if trip.status == TripStatus.CANCELLED:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Impossibile modificare un viaggio annullato")
+    if trip.is_placeholder:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Usa la ricostruzione anomalie per i gap non attribuiti")
+
+    seg = db.get(TripSegment, segment_id)
+    if not seg or seg.trip_id != trip.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Segmento non trovato")
+    if seg.status == SegmentStatus.CANCELLED:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Impossibile modificare un segmento annullato")
+    if seg.is_unattributed_gap:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Usa la ricostruzione anomalie per i gap non attribuiti")
+
+    new_driver = _validate_active_driver(db, driver_id)
+    old_seg_driver_id = seg.driver_id
+    if old_seg_driver_id == new_driver.id:
+        return trip
+
+    seg.driver_id = new_driver.id
+    for p in list(seg.passengers):
+        if p.user_id == new_driver.id:
+            db.delete(p)
+    _sync_trip_primary_driver(trip)
+    db.flush()
+
+    if seg.status != SegmentStatus.ACTIVE or trip.status != TripStatus.ACTIVE:
+        fuel_engine.recalculate_vehicle_cycles(db, trip.vehicle_id, actor_id=actor.id)
+        if seg.convoy_id is not None:
+            convoy_engine.recalculate_convoy_vehicles(
+                db, {seg.convoy_id}, actor_id=actor.id, exclude_vehicle_id=trip.vehicle_id
+            )
+
+    log_audit(
+        db,
+        user_id=actor.id,
+        action="TRIP_SEGMENT_DRIVER_CHANGED",
+        entity_type="trip",
+        entity_id=trip.id,
+        before={"segment_id": seg.id, "segment_index": seg.segment_index, "driver_id": old_seg_driver_id},
+        after={"segment_id": seg.id, "segment_index": seg.segment_index, "driver_id": new_driver.id},
     )
     db.commit()
     db.refresh(trip)
@@ -1322,7 +1452,7 @@ def update_trip(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Impossibile modificare un viaggio annullato")
     if trip.is_placeholder:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Usa la ricostruzione anomalie per i gap non attribuiti")
-    if trip.driver_id != actor.id and actor.role.value != "admin":
+    if not _is_trip_driver_or_admin(trip, actor):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Non autorizzato a modificare questo viaggio")
 
     new_driver_id = trip.driver_id
@@ -1434,11 +1564,16 @@ def update_trip(
             eff_seg_convoy = raw_convoy if s["trip_type"] != TripType.UNATTRIBUTED else None
             if eff_seg_convoy is not None:
                 affected_cids.add(eff_seg_convoy)
+            raw_seg_drv = s.get("driver_id")
+            if raw_seg_drv is not None:
+                seg_driver_id = _validate_active_driver(db, int(raw_seg_drv)).id
+            else:
+                seg_driver_id = new_driver_id
             new_seg = TripSegment(
                 trip_id=trip.id,
                 vehicle_id=trip.vehicle_id,
                 segment_index=idx,
-                driver_id=new_driver_id,
+                driver_id=seg_driver_id,
                 trip_type=s["trip_type"],
                 origin=str(s["origin"]).strip() or "Sede",
                 destination=str(s["destination"]).strip(),
@@ -1458,10 +1593,13 @@ def update_trip(
             )
             db.add(new_seg)
             db.flush()
-            _attach_passengers(db, new_seg.id, s.get("passenger_ids") or [], new_driver_id)
+            _attach_passengers(db, new_seg.id, s.get("passenger_ids") or [], seg_driver_id)
 
         trip.start_odometer = first_start
         trip.end_odometer = last_end
+        db.flush()
+        db.expire(trip, ["segments"])
+        _sync_trip_primary_driver(trip)
     elif new_driver_id != trip.driver_id:
         for s in old_segs:
             s.driver_id = new_driver_id
@@ -1469,8 +1607,9 @@ def update_trip(
             for p in list(s.passengers):
                 if p.user_id == new_driver_id:
                     db.delete(p)
-
-    trip.driver_id = new_driver_id
+        trip.driver_id = new_driver_id
+    else:
+        trip.driver_id = new_driver_id
     trip.started_at = new_start_dt
     trip.ended_at = new_end_dt
     trip.start_photo_id = eff_start_photo
@@ -1518,7 +1657,7 @@ def delete_trip(
     trip = db.get(Trip, trip_id)
     if not trip:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Viaggio non trovato")
-    if trip.driver_id != actor.id and actor.role.value != "admin":
+    if not _is_trip_driver_or_admin(trip, actor):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Non autorizzato a eliminare questo viaggio")
 
     vehicle_id = trip.vehicle_id

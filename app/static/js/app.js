@@ -140,7 +140,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     photoFocusNotes: false,
 
     startForm: { vehicle_id: "", vehicle_label: "", allowVehiclePick: false, driver_id: "", start_odometer: 0, trip_type: "WORK", origin: "Sede", destination: "", passenger_ids: [], budget_id: "", notes: "", photo: null, convoy_mode: "none", convoy_id: "", convoy_name: "" },
-    stopForm: { trip_id: null, current_odometer: 0, next_destination: "", next_trip_type: "WORK", next_passenger_ids: [], budget_id: "", notes: "", photo: null, keep_convoy: false, current_convoy_id: null, current_convoy_name: "" },
+    stopForm: { trip_id: null, current_odometer: 0, next_destination: "", next_trip_type: "WORK", next_driver_id: "", next_passenger_ids: [], budget_id: "", notes: "", photo: null, keep_convoy: false, current_convoy_id: null, current_convoy_name: "" },
     convoyStartForm: { name: "", trip_type: "PERSONAL", origin: "Sede", destination: "", notes: "", cars: [] },
     convoyLinkForm: { segment_ids: [], convoy_id: "", name: "", notes: "" },
     replaceForm: {
@@ -173,8 +173,8 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
       notes: "",
     },
     endForm: { trip_id: null, end_odometer: 0, notes: "", report_issue: false, issue_category: "OTHER", issue_priority: "MEDIUM", issue_description: "", photo: null },
-    retroForm: { vehicle_id: "", driver_id: "", started_at: "", ended_at: "", notes: "", start_photo: null, end_photo: null, segments: [] },
-    editTripForm: { id: null, vehicle_id: "", vehicle_label: "", driver_id: "", started_at: "", ended_at: "", notes: "", start_photo: null, end_photo: null, clear_start_photo: false, clear_end_photo: false, has_start_photo: false, has_end_photo: false, segments: [] },
+    retroForm: { vehicle_id: "", driver_id: "", _prev_driver_id: "", started_at: "", ended_at: "", notes: "", start_photo: null, end_photo: null, segments: [] },
+    editTripForm: { id: null, vehicle_id: "", vehicle_label: "", driver_id: "", _prev_driver_id: "", started_at: "", ended_at: "", notes: "", start_photo: null, end_photo: null, clear_start_photo: false, clear_end_photo: false, has_start_photo: false, has_end_photo: false, segments: [] },
     cancelForm: { trip_id: null, reason: "" },
     forceCloseForm: { trip_id: null, end_odometer: 0, reason: "" },
     refuelForm: { vehicle_id: "", payer_id: initialUser.id, odometer: 0, refuel_date: "", amount: "", currency: "EUR", exchange_rate_zar_per_eur: "20", liters: "", refuel_type: "FULL", budget_id: "", notes: "", photo: null },
@@ -1221,9 +1221,11 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
       return (this.trips || []).filter((t) => {
         if ((t.notes || "").toLowerCase().includes(q)) return true;
         if ((t.driver_name || "").toLowerCase().includes(q)) return true;
+        if ((t.driver_names || []).join(" ").toLowerCase().includes(q)) return true;
         return (t.segments || []).some((s) =>
           (s.origin || "").toLowerCase().includes(q)
           || (s.destination || "").toLowerCase().includes(q)
+          || (s.driver_name || "").toLowerCase().includes(q)
           || (s.notes || "").toLowerCase().includes(q)
         );
       });
@@ -1723,6 +1725,28 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
       }
     },
 
+    isTripDriverOrAdmin(t) {
+      if (this.isAdmin) return true;
+      if (!t || !this.user) return false;
+      const uid = Number(this.user.id);
+      if (Number(t.driver_id) === uid) return true;
+      if (Array.isArray(t.driver_ids) && t.driver_ids.map(Number).includes(uid)) return true;
+      return (t.segments || []).some((s) => s.status !== "CANCELLED" && Number(s.driver_id) === uid);
+    },
+
+    activeSegmentOf(trip) {
+      if (!trip || !Array.isArray(trip.segments) || !trip.segments.length) return null;
+      return trip.segments.find((s) => s.status === "ACTIVE") || trip.segments[trip.segments.length - 1];
+    },
+
+    formatSegmentPassengers(seg) {
+      if (!seg || seg.is_unattributed_gap) return "Non attribuito";
+      if (seg.passenger_names && seg.passenger_names.length) {
+        return seg.passenger_names.join(", ");
+      }
+      return "Solo guidatore";
+    },
+
     formatSegmentOccupants(seg) {
       if (seg.is_unattributed_gap) return "Non attribuito";
       const parts = [];
@@ -1840,11 +1864,12 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     },
 
     openStopTripModal(trip) {
-      const seg = trip.segments[trip.segments.length - 1];
+      const seg = this.activeSegmentOf(trip);
+      const currDriverId = seg && seg.driver_id ? String(seg.driver_id) : (trip.driver_id ? String(trip.driver_id) : "");
       this.stopTripTarget = {
         id: trip.id,
-        driver_id: trip.driver_id || "",
-        driver_name: trip.driver_name || "Non attribuito",
+        driver_id: currDriverId,
+        driver_name: (seg && seg.driver_name) || trip.driver_name || "Non attribuito",
         origin: seg ? seg.origin : "",
         destination: seg ? seg.destination : "",
         start_odometer: seg ? Number(seg.start_odometer) : Number(trip.start_odometer),
@@ -1854,6 +1879,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         current_odometer: seg ? seg.start_odometer : trip.start_odometer,
         next_destination: "",
         next_trip_type: seg ? seg.trip_type : "WORK",
+        next_driver_id: currDriverId,
         next_passenger_ids: [],
         budget_id: seg && seg.budget_id ? String(seg.budget_id) : (this.activeBudgetId ? String(this.activeBudgetId) : ""),
         notes: "",
@@ -1863,6 +1889,12 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         current_convoy_name: seg && seg.convoy_name ? seg.convoy_name : "",
       };
       this.modal = "stopTrip";
+    },
+
+    onStopDriverChange() {
+      const drvId = Number(this.stopForm.next_driver_id);
+      if (!drvId) return;
+      this.stopForm.next_passenger_ids = (this.stopForm.next_passenger_ids || []).filter((id) => Number(id) !== drvId);
     },
 
     openStartConvoyModal() {
@@ -2016,6 +2048,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
       this.retroForm = {
         vehicle_id: v ? String(v.id) : "",
         driver_id: "",
+        _prev_driver_id: "",
         started_at: nowStr,
         ended_at: nowStr,
         notes: "",
@@ -2023,6 +2056,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         end_photo: null,
         segments: [
           {
+            driver_id: "",
             trip_type: "WORK",
             origin: "Sede",
             destination: "",
@@ -2045,17 +2079,38 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     },
 
     onRetroDriverChange() {
-      const drvId = Number(this.retroForm.driver_id);
-      if (!drvId) return;
+      const nextStr = String(this.retroForm.driver_id || "");
+      const prevStr = String(this.retroForm._prev_driver_id || "");
       this.retroForm.segments.forEach((seg) => {
-        seg.passenger_ids = seg.passenger_ids.filter((id) => Number(id) !== drvId);
+        if (!seg.driver_id || String(seg.driver_id) === prevStr) {
+          seg.driver_id = nextStr;
+        }
+        const effDrv = Number(seg.driver_id || nextStr);
+        if (effDrv) {
+          seg.passenger_ids = (seg.passenger_ids || []).filter((id) => Number(id) !== effDrv);
+        }
       });
+      this.retroForm._prev_driver_id = nextStr;
+    },
+
+    onRetroSegmentDriverChange(idx) {
+      const seg = this.retroForm.segments[idx];
+      if (!seg) return;
+      if (idx === 0 && !this.retroForm.driver_id && seg.driver_id) {
+        this.retroForm.driver_id = String(seg.driver_id);
+        this.retroForm._prev_driver_id = String(seg.driver_id);
+      }
+      const effDrv = Number(seg.driver_id || this.retroForm.driver_id);
+      if (effDrv) {
+        seg.passenger_ids = (seg.passenger_ids || []).filter((id) => Number(id) !== effDrv);
+      }
     },
 
     addRetroSegment() {
       const prev = this.retroForm.segments[this.retroForm.segments.length - 1];
       const nextStart = prev ? Number(prev.end_odometer || prev.start_odometer || 0) : 0;
       this.retroForm.segments.push({
+        driver_id: (prev && prev.driver_id) ? String(prev.driver_id) : String(this.retroForm.driver_id || ""),
         trip_type: prev ? prev.trip_type : "WORK",
         origin: prev && prev.destination ? prev.destination : "Sede",
         destination: "",
@@ -2092,11 +2147,13 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     },
 
     openEditTripModal(t) {
+      const primaryDrv = t.driver_id ? String(t.driver_id) : "";
       this.editTripForm = {
         id: t.id,
         vehicle_id: t.vehicle_id,
         vehicle_label: `${t.vehicle_name} (${t.vehicle_plate})`,
-        driver_id: t.driver_id ? String(t.driver_id) : "",
+        driver_id: primaryDrv,
+        _prev_driver_id: primaryDrv,
         started_at: this.isoToLocalInputDT(t.started_at),
         ended_at: this.isoToLocalInputDT(t.ended_at || t.started_at),
         notes: t.notes || "",
@@ -2107,6 +2164,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         has_start_photo: Boolean(t.start_photo_id),
         has_end_photo: Boolean(t.end_photo_id),
         segments: (t.segments || []).map((s) => ({
+          driver_id: s.driver_id ? String(s.driver_id) : primaryDrv,
           trip_type: s.trip_type === "UNATTRIBUTED" ? "WORK" : s.trip_type,
           origin: s.origin || "Sede",
           destination: s.destination || "",
@@ -2124,6 +2182,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
       const prev = this.editTripForm.segments[this.editTripForm.segments.length - 1];
       const nextStart = prev ? Number(prev.end_odometer || prev.start_odometer || 0) : 0;
       this.editTripForm.segments.push({
+        driver_id: (prev && prev.driver_id) ? String(prev.driver_id) : String(this.editTripForm.driver_id || ""),
         trip_type: prev ? prev.trip_type : "WORK",
         origin: prev && prev.destination ? prev.destination : "Sede",
         destination: "",
@@ -2141,11 +2200,38 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     },
 
     onEditTripDriverChange() {
-      const drvId = Number(this.editTripForm.driver_id);
-      if (!drvId) return;
+      const nextStr = String(this.editTripForm.driver_id || "");
+      const prevStr = String(this.editTripForm._prev_driver_id || "");
       this.editTripForm.segments.forEach((seg) => {
+        if (!seg.driver_id || String(seg.driver_id) === prevStr) {
+          seg.driver_id = nextStr;
+        }
+        const effDrv = Number(seg.driver_id || nextStr);
+        if (effDrv) {
+          seg.passenger_ids = (seg.passenger_ids || []).filter((id) => Number(id) !== effDrv);
+        }
+      });
+      this.editTripForm._prev_driver_id = nextStr;
+    },
+
+    onEditSegmentDriverChange(idx) {
+      const seg = this.editTripForm.segments[idx];
+      if (!seg) return;
+      const effDrv = Number(seg.driver_id || this.editTripForm.driver_id);
+      if (effDrv) {
+        seg.passenger_ids = (seg.passenger_ids || []).filter((id) => Number(id) !== effDrv);
+      }
+    },
+
+    applyEditDriverToAllSegments() {
+      const drvStr = String(this.editTripForm.driver_id || "");
+      if (!drvStr) return;
+      const drvId = Number(drvStr);
+      this.editTripForm.segments.forEach((seg) => {
+        seg.driver_id = drvStr;
         seg.passenger_ids = (seg.passenger_ids || []).filter((id) => Number(id) !== drvId);
       });
+      this.editTripForm._prev_driver_id = drvStr;
     },
 
     onRefuelVehicleChange() {
@@ -2682,6 +2768,22 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
       }
     },
 
+    async changeSegmentDriver(trip, seg, newDriverId) {
+      if (this.busyActionKey || !newDriverId || !seg) return;
+      const nextId = Number(newDriverId);
+      if (seg.driver_id && Number(seg.driver_id) === nextId) return;
+      this.busyActionKey = `segDriver:${seg.id}`;
+      try {
+        await window.SCUApi.request("PATCH", `/api/trips/${trip.id}/segments/${seg.id}/driver`, { driver_id: nextId });
+        this.toast(`Guidatore segmento #${seg.segment_index} aggiornato: ${this.userNameById(nextId)}`, "success");
+        await this.loadAll();
+      } catch (err) {
+        this.toast(err.message, "danger");
+      } finally {
+        this.busyActionKey = null;
+      }
+    },
+
     async submitStartTrip() {
       if (!this.startForm.driver_id) {
         this.toast("Seleziona chi guida prima di avviare il viaggio", "warning");
@@ -2751,6 +2853,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
           current_odometer: Number(this.stopForm.current_odometer),
           next_destination: this.stopForm.next_destination,
           next_trip_type: this.stopForm.next_trip_type,
+          next_driver_id: this.stopForm.next_driver_id ? Number(this.stopForm.next_driver_id) : null,
           next_passenger_ids: this.stopForm.next_passenger_ids,
           budget_id: this.stopForm.budget_id ? Number(this.stopForm.budget_id) : null,
           notes: this.stopForm.notes || null,
@@ -2928,6 +3031,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
           ended_at: this.retroForm.ended_at ? new Date(this.retroForm.ended_at).toISOString() : null,
           notes: this.retroForm.notes || null,
           segments: this.retroForm.segments.map((s) => ({
+            driver_id: s.driver_id ? Number(s.driver_id) : Number(this.retroForm.driver_id),
             trip_type: s.trip_type,
             origin: s.origin || "Sede",
             destination: s.destination,
@@ -3003,6 +3107,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
           clear_start_photo: Boolean(this.editTripForm.clear_start_photo),
           clear_end_photo: Boolean(this.editTripForm.clear_end_photo),
           segments: this.editTripForm.segments.map((s) => ({
+            driver_id: s.driver_id ? Number(s.driver_id) : (this.editTripForm.driver_id ? Number(this.editTripForm.driver_id) : null),
             trip_type: s.trip_type,
             origin: s.origin || "Sede",
             destination: s.destination,

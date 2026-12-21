@@ -223,6 +223,7 @@ class TripStopIn(BaseModel):
     current_odometer: int = Field(ge=0)
     next_destination: str = Field(min_length=1, max_length=200)
     next_trip_type: TripType
+    next_driver_id: int | None = None
     next_passenger_ids: list[int] = Field(default_factory=list)
     photo_id: int | None = None
     budget_id: int | None = None
@@ -240,6 +241,7 @@ class TripEndIn(BaseModel):
 
 
 class RetroactiveSegmentIn(BaseModel):
+    driver_id: int | None = None
     trip_type: TripType
     origin: str = Field(default="Sede", min_length=1, max_length=200)
     destination: str = Field(min_length=1, max_length=200)

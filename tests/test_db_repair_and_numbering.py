@@ -386,3 +386,160 @@ def test_alembic_migration_0010_upgrade_and_downgrade(tmp_path):
     eng2.dispose()
 
     command.upgrade(cfg, "head")
+
+
+def test_dismiss_anomaly_cancels_placeholder_and_restores_odometer(
+    client: TestClient,
+    db_session: Session,
+    seeded_data,
+):
+    v1 = seeded_data["v1"]
+    # Viaggio reale 50000 -> 50040
+    assert client.post(
+        "/api/trips/retroactive",
+        json={
+            "vehicle_id": v1.id,
+            "segments": [
+                {"trip_type": "WORK", "origin": "Sede", "destination": "A", "start_odometer": 50000, "end_odometer": 50040}
+            ],
+        },
+        headers=headers_for("vol_a@example.com"),
+    ).status_code == 201
+
+    # Inserimento con errore scala (67000 -> 67020) genera anomalia e placeholder 50040 -> 67000
+    r_err = client.post(
+        "/api/trips/retroactive",
+        json={
+            "vehicle_id": v1.id,
+            "segments": [
+                {"trip_type": "WORK", "origin": "A", "destination": "B", "start_odometer": 67000, "end_odometer": 67020}
+            ],
+        },
+        headers=headers_for("vol_a@example.com"),
+    )
+    assert r_err.status_code == 201
+    err_trip_id = r_err.json()["trip"]["id"]
+    anom_id = r_err.json()["anomaly"]["id"]
+
+    # Elimina il viaggio errato e archivia l'anomalia
+    assert client.delete(f"/api/trips/{err_trip_id}", headers=headers_for("admin@example.com")).status_code == 200
+    r_dis = client.post(
+        f"/api/trips/anomalies/{anom_id}/reconstruct",
+        json={"dismiss": True, "resolution_notes": "Errore di battitura chilometraggio"},
+        headers=headers_for("admin@example.com"),
+    )
+    assert r_dis.status_code == 200
+
+    db_session.expire_all()
+    anom = db_session.get(OdometerAnomaly, anom_id)
+    assert anom.status == AnomalyStatus.DISMISSED
+    ph_trip = db_session.get(Trip, anom.placeholder_trip_id)
+    ph_seg = db_session.get(TripSegment, anom.placeholder_segment_id)
+    assert ph_trip.status == TripStatus.CANCELLED
+    assert ph_seg.status == SegmentStatus.CANCELLED
+    assert db_session.get(Vehicle, v1.id).current_odometer == 50040
+
+
+def test_db_repair_cleans_legacy_dismissed_placeholder(
+    client: TestClient,
+    db_session: Session,
+    seeded_data,
+):
+    v1 = seeded_data["v1"]
+    admin = seeded_data["admin"]
+    now = now_rome()
+
+    # Viaggio reale 50000 -> 50050
+    t_real = Trip(
+        vehicle_id=v1.id,
+        driver_id=admin.id,
+        status=TripStatus.COMPLETED,
+        is_placeholder=False,
+        started_at=now,
+        ended_at=now,
+        start_odometer=50000,
+        end_odometer=50050,
+    )
+    db_session.add(t_real)
+    db_session.flush()
+    db_session.add(
+        TripSegment(
+            trip_id=t_real.id,
+            vehicle_id=v1.id,
+            segment_index=1,
+            driver_id=admin.id,
+            trip_type=TripType.WORK,
+            origin="Sede",
+            destination="A",
+            start_odometer=50000,
+            end_odometer=50050,
+            distance_km=50,
+            started_at=now,
+            ended_at=now,
+            status=SegmentStatus.COMPLETED,
+            cost_status=CostStatus.PROVISIONAL,
+        )
+    )
+
+    # Caso legacy: anomalia DISMISSED con placeholder rimasto COMPLETED a 67438 km
+    ph_trip = Trip(
+        vehicle_id=v1.id,
+        driver_id=None,
+        status=TripStatus.COMPLETED,
+        is_placeholder=True,
+        started_at=now,
+        ended_at=now,
+        start_odometer=67118,
+        end_odometer=67438,
+    )
+    db_session.add(ph_trip)
+    db_session.flush()
+    ph_seg = TripSegment(
+        trip_id=ph_trip.id,
+        vehicle_id=v1.id,
+        segment_index=1,
+        driver_id=None,
+        trip_type=TripType.UNATTRIBUTED,
+        origin="Chilometraggio registrato precedente",
+        destination="Chilometri mancanti da ricostruire",
+        start_odometer=67118,
+        end_odometer=67438,
+        distance_km=320,
+        started_at=now,
+        ended_at=now,
+        status=SegmentStatus.COMPLETED,
+        is_unattributed_gap=True,
+        cost_status=CostStatus.PROVISIONAL,
+    )
+    db_session.add(ph_seg)
+    db_session.flush()
+    anom = OdometerAnomaly(
+        vehicle_id=v1.id,
+        reported_by_id=admin.id,
+        expected_odometer=67118,
+        actual_odometer=67438,
+        gap_km=320,
+        placeholder_trip_id=ph_trip.id,
+        placeholder_segment_id=ph_seg.id,
+        status=AnomalyStatus.DISMISSED,
+        resolved_by_id=admin.id,
+        resolved_at=now,
+        resolution_notes="Archiviata legacy",
+    )
+    db_session.add(anom)
+    v1.current_odometer = 50050
+    db_session.commit()
+
+    diag_before = client.get("/api/admin/db-diagnostics", headers=headers_for("admin@example.com")).json()
+    assert diag_before["issues"]["duplicate_placeholders"] >= 1
+
+    rep = client.post("/api/admin/db-repair", headers=headers_for("admin@example.com"))
+    assert rep.status_code == 200
+    assert rep.json()["diagnostics_after"]["issues"]["total_fixable"] == 0
+    assert rep.json()["fixed"]["placeholders_cleaned"] >= 1
+
+    db_session.expire_all()
+    assert db_session.get(Trip, ph_trip.id).status == TripStatus.CANCELLED
+    assert db_session.get(TripSegment, ph_seg.id).status == SegmentStatus.CANCELLED
+    assert db_session.get(Vehicle, v1.id).current_odometer == 50050
+
