@@ -2040,6 +2040,9 @@ select option.opt-unassigned {
   min-width: 72px;
   text-align: right;
 }
+.stack-xs { display: flex; flex-direction: column; gap: 4px; }
+.ml-1 { margin-left: 4px; }
+.text-warning { color: var(--warning); }
 @media (max-width: 640px) {
   .currency-pill-select {
     min-width: 64px;

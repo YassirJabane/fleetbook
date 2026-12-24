@@ -10,7 +10,7 @@ from app.middleware.permissions import require_admin
 from app.models.system import AppSetting, AuditLog, Notification
 from app.models.user import User
 from app.schemas.common import SettingsUpdateIn
-from app.services import db_repair_engine, trip_engine
+from app.services import accounting_engine, db_repair_engine, fuel_engine, trip_engine
 from app.services.audit_engine import log_audit
 from app.utils.money import get_default_zar_per_eur, quantize_exchange_rate
 
@@ -95,6 +95,7 @@ def get_app_settings(
         "project_name": stored.get("project_name", cfg.project_name),
         "forgotten_trip_hours": int(stored.get("forgotten_trip_hours", cfg.forgotten_trip_hours)),
         "zar_per_eur": str(get_default_zar_per_eur(db)),
+        "work_costs_charged_to_users": accounting_engine.is_work_costs_charged_to_users(db),
         "telegram_configured": bool(cfg.telegram_bot_token and cfg.telegram_chat_id),
         "env": cfg.env,
     }
@@ -106,10 +107,29 @@ def update_app_settings(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ) -> dict:
-    allowed_keys = {"org_name", "project_name", "forgotten_trip_hours", "zar_per_eur"}
+    allowed_keys = {
+        "org_name",
+        "project_name",
+        "forgotten_trip_hours",
+        "zar_per_eur",
+        accounting_engine.WORK_COSTS_SETTING_KEY,
+    }
+    prev_work_charged = accounting_engine.is_work_costs_charged_to_users(db)
     updated = {}
+    recalc_needed = False
     for k, v in payload.settings.items():
         if k not in allowed_keys:
+            continue
+        if k == accounting_engine.WORK_COSTS_SETTING_KEY:
+            if isinstance(v, bool):
+                new_bool = v
+            else:
+                new_bool = str(v).strip().lower() not in ("false", "0", "no", "off", "")
+            val_str = "true" if new_bool else "false"
+            if new_bool != prev_work_charged:
+                recalc_needed = True
+            db.merge(AppSetting(key=k, value=val_str, updated_by_id=admin.id))
+            updated[k] = val_str
             continue
         val_str = str(v).strip()
         if not val_str:
@@ -138,7 +158,10 @@ def update_app_settings(
         after=updated,
     )
     db.commit()
-    return {"updated": updated}
+    recalculated_vehicles = 0
+    if recalc_needed:
+        recalculated_vehicles = fuel_engine.recalculate_all_vehicles_with_refuels(db)
+    return {"updated": updated, "recalculated_vehicles": recalculated_vehicles}
 
 
 @router.post("/check-forgotten")

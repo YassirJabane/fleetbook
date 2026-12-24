@@ -33,6 +33,7 @@ def get_convoy_segments(
     convoy_id: int,
     *,
     only_personal: bool = False,
+    trip_type: TripType | None = None,
 ) -> list[TripSegment]:
     """Restituisce tutti i segmenti validi (non annullati) appartenenti al convoglio."""
     filters = [
@@ -44,6 +45,8 @@ def get_convoy_segments(
     ]
     if only_personal:
         filters.append(TripSegment.trip_type == TripType.PERSONAL)
+    elif trip_type is not None:
+        filters.append(TripSegment.trip_type == trip_type)
     return list(
         db.scalars(
             select(TripSegment)
@@ -68,18 +71,19 @@ def get_segment_own_participants(db: Session, segment: TripSegment) -> list[int]
 def get_segment_effective_participants(db: Session, segment: TripSegment) -> list[int]:
     """
     Partecipanti effettivi per la ripartizione costi/km del segmento:
-    se fa parte di un convoglio PERSONAL, unisce tutti gli occupanti di tutte le auto del convoglio.
+    se fa parte di un convoglio (PERSONAL o WORK), unisce tutti gli occupanti
+    delle auto del convoglio con la stessa tipologia di viaggio.
     """
     own = get_segment_own_participants(db, segment)
     if (
         segment.convoy_id is None
-        or segment.trip_type != TripType.PERSONAL
+        or segment.trip_type not in (TripType.PERSONAL, TripType.WORK)
         or segment.status == SegmentStatus.CANCELLED
         or segment.is_unattributed_gap
     ):
         return own
 
-    segs = get_convoy_segments(db, segment.convoy_id, only_personal=True)
+    segs = get_convoy_segments(db, segment.convoy_id, trip_type=segment.trip_type)
     if not segs:
         return own
 

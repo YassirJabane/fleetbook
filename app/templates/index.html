@@ -396,7 +396,7 @@
             <div class="card">
               <div class="kpi-label">Saldo Netto</div>
               <div class="kpi-value" :class="Number(dashboard.personal_summary.net_balance) >= 0 ? 'text-success' : 'text-danger'" x-text="fmtEur(dashboard.personal_summary.net_balance)"></div>
-              <div class="hint" x-text="Number(dashboard.personal_summary.net_balance) >= 0 ? 'Credito verso il gruppo' : 'Debito da pareggiare'"></div>
+              <div class="hint" x-text="Number(dashboard.personal_summary.net_balance) >= 0 ? 'Credito verso il gruppo' : (dashboard.personal_summary.work_costs_charged_to_users && Number(dashboard.personal_summary.work_charged_to_user || 0) > 0 ? `Include ${fmtEur(dashboard.personal_summary.work_charged_to_user)} lavoro/ente` : 'Debito da pareggiare')"></div>
             </div>
             <div class="card">
               <div class="kpi-label">Km Personali</div>
@@ -406,7 +406,7 @@
             <div class="card">
               <div class="kpi-label">Km Lavorativi</div>
               <div class="kpi-value" x-text="(dashboard.personal_summary.work_km || 0).toLocaleString('it-IT') + ' km'"></div>
-              <div class="hint">Nessun addebito personale</div>
+              <div class="hint tabular" x-text="dashboard.personal_summary.work_costs_charged_to_users ? 'Incluso nel saldo: ' + fmtEur(dashboard.personal_summary.work_charged_to_user || 0) + ' (in attesa ente)' : 'Nessun addebito personale'"></div>
             </div>
             <div class="card">
               <div class="kpi-label">Anticipi Carburante</div>
@@ -1073,6 +1073,25 @@
                   <div class="hint mt-2" x-show="c.breakdown && c.breakdown.unattributed_km > 0">
                     Nota: ci sono <strong x-text="c.breakdown && c.breakdown.unattributed_km ? Number(c.breakdown.unattributed_km).toLocaleString('it-IT') + ' km' : ''"></strong> tra <span x-text="c.start_odometer !== null && c.start_odometer !== undefined ? Number(c.start_odometer).toLocaleString('it-IT') : ''"></span> e <span x-text="c.end_odometer !== null && c.end_odometer !== undefined ? Number(c.end_odometer).toLocaleString('it-IT') : ''"></span> km non coperti da viaggi registrati (eventuali spostamenti mancanti o pregressi).
                   </div>
+
+                  <div class="alert alert-warning alert-compact mt-2" x-show="c.breakdown && Number(c.breakdown.work_amount_eur || 0) > 0">
+                    <div class="stack-xs">
+                      <div>
+                        <strong>Contatore Ente su questo pieno:</strong>
+                        <span class="tabular" x-text="`${fmtEur(c.breakdown.work_amount_eur)} (${Number(c.breakdown.work_pct || 0).toLocaleString('it-IT', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}% lavoro)`"></span>
+                      </div>
+                      <template x-for="wc in (c.breakdown?.work_payer_credits || [])" :key="`wc-${c.id}-${wc.refuel_id}`">
+                        <div class="text-xs tabular">
+                          L'ente deve <strong x-text="fmtEur(wc.entity_owed_eur)"></strong> a <strong x-text="wc.payer_name"></strong>
+                          <span class="text-muted" x-text="`(pieno ${fmtEur(wc.refuel_amount_eur)} @ ${Number(wc.odometer).toLocaleString('it-IT')} km)`"></span>
+                        </div>
+                      </template>
+                      <div class="text-xs text-muted tabular" x-show="c.breakdown && c.breakdown.work_user_shares && c.breakdown.work_user_shares.length > 0">
+                        Quota lavoro divisa tra:
+                        <strong x-text="(c.breakdown?.work_user_shares || []).map(w => `${w.full_name} (${w.amount_eur !== null ? fmtEurOnly(w.amount_eur) : w.weighted_km + ' km'})`).join(', ')"></strong>
+                      </div>
+                    </div>
+                  </div>
                 </div>
                   </div>
                 </template>
@@ -1133,7 +1152,10 @@
                       <span class="text-muted" x-show="!item.refuel || item.refuel.km_since_prev === null || item.refuel.km_since_prev === undefined">-</span>
                     </td>
                     <td class="num" x-show="item.kind === 'refuel'" x-text="item.refuel ? Number(item.refuel.liters).toFixed(2) : ''"></td>
-                    <td class="num" x-show="item.kind === 'refuel'" x-text="item.refuel ? fmtRefuelReceipt(item.refuel) : ''"></td>
+                    <td class="num" x-show="item.kind === 'refuel'">
+                      <div x-text="item.refuel ? fmtRefuelReceipt(item.refuel) : ''"></div>
+                      <span class="badge badge-warning badge-compact mt-1 tabular" x-show="item.refuel && Number(item.refuel.entity_work_credit_eur || 0) > 0" x-text="`Ente: ${fmtEurOnly(item.refuel.entity_work_credit_eur)}`"></span>
+                    </td>
                     <td class="num" x-show="item.kind === 'refuel'" x-text="item.refuel ? fmtRefuelUnitPrice(item.refuel) : ''"></td>
                     <td x-show="item.kind === 'refuel'"><span class="badge" :class="item.refuel && item.refuel.refuel_type==='FULL' ? 'badge-info' : 'badge-neutral'" x-text="item.refuel && item.refuel.refuel_type==='FULL' ? 'Pieno' : 'Parziale'"></span></td>
                     <td x-show="item.kind === 'refuel'">
@@ -1180,6 +1202,7 @@
                         <span x-text="r.odometer !== null && r.odometer !== undefined ? `${Number(r.odometer).toLocaleString('it-IT')} km` : '-'"></span>
                         <span class="badge badge-neutral badge-compact" x-show="r.km_since_prev !== null && r.km_since_prev !== undefined" x-text="r.km_since_prev !== null && r.km_since_prev !== undefined ? `+${Number(r.km_since_prev).toLocaleString('it-IT')} km` : ''"></span>
                         <span x-text="`${Number(r.liters).toFixed(2)} L (${fmtRefuelUnitPrice(r)})`"></span>
+                        <span class="badge badge-warning badge-compact tabular" x-show="Number(r.entity_work_credit_eur || 0) > 0" x-text="`Ente: ${fmtEurOnly(r.entity_work_credit_eur)}`"></span>
                         <span x-show="r.notes" x-text="r.notes"></span>
                       </div>
                       <div class="ios-list-actions" x-show="r.receipt_photo_id || isAdmin || Number(r.recorded_by_id) === Number(user.id)">
@@ -1214,6 +1237,11 @@
 
         <div class="card mb-4">
           <div class="card-header"><h3 class="card-title">Situazione Saldi per Volontario</h3></div>
+          <div class="alert alert-info alert-compact mb-3" x-show="groupSummary.work_costs_charged_to_users">
+            <span>
+              <strong>Nota:</strong> l'ente non sta attualmente rimborsando la benzina lavorativa. I consumi <strong>Lavoro / Ente</strong> sono temporaneamente inclusi nel <strong>Saldo Netto</strong> (ripartiti tra gli occupanti del viaggio lavoro), restando sempre separati dai consumi <strong>Svago</strong>.
+            </span>
+          </div>
           <div class="table-wrap desktop-table-only">
             <table>
               <thead>
@@ -1221,8 +1249,11 @@
                   <th>Volontario</th>
                   <th class="num">Utilizzo (%)</th>
                   <th class="num">Anticipi</th>
-                  <th class="num">Consumi Pers.</th>
-                  <th class="num">Consumi Lavoro</th>
+                  <th class="num">Consumi Svago</th>
+                  <th class="num">
+                    <span>Lavoro / Ente</span>
+                    <span class="badge badge-warning badge-compact ml-1" x-show="groupSummary.work_costs_charged_to_users">incluso</span>
+                  </th>
                   <th class="num">Rimborsi</th>
                   <th class="num">Pag. Inviati</th>
                   <th class="num">Pag. Ricevuti</th>
@@ -1292,14 +1323,30 @@
             <div class="card-header">
               <div>
                 <h3 class="card-title">Pareggiamenti Consigliati</h3>
-                <div class="card-sub">Calcolati automaticamente dai saldi netti consolidati</div>
+                <div class="card-sub" x-text="groupSummary.work_costs_charged_to_users ? 'Totale inclusivo della quota Lavoro/Ente, con dettaglio dello split Svago vs Ente' : 'Calcolati automaticamente dai saldi netti consolidati'"></div>
               </div>
             </div>
             <div class="stack-sm" x-show="groupSummary.suggested_settlements && groupSummary.suggested_settlements.length > 0">
               <template x-for="(s, idx) in groupSummary.suggested_settlements" :key="idx">
                 <div class="list-row flex items-center justify-between wrap gap-2">
-                  <div class="text-md">
-                    <strong x-text="s.from_user_name"></strong> → <strong x-text="s.to_user_name"></strong>
+                  <div class="min-w-0">
+                    <div class="text-md">
+                      <strong x-text="s.from_user_name"></strong> → <strong x-text="s.to_user_name"></strong>
+                    </div>
+                    <div class="flex items-center gap-1 wrap mt-1 tabular" x-show="groupSummary.work_costs_charged_to_users">
+                      <template x-if="Number(s.work_amount_eur || 0) > 0">
+                        <div class="flex items-center gap-1 wrap">
+                          <span class="badge badge-info badge-compact" x-text="`Svago: ${fmtEurOnly(s.personal_amount_eur)}`"></span>
+                          <span class="badge badge-warning badge-compact" x-text="`Lavoro/Ente: ${fmtEurOnly(s.work_amount_eur)}`"></span>
+                        </div>
+                      </template>
+                      <template x-if="Number(s.work_amount_eur || 0) === 0">
+                        <span class="badge badge-neutral badge-compact">Solo Svago</span>
+                      </template>
+                    </div>
+                    <div class="text-xs text-muted mt-1" x-show="Number(s.work_amount_eur || 0) > 0">
+                      Include <strong class="tabular" x-text="fmtEurOnly(s.work_amount_eur)"></strong> di carburante lavoro/ente che non avrebbe dovuto spendere (da recuperare se l'ente rimborserà).
+                    </div>
                   </div>
                   <div class="flex items-center gap-2">
                     <strong class="tabular" x-text="fmtEur(s.amount_eur)"></strong>
@@ -1309,7 +1356,125 @@
               </template>
             </div>
             <div class="alert alert-info alert-compact mt-2" x-show="Number(groupSummary.pending_work_reimbursement_eur || 0) > 0">
-              <span>Consumi lavorativi da rimborsare dall'ente: <strong class="tabular" x-text="fmtEur(groupSummary.pending_work_reimbursement_eur)"></strong></span>
+              <span>Totale consumi lavorativi da rimborsare dall'ente: <strong class="tabular" x-text="fmtEur(groupSummary.pending_work_reimbursement_eur)"></strong></span>
+            </div>
+          </div>
+        </template>
+
+        <!-- Contatore Credito verso Ente -->
+        <template x-if="groupSummary.entity_summary && (Number(groupSummary.entity_summary.total_work_consumed_eur || 0) > 0 || (groupSummary.entity_summary.by_refuel && groupSummary.entity_summary.by_refuel.length > 0))">
+          <div class="card mb-4">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">Contatore Credito verso Ente</h3>
+                <div class="card-sub">Quanto dovrebbe rimborsare l'ente per ogni pieno fatto (al pagatore) e quanta quota lavoro è stata sostenuta da ciascun volontario</div>
+              </div>
+              <span class="badge" :class="groupSummary.entity_summary.work_costs_charged_to_users ? 'badge-warning' : 'badge-info'" x-text="groupSummary.entity_summary.work_costs_charged_to_users ? 'Ente non rimborsa (a carico nostro)' : 'A carico ente'"></span>
+            </div>
+
+            <div class="kpi-grid mb-3">
+              <div>
+                <div class="kpi-label">Totale Lavoro / Ente</div>
+                <div class="kpi-value kpi-value-sm tabular" x-text="fmtEur(groupSummary.entity_summary.total_work_consumed_eur)"></div>
+              </div>
+              <div>
+                <div class="kpi-label">Rimborsi Ricevuti</div>
+                <div class="kpi-value kpi-value-sm tabular" x-text="fmtEur(groupSummary.entity_summary.total_reimbursed_eur)"></div>
+              </div>
+              <div>
+                <div class="kpi-label">Da Rimborsare dall'Ente</div>
+                <div class="kpi-value kpi-value-sm tabular text-warning" x-text="fmtEur(groupSummary.entity_summary.pending_entity_reimbursement_eur)"></div>
+              </div>
+            </div>
+
+            <div class="mb-3" x-show="groupSummary.entity_summary.by_payer && groupSummary.entity_summary.by_payer.length > 0">
+              <div class="kpi-label mb-1">Totale per pagatore alla pompa</div>
+              <div class="flex gap-2 wrap tabular">
+                <template x-for="p in (groupSummary.entity_summary.by_payer || [])" :key="p.user_id">
+                  <span class="badge badge-warning" x-text="`${p.full_name}: ${fmtEurOnly(p.entity_owed_eur)} (${p.refuels_count} ${p.refuels_count === 1 ? 'pieno' : 'pieni'})`"></span>
+                </template>
+              </div>
+            </div>
+
+            <div class="grid-2 gap-3">
+              <div>
+                <div class="text-xs font-semibold text-muted mb-2">Credito Ente per Pieno (al Pagatore)</div>
+                <div class="table-wrap desktop-table-only">
+                  <table>
+                    <thead><tr><th>Data</th><th>Veicolo / Pagatore</th><th class="num">Lavoro</th><th class="num">Ente Deve</th></tr></thead>
+                    <tbody>
+                      <template x-if="!groupSummary.entity_summary.by_refuel || groupSummary.entity_summary.by_refuel.length === 0">
+                        <tr><td colspan="4" class="empty-state">Nessun pieno consolidato con quota lavoro.</td></tr>
+                      </template>
+                      <template x-for="er in (groupSummary.entity_summary.by_refuel || [])" :key="er.refuel_id">
+                        <tr>
+                          <td class="nowrap" x-text="fmtDate(er.refuel_date)"></td>
+                          <td>
+                            <div x-text="er.payer_name"></div>
+                            <div class="text-xs text-muted tabular" x-text="`${er.vehicle_name} · pieno ${fmtEurOnly(er.refuel_amount_eur)}`"></div>
+                          </td>
+                          <td class="num tabular" x-text="`${Number(er.work_pct || 0).toLocaleString('it-IT', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`"></td>
+                          <td class="num"><strong class="tabular text-warning" x-text="fmtEur(er.entity_owed_eur)"></strong></td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                </div>
+                <div class="mobile-list-only">
+                  <div class="ios-list" x-show="groupSummary.entity_summary.by_refuel && groupSummary.entity_summary.by_refuel.length > 0">
+                    <template x-for="er in (groupSummary.entity_summary.by_refuel || [])" :key="er.refuel_id">
+                      <div class="ios-list-item">
+                        <div class="ios-list-top">
+                          <span class="ios-list-title" x-text="`${er.payer_name} (${er.vehicle_name})`"></span>
+                          <strong class="ios-list-meta tabular text-warning" x-text="fmtEur(er.entity_owed_eur)"></strong>
+                        </div>
+                        <div class="ios-list-sub tabular">
+                          <span x-text="fmtDate(er.refuel_date)"></span>
+                          <span x-text="`Pieno: ${fmtEurOnly(er.refuel_amount_eur)}`"></span>
+                          <span x-text="`Lavoro: ${Number(er.work_pct || 0).toLocaleString('it-IT', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`"></span>
+                        </div>
+                      </div>
+                    </template>
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <div class="text-xs font-semibold text-muted mb-2">Quota Lavoro Sostenuta dai Volontari</div>
+                <div class="hint mb-2">In caso di futuro rimborso dall'ente, queste sono le quote coperte dai singoli volontari nei viaggi lavoro.</div>
+                <div class="table-wrap desktop-table-only">
+                  <table>
+                    <thead><tr><th>Volontario</th><th class="num">Km Lav.</th><th class="num">Quota Lavoro</th></tr></thead>
+                    <tbody>
+                      <template x-if="!groupSummary.entity_summary.by_volunteer_burden || groupSummary.entity_summary.by_volunteer_burden.length === 0">
+                        <tr><td colspan="3" class="empty-state">Nessuna quota lavoro attribuita.</td></tr>
+                      </template>
+                      <template x-for="vb in (groupSummary.entity_summary.by_volunteer_burden || [])" :key="vb.user_id">
+                        <tr>
+                          <td x-text="vb.full_name"></td>
+                          <td class="num tabular" x-text="`${vb.work_km || 0} km`"></td>
+                          <td class="num"><strong class="tabular" x-text="fmtEur(groupSummary.entity_summary.work_costs_charged_to_users ? vb.work_charged_eur : vb.work_consumed_eur)"></strong></td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                </div>
+                <div class="mobile-list-only">
+                  <div class="ios-list" x-show="groupSummary.entity_summary.by_volunteer_burden && groupSummary.entity_summary.by_volunteer_burden.length > 0">
+                    <template x-for="vb in (groupSummary.entity_summary.by_volunteer_burden || [])" :key="vb.user_id">
+                      <div class="ios-list-item">
+                        <div class="ios-list-top">
+                          <span class="ios-list-title" x-text="vb.full_name"></span>
+                          <strong class="ios-list-meta tabular" x-text="fmtEur(groupSummary.entity_summary.work_costs_charged_to_users ? vb.work_charged_eur : vb.work_consumed_eur)"></strong>
+                        </div>
+                        <div class="ios-list-sub tabular">
+                          <span x-text="`${vb.work_km || 0} km lavoro`"></span>
+                        </div>
+                      </div>
+                    </template>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </template>
@@ -2077,6 +2242,13 @@
                 <div class="hint">Usato come cambio predefinito quando registri importi in Rand sudafricani (ZAR).</div>
               </div>
               <div class="field field-full">
+                <label class="check-label">
+                  <input type="checkbox" x-model="settingsData.work_costs_charged_to_users" />
+                  <span><strong>Includi i consumi Lavoro/Ente nei saldi dei volontari</strong> (ente non rimborsa)</span>
+                </label>
+                <div class="hint">Se attivo, i viaggi Lavoro vengono temporaneamente ripartiti tra gli occupanti del viaggio e inclusi nei pareggiamenti con split Svago/Ente. Al salvataggio ricalcola automaticamente i saldi dal ledger.</div>
+              </div>
+              <div class="field field-full">
                 <button type="button" class="btn btn-primary btn-sm" :disabled="submitting" @click="saveSettings()" x-text="submitting ? 'Salvataggio...' : 'Salva impostazioni'"></button>
               </div>
             </div>
@@ -2134,7 +2306,7 @@
               <div class="card">
                 <div class="kpi-label">Km Lavorativi Totali</div>
                 <div class="kpi-value" x-text="(personalOverview.global_summary.work_km || 0).toLocaleString('it-IT') + ' km'"></div>
-                <div class="hint">Incarichi / Ente</div>
+                <div class="hint tabular" x-text="personalOverview.global_summary.work_costs_charged_to_users ? 'Incluso nel saldo: ' + fmtEur(personalOverview.global_summary.work_charged_to_user || 0) + ' (in attesa ente)' : 'Incarichi / Ente'"></div>
               </div>
               <div class="card">
                 <div class="kpi-label">Anticipi Carburante Totali</div>
@@ -2148,10 +2320,10 @@
                 <div class="card-header"><h3 class="card-title">I Miei Saldi per Gruppo</h3></div>
                 <div class="table-wrap">
                   <table>
-                    <thead><tr><th>Gruppo</th><th class="num">Km</th><th class="num">Anticipi</th><th class="num">Consumi</th><th class="num">Saldo</th><th></th></tr></thead>
+                    <thead><tr><th>Gruppo</th><th class="num">Km</th><th class="num">Anticipi</th><th class="num">Svago</th><th class="num">Lavoro/Ente</th><th class="num">Saldo</th><th></th></tr></thead>
                     <tbody>
                       <template x-if="!personalOverview.by_group || personalOverview.by_group.length === 0">
-                        <tr><td colspan="6"><div class="empty-state empty-state-compact">Nessun gruppo collegato al tuo account.</div></td></tr>
+                        <tr><td colspan="7"><div class="empty-state empty-state-compact">Nessun gruppo collegato al tuo account.</div></td></tr>
                       </template>
                       <template x-for="g in personalOverview.by_group" :key="g.budget_id">
                         <tr>
@@ -2162,6 +2334,7 @@
                           <td class="num" x-text="((g.personal_km || 0) + (g.work_km || 0)) + ' km'"></td>
                           <td class="num" x-text="fmtEur(g.fuel_advances)"></td>
                           <td class="num" x-text="fmtEur(g.personal_consumed)"></td>
+                          <td class="num" x-text="fmtEur(g.work_charged_to_user || g.work_consumed || 0)"></td>
                           <td class="num"><strong :class="Number(g.net_balance) >= 0 ? 'text-success' : 'text-danger'" x-text="fmtEur(g.net_balance)"></strong></td>
                           <td><button type="button" class="btn btn-sm" x-show="g.is_active" @click="selectActiveBudget(String(g.budget_id)); switchTab('dashboard')">Apri</button></td>
                         </tr>

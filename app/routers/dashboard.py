@@ -98,7 +98,13 @@ def get_dashboard(
         dist = seg.distance_km or 0
         if seg.trip_type == TripType.WORK:
             work_km_total += dist
-            if seg.driver_id == current_user.id:
+            is_pax = db.scalar(
+                select(TripPassenger.id).where(
+                    TripPassenger.segment_id == seg.id,
+                    TripPassenger.user_id == current_user.id,
+                )
+            )
+            if seg.driver_id == current_user.id or is_pax is not None:
                 my_work_km += dist
         elif seg.trip_type == TripType.PERSONAL:
             personal_km_total += dist
@@ -332,6 +338,9 @@ def get_dashboard(
             "net_balance": str(my_balance["net_balance"]),
             "fuel_advances": str(my_balance["fuel_advances"]),
             "personal_consumed": str(my_balance["personal_consumed"]),
+            "work_consumed": str(my_balance["work_consumed"]),
+            "work_charged_to_user": str(my_balance["work_charged_to_user"]),
+            "work_costs_charged_to_users": my_balance["work_costs_charged_to_users"],
             "personal_km": my_personal_km,
             "work_km": my_work_km,
             "recent_trips": recent_trips,

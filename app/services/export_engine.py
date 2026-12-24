@@ -20,9 +20,21 @@ from app.models.system import AppSetting
 from app.models.trip import Trip, TripPassenger, TripSegment
 from app.models.user import User
 from app.models.vehicle import Vehicle
-from app.services import accounting_engine, budget_engine, convoy_engine, rental_engine
+from app.services import accounting_engine, budget_engine, convoy_engine, fuel_engine, rental_engine
 from app.utils.money import ZERO, D, quantize_eur, quantize_liters
 from app.utils.time import format_it_date, format_it_dt, now_rome, to_rome
+
+
+_LEDGER_TYPE_LABELS = {
+    "FUEL_ADVANCE": "Anticipo pieno",
+    "PERSONAL_CONSUMPTION": "Consumo Svago",
+    "WORK_CONSUMPTION": "Consumo Lavoro (Ente)",
+    "REIMBURSEMENT": "Rimborso ente",
+    "SETTLEMENT_OUT": "Paregg. inviato",
+    "SETTLEMENT_IN": "Paregg. ricevuto",
+    "COMMON_FUND_DEPOSIT": "Cassa comune",
+    "REVERSAL": "Storno",
+}
 
 
 def _get_header_config(db: Session) -> tuple[str, str]:
@@ -221,6 +233,7 @@ def query_fuel_report_rows(
                 delta_map[ar.id] = diff if diff >= 0 else None
             prev_by_vid[ar.vehicle_id] = ar
 
+    entity_credits = fuel_engine.compute_refuels_entity_credits(db, refuels_list, users_map=users_map)
     rows: list[dict[str, Any]] = []
     for r in refuels_list:
         rdt = to_rome(r.refuel_date)
@@ -232,6 +245,7 @@ def query_fuel_report_rows(
         orig_curr = r.original_currency or "EUR"
         orig_amt = quantize_eur(r.original_amount if r.original_amount is not None else r.amount_eur)
         km_delta = delta_map.get(r.id)
+        ent_cred = entity_credits.get(r.id)
         rows.append(
             {
                 "refuel_id": r.id,
@@ -248,6 +262,7 @@ def query_fuel_report_rows(
                 "prezzo_litro": f"{D(r.price_per_liter):.4f}",
                 "tipologia": "Pieno completo" if r.refuel_type.value == "FULL" else "Parziale",
                 "rif_foto": f"media#{r.receipt_photo_id}" if r.receipt_photo_id else "-",
+                "quota_ente": f"{ent_cred:.2f}" if ent_cred is not None else "-",
             }
         )
     return rows
@@ -372,7 +387,7 @@ def query_statement_report(
             rows.append(
                 {
                     "data": format_it_dt(edt),
-                    "tipo": e.entry_type.value,
+                    "tipo": _LEDGER_TYPE_LABELS.get(e.entry_type.value, e.entry_type.value),
                     "descrizione": e.description + (" [Stornato]" if e.is_reversed else ""),
                     "dare": f"{abs(amt):.2f}" if amt < ZERO else "",
                     "avere": f"{amt:.2f}" if amt > ZERO else "",
@@ -380,17 +395,29 @@ def query_statement_report(
                 }
             )
         title = f"Estratto Conto Volontario — {user.full_name}"
+        work_label = (
+            "Consumi lavoro/ente (inclusi nel saldo)"
+            if usum.get("work_costs_charged_to_users")
+            else "Consumi lavoro (ente)"
+        )
         subtitle_lines = [
             f"<b>Intestatario:</b> {user.full_name} ({user.email or 'Solo conti'}) &nbsp;|&nbsp; <b>Stato:</b> {'Attivo' if user.is_active else 'Disattivato'}",
-            f"<b>Anticipi carburante:</b> {usum['fuel_advances']:.2f} € &nbsp;|&nbsp; <b>Consumi personali:</b> {usum['personal_consumed']:.2f} € &nbsp;|&nbsp; <b>Consumi lavoro (ente):</b> {usum['work_consumed']:.2f} €",
+            f"<b>Anticipi carburante:</b> {usum['fuel_advances']:.2f} € &nbsp;|&nbsp; <b>Consumi Svago:</b> {usum['personal_consumed']:.2f} € &nbsp;|&nbsp; <b>{work_label}:</b> {usum['work_consumed']:.2f} €",
         ]
+        if usum.get("work_costs_charged_to_users"):
+            extra_notes.append(
+                f"<b>Nota quota Lavoro/Ente:</b> L'ente non sta attualmente rimborsando il carburante lavorativo. "
+                f"Il saldo finale include <b>{usum['work_charged_to_user']:.2f} €</b> di quota lavoro temporaneamente a carico del volontario "
+                "(soldi anticipati in attesa di eventuale rimborso dell'ente)."
+            )
         closing_balance = running
     else:
         users_map = {u.id: u.full_name for u in db.scalars(select(User))}
+        group_sum = accounting_engine.get_group_balance_summary(db)
         entries = list(
             db.scalars(
                 select(AccountingEntry)
-                .where(AccountingEntry.entry_type != LedgerEntryType.WORK_CONSUMPTION)
+                .where(AccountingEntry.user_id.is_not(None))
                 .order_by(AccountingEntry.entry_date.asc(), AccountingEntry.id.asc())
             )
         )
@@ -414,15 +441,26 @@ def query_statement_report(
             rows.append(
                 {
                     "data": format_it_dt(edt),
-                    "tipo": e.entry_type.value,
-                    "descrizione": f"[{uname}] {e.description}",
+                    "tipo": _LEDGER_TYPE_LABELS.get(e.entry_type.value, e.entry_type.value),
+                    "descrizione": f"[{uname}] {e.description}" + (" [Stornato]" if e.is_reversed else ""),
                     "dare": f"{abs(amt):.2f}" if amt < ZERO else "",
                     "avere": f"{amt:.2f}" if amt > ZERO else "",
                     "saldo": f"{running:.2f}",
                 }
             )
         title = "Estratto Conto Generale Flotta"
-        subtitle_lines = ["<b>Ambito:</b> Tutti i volontari (movimenti personali, anticipi, rimborsi e pareggiamenti)"]
+        if group_sum.get("work_costs_charged_to_users"):
+            subtitle_lines = [
+                "<b>Ambito:</b> Tutti i volontari (anticipi, consumi svago, consumi lavoro/ente temporaneamente a carico, rimborsi e pareggiamenti)"
+            ]
+            if group_sum["pending_work_reimbursement_eur"] > ZERO:
+                extra_notes.append(
+                    f"<b>Credito pendente verso l'ente:</b> {group_sum['pending_work_reimbursement_eur']:.2f} € "
+                    f"(totale lavoro/ente: {group_sum['total_work_consumed']:.2f} €, rimborsi ricevuti: {group_sum['total_reimbursements']:.2f} €). "
+                    "I saldi includono temporaneamente la quota lavoro/ente finché non arriverà un rimborso."
+                )
+        else:
+            subtitle_lines = ["<b>Ambito:</b> Tutti i volontari (movimenti personali, anticipi, rimborsi e pareggiamenti)"]
         closing_balance = running
 
     period_label = (
@@ -560,6 +598,7 @@ def _to_pdf_bytes(
     headers: list[tuple[str, str]],
     rows: list[dict[str, Any]],
     summary_lines: list[str] | None = None,
+    extra_sections: list[dict[str, Any]] | None = None,
 ) -> bytes:
     org_name, project_name = _get_header_config(db)
     buf = io.BytesIO()
@@ -584,38 +623,53 @@ def _to_pdf_bytes(
     )
     elements.append(Spacer(1, 6 * mm))
 
-    table_data = [[Paragraph(f"<b>{label}</b>", styles["BodyText"]) for label, _ in headers]]
-    for row in rows:
-        table_data.append(
-            [Paragraph(str(row.get(key, "")), styles["BodyText"]) for _, key in headers]
-        )
-    if not rows:
-        table_data.append([Paragraph("Nessun dato presente per i filtri selezionati.", styles["BodyText"])] + [""] * (len(headers) - 1))
-
     avail_width = landscape(A4)[0] - 24 * mm
-    col_width = avail_width / max(1, len(headers))
-    table = Table(table_data, colWidths=[col_width] * len(headers), repeatRows=1)
-    table.setStyle(
-        TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1e3a8a")),
-                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-                ("FONTSIZE", (0, 0), (-1, -1), 8),
-                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")]),
-                ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#cbd5e1")),
-                ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                ("TOPPADDING", (0, 0), (-1, -1), 4),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-            ]
+
+    def _build_section_table(sec_headers: list[tuple[str, str]], sec_rows: list[dict[str, Any]]) -> Table:
+        t_data = [[Paragraph(f"<b>{label}</b>", styles["BodyText"]) for label, _ in sec_headers]]
+        for r in sec_rows:
+            t_data.append(
+                [Paragraph(str(r.get(key, "")), styles["BodyText"]) for _, key in sec_headers]
+            )
+        if not sec_rows:
+            t_data.append(
+                [Paragraph("Nessun dato presente per i filtri selezionati.", styles["BodyText"])]
+                + [""] * (len(sec_headers) - 1)
+            )
+        c_width = avail_width / max(1, len(sec_headers))
+        tbl = Table(t_data, colWidths=[c_width] * len(sec_headers), repeatRows=1)
+        tbl.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1e3a8a")),
+                    ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                    ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                    ("FONTSIZE", (0, 0), (-1, -1), 8),
+                    ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")]),
+                    ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#cbd5e1")),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("TOPPADDING", (0, 0), (-1, -1), 4),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                ]
+            )
         )
-    )
-    elements.append(table)
+        return tbl
+
+    elements.append(_build_section_table(headers, rows))
 
     if summary_lines:
         elements.append(Spacer(1, 6 * mm))
         for line in summary_lines:
             elements.append(Paragraph(line, styles["Normal"]))
+
+    if extra_sections:
+        for sec in extra_sections:
+            elements.append(Spacer(1, 6 * mm))
+            elements.append(Paragraph(f"<b>{sec['title']}</b>", styles["Heading3"]))
+            if sec.get("subtitle"):
+                elements.append(Paragraph(sec["subtitle"], styles["Normal"]))
+                elements.append(Spacer(1, 2 * mm))
+            elements.append(_build_section_table(sec["headers"], sec["rows"]))
 
     elements.append(Spacer(1, 6 * mm))
     elements.append(
@@ -630,6 +684,113 @@ def _to_pdf_bytes(
     return buf.getvalue()
 
 
+def _build_accounting_extra_sections(group_sum: dict[str, Any]) -> list[dict[str, Any]]:
+    sections: list[dict[str, Any]] = []
+    sugs = group_sum.get("suggested_settlements") or []
+    if sugs:
+        sug_rows = []
+        for s in sugs:
+            w_amt = quantize_eur(D(s.get("work_amount_eur") or "0"))
+            p_amt = quantize_eur(D(s.get("personal_amount_eur") or s["amount_eur"]))
+            note = (
+                f"Include {w_amt:.2f} € lavoro/ente (in attesa rimborso)"
+                if w_amt > ZERO
+                else "Solo svago"
+            )
+            sug_rows.append(
+                {
+                    "da": s["from_user_name"],
+                    "a": s["to_user_name"],
+                    "totale": f"{quantize_eur(D(s['amount_eur'])):.2f}",
+                    "svago": f"{p_amt:.2f}",
+                    "lavoro": f"{w_amt:.2f}",
+                    "nota": note,
+                }
+            )
+        sections.append(
+            {
+                "title": "Pareggiamenti Consigliati (Split Svago / Lavoro Ente)",
+                "subtitle": (
+                    "Nei trasferimenti consigliati è indicata separatamente la quota Svago e la quota "
+                    "carburante Lavoro/Ente che non sarebbe stata a carico dei volontari."
+                    if group_sum.get("work_costs_charged_to_users")
+                    else "Split informativo dei trasferimenti consigliati."
+                ),
+                "headers": [
+                    ("Da", "da"),
+                    ("A", "a"),
+                    ("Totale €", "totale"),
+                    ("Quota Svago €", "svago"),
+                    ("Quota Lavoro/Ente €", "lavoro"),
+                    ("Nota", "nota"),
+                ],
+                "rows": sug_rows,
+            }
+        )
+
+    ent = group_sum.get("entity_summary") or {}
+    by_refuel = ent.get("by_refuel") or []
+    if by_refuel:
+        ref_rows = []
+        for item in by_refuel:
+            ref_rows.append(
+                {
+                    "data": format_it_dt(item["refuel_date"]),
+                    "veicolo": f"{item['vehicle_name']} ({item['vehicle_plate']})",
+                    "pagatore": item["payer_name"],
+                    "pieno": f"{quantize_eur(D(item['refuel_amount_eur'])):.2f}",
+                    "km_lavoro": f"{item['work_km']} / {item['cycle_total_km'] or '-'} km ({item['work_pct']}%)",
+                    "credito": f"{quantize_eur(D(item['entity_owed_eur'])):.2f}",
+                }
+            )
+        by_payer = ent.get("by_payer") or []
+        payer_subtitle = ""
+        if by_payer:
+            payer_subtitle = "<b>Totale per pagatore alla pompa:</b> " + ", ".join(
+                f"{p['full_name']}: {quantize_eur(D(p['entity_owed_eur'])):.2f} €" for p in by_payer
+            )
+        sections.append(
+            {
+                "title": "Contatore Credito verso Ente per Pieno (al Pagatore)",
+                "subtitle": payer_subtitle,
+                "headers": [
+                    ("Data Pieno", "data"),
+                    ("Veicolo", "veicolo"),
+                    ("Pagatore", "pagatore"),
+                    ("Pieno €", "pieno"),
+                    ("Km Lavoro / Ciclo", "km_lavoro"),
+                    ("Credito Ente €", "credito"),
+                ],
+                "rows": ref_rows,
+            }
+        )
+
+    burden = ent.get("by_volunteer_burden") or []
+    if burden:
+        burden_rows = [
+            {
+                "volontario": b["full_name"],
+                "work_km": f"{b['work_km']} km",
+                "quota_lavoro": f"{quantize_eur(D(b['work_charged_eur'] if group_sum.get('work_costs_charged_to_users') else b['work_consumed_eur'])):.2f}",
+            }
+            for b in burden
+        ]
+        sections.append(
+            {
+                "title": "Quota Lavoro/Ente Sostenuta dai Volontari",
+                "subtitle": "Importi utili per calcolare eventuali rimborsi futuri ai singoli volontari.",
+                "headers": [
+                    ("Volontario", "volontario"),
+                    ("Km Lavoro", "work_km"),
+                    ("Quota Lavoro €", "quota_lavoro"),
+                ],
+                "rows": burden_rows,
+            }
+        )
+
+    return sections
+
+
 def export_report(
     db: Session,
     *,
@@ -638,6 +799,7 @@ def export_report(
     filters: dict[str, Any] | None = None,
 ) -> tuple[bytes, str, str]:
     flt = filters or {}
+    extra_sections: list[dict[str, Any]] | None = None
     if kind == "trips":
         rows = query_trips_report_rows(
             db,
@@ -692,12 +854,18 @@ def export_report(
             ("€/L", "prezzo_litro"),
             ("Tipologia", "tipologia"),
             ("Foto", "rif_foto"),
+            ("Quota Ente €", "quota_ente"),
         ]
         title = "Report Rifornimenti Carburante"
         total_eur = sum((D(r["importo"]) for r in rows), ZERO)
         total_lit = quantize_liters(sum((D(r["litri"]) for r in rows), ZERO))
+        total_entity = quantize_eur(
+            sum((D(r["quota_ente"]) for r in rows if r["quota_ente"] != "-"), ZERO)
+        )
         summary = [
-            f"<b>Totale rifornimenti:</b> {len(rows)} — <b>Litri totali:</b> {total_lit:.2f} L — <b>Spesa complessiva:</b> {quantize_eur(total_eur):.2f} €"
+            f"<b>Totale rifornimenti:</b> {len(rows)} — <b>Litri totali:</b> {total_lit:.2f} L — "
+            f"<b>Spesa complessiva:</b> {quantize_eur(total_eur):.2f} € — "
+            f"<b>Quota Lavoro/Ente consolidata:</b> {total_entity:.2f} €"
         ]
     elif kind == "accounting":
         rows = query_accounting_report_rows(db, budget_id=flt.get("budget_id"))
@@ -705,8 +873,8 @@ def export_report(
             ("Volontario", "utente"),
             ("Email", "email"),
             ("Anticipi €", "anticipi"),
-            ("Pers. €", "consumi_personali"),
-            ("Lavoro €", "consumi_lavoro"),
+            ("Svago €", "consumi_personali"),
+            ("Lavoro/Ente €", "consumi_lavoro"),
             ("Rimborsi €", "rimborsi"),
             ("Pag. Inviati €", "pagamenti_inviati"),
             ("Pag. Ricevuti €", "pagamenti_ricevuti"),
@@ -716,16 +884,23 @@ def export_report(
         group_sum = accounting_engine.get_group_balance_summary(db, budget_id=flt.get("budget_id"))
         summary = [
             f"<b>Totale anticipi:</b> {group_sum['total_fuel_advances']:.2f} € — "
-            f"<b>Consumi personali:</b> {group_sum['total_personal_consumed']:.2f} € — "
-            f"<b>Consumi lavorativi ente:</b> {group_sum['total_work_consumed']:.2f} €"
+            f"<b>Consumi Svago:</b> {group_sum['total_personal_consumed']:.2f} € — "
+            f"<b>Consumi Lavoro/Ente:</b> {group_sum['total_work_consumed']:.2f} € — "
+            f"<b>Da rimborsare dall'ente:</b> {group_sum['pending_work_reimbursement_eur']:.2f} €"
         ]
+        if group_sum.get("work_costs_charged_to_users"):
+            summary.append(
+                "<b>Nota:</b> Il Saldo Netto include temporaneamente i consumi Lavoro/Ente (ripartiti tra gli occupanti dei viaggi lavoro) "
+                "perché l'ente non sta attualmente rimborsando il carburante lavorativo."
+            )
+        extra_sections = _build_accounting_extra_sections(group_sum)
     elif kind == "admin":
         rows = query_accounting_report_rows(db, budget_id=flt.get("budget_id"))
         headers = [
             ("Volontario", "utente"),
             ("Anticipi €", "anticipi"),
-            ("Consumi Pers. €", "consumi_personali"),
-            ("Consumi Lavoro €", "consumi_lavoro"),
+            ("Svago €", "consumi_personali"),
+            ("Lavoro/Ente €", "consumi_lavoro"),
             ("Rimborsi €", "rimborsi"),
             ("Saldo Netto €", "saldo_netto"),
         ]
@@ -740,9 +915,15 @@ def export_report(
         summary = [
             f"<b>Segmenti registrati:</b> {len(trips_rows)} — <b>Rifornimenti:</b> {len(fuel_rows)}",
             f"<b>Totale anticipi:</b> {group_sum['total_fuel_advances']:.2f} € — "
-            f"<b>Totale consumi lavoro:</b> {group_sum['total_work_consumed']:.2f} € — "
-            f"<b>Totale consumi personali:</b> {group_sum['total_personal_consumed']:.2f} €",
+            f"<b>Totale consumi Lavoro/Ente:</b> {group_sum['total_work_consumed']:.2f} € — "
+            f"<b>Totale consumi Svago:</b> {group_sum['total_personal_consumed']:.2f} € — "
+            f"<b>Da rimborsare dall'ente:</b> {group_sum['pending_work_reimbursement_eur']:.2f} €",
         ]
+        if group_sum.get("work_costs_charged_to_users"):
+            summary.append(
+                "<b>Nota:</b> Il Saldo Netto include temporaneamente i consumi Lavoro/Ente in attesa di eventuale rimborso dell'ente."
+            )
+        extra_sections = _build_accounting_extra_sections(group_sum)
     elif kind == "statement":
         st = query_statement_report(
             db,
@@ -772,5 +953,16 @@ def export_report(
     if fmt == "csv":
         return _to_csv_bytes(headers, rows), "text/csv; charset=utf-8", f"scu_report_{kind}_{ts}.csv"
     if fmt == "pdf":
-        return _to_pdf_bytes(db, title=title, headers=headers, rows=rows, summary_lines=summary), "application/pdf", f"scu_report_{kind}_{ts}.pdf"
+        return (
+            _to_pdf_bytes(
+                db,
+                title=title,
+                headers=headers,
+                rows=rows,
+                summary_lines=summary,
+                extra_sections=extra_sections,
+            ),
+            "application/pdf",
+            f"scu_report_{kind}_{ts}.pdf",
+        )
     raise ValueError(f"Formato non supportato: {fmt}")

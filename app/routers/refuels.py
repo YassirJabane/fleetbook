@@ -27,6 +27,7 @@ def _serialize_refuel(
     *,
     prev_odometer: int | None = None,
     km_since_prev: int | None = None,
+    entity_work_credit_eur: Decimal | None = None,
 ) -> dict:
     v = db.get(Vehicle, r.vehicle_id)
     payer = db.get(User, r.payer_id)
@@ -66,6 +67,11 @@ def _serialize_refuel(
         "cycle_id": r.cycle_id,
         "budget_id": r.budget_id,
         "notes": r.notes,
+        "entity_work_credit_eur": (
+            str(quantize_eur(entity_work_credit_eur))
+            if entity_work_credit_eur is not None
+            else None
+        ),
     }
 
 
@@ -138,10 +144,19 @@ def list_refuels(
                 delta_map[ar.id] = (prev_r.odometer, diff if diff >= 0 else None)
             prev_by_vid[ar.vehicle_id] = ar
 
+    entity_credits = fuel_engine.compute_refuels_entity_credits(db, filtered)
     rows = []
     for r in filtered:
         prev_odo, km_delta = delta_map.get(r.id, (None, None))
-        rows.append(_serialize_refuel(db, r, prev_odometer=prev_odo, km_since_prev=km_delta))
+        rows.append(
+            _serialize_refuel(
+                db,
+                r,
+                prev_odometer=prev_odo,
+                km_since_prev=km_delta,
+                entity_work_credit_eur=entity_credits.get(r.id),
+            )
+        )
     return rows
 
 

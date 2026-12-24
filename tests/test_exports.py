@@ -125,3 +125,60 @@ def test_fuel_report_includes_km_delta_and_original_currency(client: TestClient,
     assert "Δ Km" in csv_text
     assert ";320;" in csv_text
     assert ";ZAR;600.00;" in csv_text
+    assert "Quota Ente €" in csv_text
+
+
+def test_exports_reflect_work_costs_split_and_entity_notes(client: TestClient, seeded_data):
+    v1 = seeded_data["v1"]
+    vol_a = seeded_data["vol_a"]
+
+    client.post(
+        "/api/refuels",
+        json={"vehicle_id": v1.id, "odometer": 50000, "amount_eur": "40.00", "liters": "25.000", "refuel_type": "FULL"},
+        headers=headers_for("admin@example.com"),
+    )
+    t_s = client.post(
+        "/api/trips/start",
+        json={"vehicle_id": v1.id, "start_odometer": 50000, "trip_type": "PERSONAL", "destination": "Svago"},
+        headers=headers_for("vol_a@example.com"),
+    ).json()["trip"]["id"]
+    client.post(f"/api/trips/{t_s}/end", json={"end_odometer": 50080}, headers=headers_for("vol_a@example.com"))
+    t_w = client.post(
+        "/api/trips/start",
+        json={"vehicle_id": v1.id, "start_odometer": 50080, "trip_type": "WORK", "destination": "Ente"},
+        headers=headers_for("vol_a@example.com"),
+    ).json()["trip"]["id"]
+    client.post(f"/api/trips/{t_w}/end", json={"end_odometer": 50100}, headers=headers_for("vol_a@example.com"))
+    client.post(
+        "/api/refuels",
+        json={"vehicle_id": v1.id, "odometer": 50100, "amount_eur": "10.00", "liters": "6.000", "refuel_type": "FULL"},
+        headers=headers_for("admin@example.com"),
+    )
+
+    # Estratto conto personale vol_a: closing_balance = -10.00 (8 svago + 2 lavoro/ente) + nota ente
+    st_u = client.get(f"/api/reports/statement?user_id={vol_a.id}", headers=headers_for("vol_a@example.com")).json()["statement"]
+    assert Decimal(st_u["closing_balance"]) == Decimal("-10.00")
+    assert any("Lavoro/Ente" in n and "2.00" in n for n in st_u["extra_notes"])
+
+    # Estratto conto generale flotta: include sia anticipi (+50) sia consumi svago (-8) e lavoro (-2) => +40.00
+    st_g = client.get("/api/reports/statement", headers=headers_for("admin@example.com")).json()["statement"]
+    assert Decimal(st_g["closing_balance"]) == Decimal("40.00")
+    assert any("Credito pendente verso l'ente" in n and "2.00" in n for n in st_g["extra_notes"])
+
+    # Report fuel riporta quota_ente = 2.00 sul pieno finale
+    fuel_prev = client.get(f"/api/reports/fuel?vehicle_id={v1.id}", headers=headers_for("admin@example.com")).json()
+    by_odo = {r["chilometraggio"]: r for r in fuel_prev["rows"]}
+    assert by_odo[50100]["quota_ente"] == "2.00"
+
+    # Tutti i PDF con extra_sections (accounting, admin, statement, fuel) si generano senza errori
+    for path in (
+        "/api/reports/accounting/pdf",
+        "/api/reports/admin/pdf",
+        f"/api/reports/statement/pdf?user_id={vol_a.id}",
+        "/api/reports/statement/pdf",
+        "/api/reports/fuel/pdf",
+    ):
+        r = client.get(path, headers=headers_for("admin@example.com"))
+        assert r.status_code == 200
+        assert r.headers["content-type"] == "application/pdf"
+        assert r.content.startswith(b"%PDF-")

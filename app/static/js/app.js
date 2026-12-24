@@ -111,7 +111,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     dbDiagnostics: null,
     dbRepairResult: null,
     dbRepairBusy: false,
-    settingsData: { org_name: "", project_name: "", forgotten_trip_hours: 12, zar_per_eur: "20" },
+    settingsData: { org_name: "", project_name: "", forgotten_trip_hours: 12, zar_per_eur: "20", work_costs_charged_to_users: true },
     outbox: [],
     notifications: [],
     unreadNotificationsCount: 0,
@@ -545,8 +545,8 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     ledgerTypeLabel(t) {
       return {
         FUEL_ADVANCE: "Anticipo rifornimento",
-        PERSONAL_CONSUMPTION: "Consumo personale",
-        WORK_CONSUMPTION: "Consumo lavoro",
+        PERSONAL_CONSUMPTION: "Consumo svago",
+        WORK_CONSUMPTION: "Consumo lavoro (Ente)",
         REIMBURSEMENT: "Rimborso ente",
         SETTLEMENT_OUT: "Pag. inviato",
         SETTLEMENT_IN: "Pag. ricevuto",
@@ -2413,6 +2413,12 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         const numEur = Number(preset.amount_eur);
         amt = curr === "ZAR" ? this.eurToZar(numEur).toFixed(2) : numEur.toFixed(2);
       }
+      const workPart = preset ? Number(preset.work_amount_eur || 0) : 0;
+      const persPart = preset ? Number(preset.personal_amount_eur || 0) : 0;
+      const defaultNotes =
+        workPart > 0
+          ? `Include ${this.fmtEurOnly(workPart)} lavoro/ente (${this.fmtEurOnly(persPart)} svago) — in attesa rimborso ente`
+          : "";
       this.settlementForm = {
         from_user_id: preset && preset.from_user_id ? String(preset.from_user_id) : (this.user.id ? String(this.user.id) : ""),
         to_user_id: preset && preset.to_user_id ? String(preset.to_user_id) : (other ? String(other.id) : ""),
@@ -2421,7 +2427,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         exchange_rate_zar_per_eur: String(this.zarPerEur || 20),
         payment_method: "Bonifico / Contanti",
         budget_id: this.activeBudgetId ? String(this.activeBudgetId) : "",
-        notes: "",
+        notes: defaultNotes,
       };
       this.modal = "settlement";
     },
@@ -3807,12 +3813,21 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     async saveSettings() {
       this.submitting = true;
       try {
-        await window.SCUApi.request("PUT", "/api/admin/settings", { settings: this.settingsData });
+        const res = await window.SCUApi.request("PUT", "/api/admin/settings", { settings: this.settingsData });
         if (this.settingsData && this.settingsData.zar_per_eur) {
           const parsedRate = Number(this.settingsData.zar_per_eur);
           if (parsedRate > 0) this.zarPerEur = parsedRate;
         }
-        this.toast("Impostazioni salvate", "success");
+        if (res && Number(res.recalculated_vehicles || 0) > 0) {
+          this.toast(`Impostazioni salvate e saldi ricalcolati (${res.recalculated_vehicles} veicoli)`, "success");
+        } else {
+          this.toast("Impostazioni salvate", "success");
+        }
+        await Promise.all([
+          this.loadDashboard(),
+          this.tab === "accounting" ? this.loadAccounting() : Promise.resolve(),
+          this.tab === "refuels" ? this.loadRefuels() : Promise.resolve(),
+        ]);
       } catch (err) {
         this.toast(err.message, "danger");
       } finally {

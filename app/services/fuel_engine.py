@@ -1,5 +1,5 @@
 from datetime import datetime, timedelta
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
 
 from fastapi import HTTPException, status
 from sqlalchemy import delete, select
@@ -449,6 +449,45 @@ def _round_pct(part: Decimal, total: Decimal) -> float:
     return float(((part / total) * Decimal("100")).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
 
 
+def _allocate_amount_proportionally(
+    total: Decimal,
+    items: list[tuple[int, Decimal]],
+) -> dict[int, Decimal]:
+    """
+    Ripartisce `total` in modo proporzionale rispetto ai pesi positivi di `items`
+    usando il metodo dei resti maggiori (ROUND_DOWN + assegnazione centesimi residui).
+    La somma delle quote restituite coincide esattamente con quantize_eur(total).
+    """
+    target = quantize_eur(total)
+    if target <= ZERO or not items:
+        return {item_id: ZERO for item_id, _ in items}
+
+    positive_items = [(item_id, D(weight)) for item_id, weight in items if D(weight) > ZERO]
+    weight_sum = sum((w for _, w in positive_items), ZERO)
+    if weight_sum <= ZERO:
+        return {item_id: ZERO for item_id, _ in items}
+
+    result: dict[int, Decimal] = {item_id: ZERO for item_id, _ in items}
+    remainders: list[tuple[Decimal, Decimal, int]] = []
+    allocated_sum = ZERO
+
+    for item_id, weight in positive_items:
+        raw_share = (target * weight) / weight_sum
+        floored = raw_share.quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+        rem = raw_share - floored
+        result[item_id] = floored
+        allocated_sum += floored
+        remainders.append((rem, weight, item_id))
+
+    cents_left = int(((target - allocated_sum) * Decimal("100")).to_integral_value(rounding=ROUND_HALF_UP))
+    remainders.sort(key=lambda t: (-t[0], -t[1], t[2]))
+    for idx in range(max(0, cents_left)):
+        item_id = remainders[idx % len(remainders)][2]
+        result[item_id] = quantize_eur(result[item_id] + Decimal("0.01"))
+
+    return result
+
+
 def compute_cycle_breakdown(
     db: Session,
     cycle: RefuelCycle,
@@ -502,6 +541,7 @@ def compute_cycle_breakdown(
                 "liters": str(r.liters),
                 "refuel_type": r.refuel_type.value,
                 "odometer": r.odometer,
+                "work_entity_credit_eur": None,
             }
         )
 
@@ -513,6 +553,7 @@ def compute_cycle_breakdown(
     work_amount_eur = ZERO
     has_work_cost = False
     work_by_driver: dict[int, int] = {}
+    work_user_buckets: dict[int, dict] = {}
 
     personal_km = 0
     user_buckets: dict[int, dict] = {}
@@ -547,6 +588,35 @@ def compute_cycle_breakdown(
             work_segments += 1
             if seg.driver_id is not None:
                 work_by_driver[seg.driver_id] = work_by_driver.get(seg.driver_id, 0) + ov_km
+                own_participants = set(convoy_engine.get_segment_own_participants(db, seg))
+                participants = convoy_engine.get_segment_effective_participants(db, seg)
+                n_occ = len(participants)
+                km_share = Decimal(ov_km) / Decimal(n_occ)
+                cost_shares = (
+                    split_amount_equally(seg_cycle_cost, participants)
+                    if seg_cycle_cost is not None and seg_cycle_cost > ZERO
+                    else {}
+                )
+                for uid in participants:
+                    wb = work_user_buckets.setdefault(
+                        uid,
+                        {
+                            "user_id": uid,
+                            "full_name": users_map.get(uid, f"#{uid}"),
+                            "weighted_km": Decimal("0"),
+                            "raw_km": 0,
+                            "amount_eur": ZERO,
+                            "has_cost": False,
+                            "segments_count": 0,
+                        },
+                    )
+                    wb["weighted_km"] += km_share
+                    if uid in own_participants:
+                        wb["raw_km"] += ov_km
+                    wb["segments_count"] += 1
+                    if uid in cost_shares:
+                        wb["amount_eur"] = quantize_eur(wb["amount_eur"] + cost_shares[uid])
+                        wb["has_cost"] = True
             if seg_cycle_cost is not None:
                 work_amount_eur = quantize_eur(work_amount_eur + seg_cycle_cost)
                 has_work_cost = True
@@ -618,6 +688,24 @@ def compute_cycle_breakdown(
         )
     user_shares.sort(key=lambda item: (-D(item["amount_eur"] or "0"), -item["usage_pct"], item["full_name"]))
 
+    work_user_shares: list[dict] = []
+    for wb in work_user_buckets.values():
+        w_km = wb["weighted_km"].quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+        pct = _round_pct(wb["weighted_km"], denom_km)
+        amt_str = str(wb["amount_eur"]) if (is_consolidated or wb["has_cost"]) else None
+        work_user_shares.append(
+            {
+                "user_id": wb["user_id"],
+                "full_name": wb["full_name"],
+                "weighted_km": float(w_km),
+                "raw_km": wb["raw_km"],
+                "usage_pct": pct,
+                "amount_eur": amt_str,
+                "segments_count": wb["segments_count"],
+            }
+        )
+    work_user_shares.sort(key=lambda item: (-D(item["amount_eur"] or "0"), -item["usage_pct"], item["full_name"]))
+
     work_drivers = [
         {
             "user_id": uid,
@@ -630,6 +718,36 @@ def compute_cycle_breakdown(
 
     work_pct = _round_pct(Decimal(work_km), denom_km)
     unattributed_pct = _round_pct(Decimal(unattributed_km), denom_km) if unattributed_km > 0 else 0.0
+
+    work_payer_credits: list[dict] = []
+    if cycle_refuels:
+        if (is_consolidated or has_work_cost) and work_amount_eur > ZERO:
+            alloc = _allocate_amount_proportionally(
+                work_amount_eur,
+                [(r.id, D(r.amount_eur)) for r in cycle_refuels],
+            )
+            for p_obj, r in zip(payers, cycle_refuels):
+                owed = quantize_eur(alloc.get(r.id, ZERO))
+                p_obj["work_entity_credit_eur"] = str(owed)
+                if owed > ZERO:
+                    work_payer_credits.append(
+                        {
+                            "refuel_id": r.id,
+                            "refuel_date": r.refuel_date,
+                            "payer_id": r.payer_id,
+                            "payer_name": users_map.get(r.payer_id, f"#{r.payer_id}"),
+                            "refuel_amount_eur": str(quantize_eur(r.amount_eur)),
+                            "odometer": r.odometer,
+                            "refuel_type": r.refuel_type.value,
+                            "entity_owed_eur": str(owed),
+                            "work_pct": work_pct,
+                            "work_km": work_km,
+                            "cycle_total_km": cycle.total_km,
+                        }
+                    )
+        elif is_consolidated:
+            for p_obj in payers:
+                p_obj["work_entity_credit_eur"] = "0.00"
 
     slices: list[dict] = []
     for us in user_shares:
@@ -686,6 +804,8 @@ def compute_cycle_breakdown(
         "work_pct": work_pct,
         "work_amount_eur": str(work_amount_eur) if (is_consolidated or has_work_cost) else None,
         "work_drivers": work_drivers,
+        "work_user_shares": work_user_shares,
+        "work_payer_credits": work_payer_credits,
         "personal_km": personal_km,
         "unattributed_km": unattributed_km,
         "unattributed_pct": unattributed_pct,
@@ -695,6 +815,39 @@ def compute_cycle_breakdown(
         "payers": payers,
         "slices": slices,
     }
+
+
+def compute_refuels_entity_credits(
+    db: Session,
+    refuels: list[Refuel],
+    users_map: dict[int, str] | None = None,
+) -> dict[int, Decimal]:
+    """
+    Calcola in batch la quota Lavoro/Ente (credito verso ente) attribuita a ciascun rifornimento
+    appartenente a un ciclo consolidato.
+    """
+    cycle_ids = sorted({int(r.cycle_id) for r in refuels if r.cycle_id is not None})
+    if not cycle_ids:
+        return {}
+    if users_map is None:
+        users_map = {u.id: u.full_name for u in db.scalars(select(User))}
+
+    cycles = list(
+        db.scalars(
+            select(RefuelCycle).where(
+                RefuelCycle.id.in_(cycle_ids),
+                RefuelCycle.status == CycleStatus.CONSOLIDATED,
+            )
+        )
+    )
+    credits: dict[int, Decimal] = {}
+    for c in cycles:
+        bd = compute_cycle_breakdown(db, c, users_map=users_map)
+        for p in bd.get("payers", []):
+            raw_val = p.get("work_entity_credit_eur")
+            if raw_val is not None:
+                credits[int(p["refuel_id"])] = quantize_eur(D(raw_val))
+    return credits
 
 
 def recalculate_all_vehicles_with_refuels(db: Session) -> int:

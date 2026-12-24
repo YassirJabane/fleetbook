@@ -24,10 +24,12 @@ class AccountingEntry(Base):
     Ledger contabile append-only.
     Convenzione segno personale (per utente non-NULL):
       +amount: credito verso il gruppo (FUEL_ADVANCE, SETTLEMENT_OUT, COMMON_FUND_DEPOSIT)
-      -amount: debito / rimborso ricevuto (PERSONAL_CONSUMPTION, REIMBURSEMENT, SETTLEMENT_IN)
+      -amount: debito / rimborso ricevuto (PERSONAL_CONSUMPTION, WORK_CONSUMPTION se a carico utenti, REIMBURSEMENT, SETTLEMENT_IN)
       REVERSAL: segno opposto rispetto al movimento stornato.
-    Per WORK_CONSUMPTION user_id è NULL (spesa attribuita alla contabilità ente) e
-    amount_eur è positivo, con reference_user_id che traccia il guidatore.
+    Per WORK_CONSUMPTION quando i costi lavoro NON sono addebitati ai volontari user_id è NULL
+    (spesa attribuita alla contabilità ente) e amount_eur è positivo; quando invece sono
+    temporaneamente a carico dei volontari user_id è valorizzato e amount_eur è negativo,
+    con reference_user_id che traccia il guidatore.
     """
 
     __tablename__ = "accounting_entries"
