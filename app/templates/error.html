@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ title }} — {{ app_name }}{% endblock %}
 {% block body %}
-<div class="auth-page">
+<main class="auth-page">
   <div class="card auth-card">
     <div class="flex items-center gap-3 mb-4">
       <img src="/static/icons/icon-192.png" alt="{{ app_name }}" class="auth-logo" />
@@ -12,7 +12,7 @@
     </div>
     <div class="alert alert-danger mb-3">
       <div>
-        <strong>Errore {{ status_code }} — {{ title }}</strong>
+        <h1 class="card-title auth-title m-0">Errore {{ status_code }} — {{ title }}</h1>
         <div class="mt-1">{{ message }}</div>
       </div>
     </div>
@@ -30,7 +30,7 @@
         <input class="input" type="email" id="dev-switch-email" placeholder="es. tua.email@gmail.com" required />
         <button class="btn btn-sm" type="submit">Accedi</button>
       </form>
-      <div id="dev-switch-err" class="text-danger text-sm mt-2 auth-hidden"></div>
+      <div id="dev-switch-err" class="text-danger text-sm mt-2 auth-hidden" role="alert"></div>
     </div>
     <script>
       document.getElementById("dev-switch-form").addEventListener("submit", async function(e) {
@@ -58,5 +58,5 @@
     </script>
     {% endif %}
   </div>
-</div>
+</main>
 {% endblock %}

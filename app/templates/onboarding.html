@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Inizializzazione — {{ app_name }}{% endblock %}
 {% block body %}
-<div class="auth-page">
+<main class="auth-page">
   <div class="card auth-card auth-card-wide">
     <div class="flex items-center gap-3 mb-4">
       <img src="/static/icons/icon-192.png" alt="{{ app_name }}" class="auth-logo" />
@@ -51,13 +51,13 @@
 
       <div id="vehicles-container" class="field-full stack-sm"></div>
 
-      <div id="onboarding-error" class="field-full alert alert-danger auth-hidden"></div>
+      <div id="onboarding-error" class="field-full alert alert-danger auth-hidden" role="alert"></div>
       <div class="field field-full">
         <button type="submit" class="btn btn-primary btn-block" id="submit-btn">Completa Inizializzazione</button>
       </div>
     </form>
   </div>
-</div>
+</main>
 {% endblock %}
 {% block scripts %}
 <script>

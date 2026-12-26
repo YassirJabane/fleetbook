@@ -138,6 +138,7 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     stopTripTarget: null,
     endTripTarget: null,
     photoFocusNotes: false,
+    _lastFocusedEl: null,
 
     startForm: { vehicle_id: "", vehicle_label: "", allowVehiclePick: false, driver_id: "", start_odometer: 0, trip_type: "WORK", origin: "Sede", destination: "", passenger_ids: [], budget_id: "", notes: "", photo: null, convoy_mode: "none", convoy_id: "", convoy_name: "" },
     stopForm: { trip_id: null, current_odometer: 0, next_destination: "", next_trip_type: "WORK", next_driver_id: "", next_passenger_ids: [], budget_id: "", notes: "", photo: null, keep_convoy: false, current_convoy_id: null, current_convoy_name: "" },
@@ -234,6 +235,10 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         } catch (_) {}
       }
       this.syncThemeColorMeta();
+      this.$watch("modal", () => this.syncOverlayState());
+      this.$watch("quickActionsOpen", () => this.syncOverlayState());
+      this.$watch("mobileMenuOpen", () => this.syncOverlayState());
+      this.$watch("confirmDialog", () => this.syncOverlayState());
       setInterval(() => {
         this.nowTick = Date.now();
       }, 30000);
@@ -287,6 +292,83 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
       }
     },
 
+    hasOpenOverlay() {
+      return Boolean(
+        this.confirmDialog !== null ||
+        this.modal !== null ||
+        this.quickActionsOpen ||
+        this.mobileMenuOpen
+      );
+    },
+
+    activeOverlayEl() {
+      if (this.confirmDialog !== null) return document.querySelector(".ios-confirm-dialog");
+      if (this.modal !== null) return document.querySelector(".modal-panel");
+      if (this.quickActionsOpen) return document.querySelector(".quick-action-sheet");
+      if (this.mobileMenuOpen) return document.querySelector(".mobile-more-sheet");
+      return null;
+    },
+
+    overlayFocusableElements(root) {
+      if (!root) return [];
+      const selector = [
+        "a[href]",
+        "button:not([disabled])",
+        'input:not([disabled]):not([type="hidden"])',
+        "select:not([disabled])",
+        "textarea:not([disabled])",
+        "summary",
+        '[tabindex]:not([tabindex="-1"])',
+      ].join(", ");
+      return Array.from(root.querySelectorAll(selector)).filter(
+        (el) => el.offsetParent !== null && !el.hasAttribute("inert")
+      );
+    },
+
+    focusActiveOverlay() {
+      const container = this.activeOverlayEl();
+      if (!container) return;
+      if (container.contains(document.activeElement)) return;
+      const focusables = this.overlayFocusableElements(container);
+      const preferred = focusables.find((el) => {
+        const tag = el.tagName;
+        if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return true;
+        return false;
+      });
+      const fallback = focusables[0] || container;
+      const target = preferred || fallback;
+      if (target && typeof target.focus === "function") {
+        try {
+          target.focus({ preventScroll: true });
+        } catch (_) {
+          target.focus();
+        }
+      }
+    },
+
+    syncOverlayState() {
+      if (this.hasOpenOverlay()) {
+        if (!document.body.classList.contains("modal-open")) {
+          this._lastFocusedEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+          document.body.classList.add("modal-open");
+        }
+        this.$nextTick(() => this.focusActiveOverlay());
+      } else {
+        document.body.classList.remove("modal-open");
+        const prev = this._lastFocusedEl;
+        this._lastFocusedEl = null;
+        if (prev && prev.isConnected && typeof prev.focus === "function") {
+          this.$nextTick(() => {
+            try {
+              prev.focus({ preventScroll: true });
+            } catch (_) {
+              prev.focus();
+            }
+          });
+        }
+      }
+    },
+
     closeModal() {
       if (this.submitting) return;
       this.modal = null;
@@ -308,6 +390,29 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
         } else if (this.mobileMenuOpen) {
           e.preventDefault();
           this.mobileMenuOpen = false;
+        }
+        return;
+      }
+      if (e.key === "Tab" && this.hasOpenOverlay()) {
+        const container = this.activeOverlayEl();
+        if (!container) return;
+        const focusables = this.overlayFocusableElements(container);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          container.focus();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        if (e.shiftKey) {
+          if (active === first || !container.contains(active)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (active === last || !container.contains(active)) {
+          e.preventDefault();
+          first.focus();
         }
         return;
       }
@@ -451,10 +556,21 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     },
 
     sliceColor(slice, idx = 0) {
-      if (!slice) return "#007AFF";
-      if (slice.kind === "WORK") return "#007AFF";
-      if (slice.kind === "UNATTRIBUTED") return "#8E8E93";
-      const palette = ["#34C759", "#5856D6", "#FF9500", "#00C7BE", "#AF52DE", "#FF2D55", "#32ADE6"];
+      void this.theme;
+      const cs = getComputedStyle(document.documentElement);
+      const readTok = (name, fallback) => cs.getPropertyValue(name).trim() || fallback;
+      if (!slice) return readTok("--chart-work", "#0062CC");
+      if (slice.kind === "WORK") return readTok("--chart-work", "#0062CC");
+      if (slice.kind === "UNATTRIBUTED") return readTok("--chart-unattributed", "#76767B");
+      const palette = [
+        readTok("--slice-1", "#1E7E34"),
+        readTok("--slice-2", "#5856D6"),
+        readTok("--slice-3", "#C96A00"),
+        readTok("--slice-4", "#00857E"),
+        readTok("--slice-5", "#8E3BB5"),
+        readTok("--slice-6", "#D41C44"),
+        readTok("--slice-7", "#0077B6"),
+      ];
       return palette[idx % palette.length];
     },
 
@@ -932,12 +1048,12 @@ window.scuApp = function(initialUser, initialTab = "dashboard") {
     userOptionLabel(u) {
       if (!u) return "";
       const rel = this.userGroupRelation(u);
-      if (rel === "same") return `🔵 ${u.full_name}`;
+      if (rel === "same") return `${u.full_name} · Mio gruppo`;
       if (rel === "other") {
         const gLabel = u.budget_names && u.budget_names.length ? u.budget_names.join(", ") : "altro gruppo";
-        return `🟠 ${u.full_name} — ${gLabel}`;
+        return `${u.full_name} · ${gLabel}`;
       }
-      if (rel === "unassigned") return `⚪ ${u.full_name}`;
+      if (rel === "unassigned") return `${u.full_name} · Nessun gruppo`;
       return u.full_name;
     },
 
